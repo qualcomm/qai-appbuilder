@@ -2,7 +2,7 @@
 ; Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
 ; SPDX-License-Identifier: BSD-3-Clause
 ; ---------------------------------------------------------------------
-; QAI AppBuilder installer (browser edition), one per architecture.
+; QAI Appbuilder installer (browser edition), one per architecture.
 ; Build with installer\build_installer.ps1, which passes:
 ;   /DAppVersion=3.1.0  /DArch=x64|arm64  /DQairtTag=2.48.40  /DStageDir=<staged tree>  /DOutDir=<output dir>
 ;
@@ -32,7 +32,7 @@
   #error Pass /DDesktopIdentifier=<identifier from desktop\src-tauri\tauri.conf.json>
 #endif
 
-#define AppName "QAI AppBuilder"
+#define AppName "QAI Appbuilder"
 ; Optional components the installer ALWAYS asks _setup_env.bat for (setup and the Start-menu repair shortcut use the
 ; same list, so a repair completes them too). Both come from PyPI (uv pip / the ast-grep-cli wheel); Chromium from
 ; `python -m playwright install chromium` (cdn.playwright.dev, or npmmirror with the cn profile). Non-fatal.
@@ -102,7 +102,7 @@ Source: "{#StageDir}\config\*"; DestDir: "{app}\app\config"; Flags: onlyifdoesnt
 Source: "{#StageDir}\memory\USER.md"; DestDir: "{app}\app\memory"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\app\desktop\QAIAppBuilder.exe"; WorkingDir: "{app}\app"; Comment: "Open QAI AppBuilder (desktop window)"
+Name: "{group}\{#AppName}"; Filename: "{app}\app\desktop\QAIAppBuilder.exe"; WorkingDir: "{app}\app"; Comment: "Open QAI Appbuilder (desktop window)"
 ; The browser edition stays available through Start.bat in the install folder; it is no longer a shortcut.
 ; Repair goes through cmd.exe for the same reason as Uninstall below: a shortcut straight to the .bat with arguments is not listed.
 Name: "{group}\{cm:RepairName}"; Filename: "{sys}\cmd.exe"; Parameters: "/c """"{app}\app\installer\_setup_env.bat"" --arch {#Arch} {#SetupComponents}"""; WorkingDir: "{app}\app"
@@ -130,11 +130,11 @@ english.MirrorAuto=Auto-detect (recommended)
 english.MirrorOfficial=Official sources (pypi.org, github.com)
 english.MirrorCn=China mirrors (use if github.com / pypi.org are slow or blocked)
 english.PathWarn=The install path contains spaces or non-ASCII characters, which can break some setup scripts.%n%nContinue anyway?
-english.OldLayout=An older version of QAI AppBuilder is installed in:%n%1%n%nThis version uses a different folder layout and cannot upgrade it. Uninstall the old version first (Settings > Apps, or its Start-menu uninstall shortcut), then run this installer again.
-english.AppDirTaken=The folder%n%1%nalready contains files that were not installed by QAI AppBuilder.%n%nQAI AppBuilder installs into an "app" subfolder of the folder you choose and deletes that subfolder when uninstalled. Choose a different folder.
+english.OldLayout=An older version of QAI Appbuilder is installed in:%n%1%n%nThis version uses a different folder layout and cannot upgrade it. Uninstall the old version first (Settings > Apps, or its Start-menu uninstall shortcut), then run this installer again.
+english.AppDirTaken=The folder%n%1%nalready contains files that were not installed by QAI Appbuilder.%n%nQAI Appbuilder installs into an "app" subfolder of the folder you choose and deletes that subfolder when uninstalled. Choose a different folder.
 english.CancelAsk=Cancel the installation?%n%nEverything installed so far will be removed. Run the installer again if you want to install later.
 english.CancelledTitle=Installation cancelled
-english.CancelledInfo=QAI AppBuilder was NOT installed. The files copied so far were removed.%n%nClick Finish to exit. Run the installer again to install.
+english.CancelledInfo=QAI Appbuilder was NOT installed. The files copied so far were removed.%n%nClick Finish to exit. Run the installer again to install.
 english.SettingUp=Setting up the Python environment and the browser (downloads about 1.2 GB, this can take 10-20 minutes)...
 english.StepFmt=Step %1 of 7: %2
 english.ElapsedFmt=Elapsed %1
@@ -149,7 +149,7 @@ english.Step7=Verifying the installation
 english.StepDone=Finishing
 english.SetupFailed=Environment setup did not finish (exit code %1).%n%nThe files are installed. Check your network, then run "Repair or complete environment setup" from the Start menu. It resumes where it stopped.%n%nLog: %2
 english.RepairName=Repair or complete environment setup
-english.LaunchNow=Start QAI AppBuilder now
+english.LaunchNow=Start QAI Appbuilder now
 english.UninstTitle=Choose what else to remove
 english.UninstIntro=Untick what you want to keep for a later reinstall.
 english.UninstData=Your data (chat history, settings, secrets, assistant persona and user profile)
@@ -164,11 +164,11 @@ chinesesimp.MirrorAuto=自动检测(推荐)
 chinesesimp.MirrorOfficial=官方源(pypi.org、github.com)
 chinesesimp.MirrorCn=国内镜像(github.com / pypi.org 慢或无法访问时选择)
 chinesesimp.PathWarn=安装路径包含空格或非 ASCII 字符,可能导致部分安装脚本出错。%n%n仍要继续吗?
-chinesesimp.OldLayout=以下位置已安装旧版本的 QAI AppBuilder:%n%1%n%n新版本使用不同的目录结构,无法直接升级。请先卸载旧版本(“设置 > 应用”,或开始菜单中的卸载快捷方式),然后重新运行本安装程序。
-chinesesimp.AppDirTaken=文件夹%n%1%n中已有不是 QAI AppBuilder 安装的文件。%n%nQAI AppBuilder 会安装到你所选文件夹下的 "app" 子文件夹,卸载时会删除该子文件夹。请选择其他文件夹。
+chinesesimp.OldLayout=以下位置已安装旧版本的 QAI Appbuilder:%n%1%n%n新版本使用不同的目录结构,无法直接升级。请先卸载旧版本(“设置 > 应用”,或开始菜单中的卸载快捷方式),然后重新运行本安装程序。
+chinesesimp.AppDirTaken=文件夹%n%1%n中已有不是 QAI Appbuilder 安装的文件。%n%nQAI Appbuilder 会安装到你所选文件夹下的 "app" 子文件夹,卸载时会删除该子文件夹。请选择其他文件夹。
 chinesesimp.CancelAsk=要取消安装吗?%n%n已安装的内容将全部删除。需要时请重新运行安装程序。
 chinesesimp.CancelledTitle=安装已取消
-chinesesimp.CancelledInfo=QAI AppBuilder 未安装,已复制的文件已删除。%n%n点击“完成”退出。需要时请重新运行安装程序。
+chinesesimp.CancelledInfo=QAI Appbuilder 未安装,已复制的文件已删除。%n%n点击“完成”退出。需要时请重新运行安装程序。
 chinesesimp.SettingUp=正在配置 Python 环境和浏览器(需下载约 1.2 GB,可能需要 10-20 分钟)...
 chinesesimp.StepFmt=第 %1 步，共 7 步：%2
 chinesesimp.ElapsedFmt=已用时 %1
@@ -183,7 +183,7 @@ chinesesimp.Step7=验证安装
 chinesesimp.StepDone=正在收尾
 chinesesimp.SetupFailed=环境配置未完成(退出码 %1)。%n%n文件已安装。请检查网络后,从开始菜单运行"修复或完成环境配置",它会从中断处继续。%n%n日志：%2
 chinesesimp.RepairName=修复或完成环境配置
-chinesesimp.LaunchNow=立即启动 QAI AppBuilder
+chinesesimp.LaunchNow=立即启动 QAI Appbuilder
 chinesesimp.UninstTitle=选择还要删除的内容
 chinesesimp.UninstIntro=取消勾选即可保留,供以后重新安装使用。
 chinesesimp.UninstData=你的数据(聊天记录、设置、密钥、AI 人设与用户画像)

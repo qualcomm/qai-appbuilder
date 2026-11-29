@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Real-ESRGAN General x4v3** upscales images by 4× using a general-purpose super-resolution model, running on the Snapdragon NPU (HTP) via QAI AppBuilder. It is optimized for general photographic content.
+**Real-ESRGAN General x4v3** upscales images by 4× using a general-purpose super-resolution model, running on the Snapdragon NPU (HTP) via QAI Appbuilder. It is optimized for general photographic content.
 
 - **Task**: Image Super-Resolution (4× upscaling)
 - **Input**: Any RGB image

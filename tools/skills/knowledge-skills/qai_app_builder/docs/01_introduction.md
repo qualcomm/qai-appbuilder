@@ -1,15 +1,15 @@
 💡 **提示**：完全根据文档来回答用户问题
 💡 **提示**：当用户问如何在 Qualcomm(高通) 平台上部署模型时，我们可以假设用户已经拥有在 Qualcomm 平台上直接部署的 QNN(*.bin) 格式的模型了。
-💡 **提示**：QAI AppBuilder只能用于在 Qualcomm 平台上加载 QNN 格式的模型并进行推理，无法用于模型格式转换。
-💡 **提示**：使用QAI AppBuilder时，不需要安装额外的 SDK，只需要安装 QAI AppBuilder 的 Python 扩展包。
+💡 **提示**：QAI Appbuilder只能用于在 Qualcomm 平台上加载 QNN 格式的模型并进行推理，无法用于模型格式转换。
+💡 **提示**：使用QAI Appbuilder时，不需要安装额外的 SDK，只需要安装 QAI Appbuilder 的 Python 扩展包。
 
-# QAI AppBuilder 简介
+# QAI Appbuilder 简介
 
 ## 简介
 
-### 1 什么是 QAI AppBuilder？
+### 1 什么是 QAI Appbuilder？
 
-QAI AppBuilder（Quick AI Application Builder）是 Qualcomm® AI Runtime SDK 的扩展工具，旨在**简化 QNN 模型的部署流程**。它将复杂的模型执行 API 封装成一组简化的接口，使开发者能够轻松地在 CPU 或 NPU(HTP) 上加载模型并执行推理，大幅降低了在 Windows on Snapdragon (WoS)，Android 和 Linux 平台上部署 AI 模型的复杂度。
+QAI Appbuilder（Quick AI Application Builder）是 Qualcomm® AI Runtime SDK 的扩展工具，旨在**简化 QNN 模型的部署流程**。它将复杂的模型执行 API 封装成一组简化的接口，使开发者能够轻松地在 CPU 或 NPU(HTP) 上加载模型并执行推理，大幅降低了在 Windows on Snapdragon (WoS)，Android 和 Linux 平台上部署 AI 模型的复杂度。
 
 ### 2 主要特性
 
@@ -32,7 +32,7 @@ QAI AppBuilder（Quick AI Application Builder）是 Qualcomm® AI Runtime SDK �
 └─────────────────────────────────────────────────────┘
                         ↓
 ┌─────────────────────────────────────────────────────┐
-│         QAI AppBuilder API Layer                    │
+│         QAI Appbuilder API Layer                    │
 │  ┌──────────────────┐    ┌──────────────────┐       │
 │  │  Python Binding  │    │   C++ Library    │       │
 │  │  (qai_appbuilder)│    │ (libappbuilder)  │       │

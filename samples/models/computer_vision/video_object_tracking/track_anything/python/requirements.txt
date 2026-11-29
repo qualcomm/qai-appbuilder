@@ -1,4 +1,4 @@
-# Core dependency — on-device NPU inference via QAI AppBuilder.
+# Core dependency — on-device NPU inference via QAI Appbuilder.
 qai_appbuilder>=2.24.0
 
 # Model / video download helper (samples/shared/python/install.py) needs these:

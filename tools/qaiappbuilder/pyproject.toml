@@ -139,7 +139,7 @@ dependencies = [
   # Has a native cp313 win_arm64 wheel on PyPI.
   "regex>=2023.10.3",
 
-  # QAI AppBuilder inference binding (NPU). Windows ARM64 only: PyPI has a native
+  # QAI Appbuilder inference binding (NPU). Windows ARM64 only: PyPI has a native
   # cp313 ``win_arm64`` wheel. Do NOT widen the marker to AMD64: the PyPI
   # ``win_amd64`` wheel is not a real x64 build and fails to load on an x64 CPU
   # ("DLL initialization routine failed"); x64 installs the ``<version>.1`` wheel

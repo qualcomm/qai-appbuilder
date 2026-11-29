@@ -6,7 +6,7 @@
 
 ## What it does
 A short paragraph describing the app, the user problem it solves, and how it
-runs on the Qualcomm NPU through [QAI AppBuilder](https://github.com/quic/ai-engine-direct-helper).
+runs on the Qualcomm NPU through [QAI Appbuilder](https://github.com/quic/ai-engine-direct-helper).
 
 ## Models
 | Model | Runtime | Precision | Source |

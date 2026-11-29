@@ -950,7 +950,7 @@ def install_inference_deps(root):
             # ultralytics raises numpy to 2.5.2 (via opencv-python 5.x dep)
             ("scipy<1.15",                  "scipy",            False),
             ("numpy==1.26.4",               "numpy",            False),
-            # ── QAI AppBuilder (Linux aarch64 wheel on PyPI) ──────────────────────────────────
+            # ── QAI Appbuilder (Linux aarch64 wheel on PyPI) ──────────────────────────────────
             (f"qai-appbuilder=={_appbuilder_version(_DEFAULT_QAIRT_VERSION)}", "qai_appbuilder", False),
         ]
     elif _detect_arch() == "aarch64":
@@ -1016,7 +1016,7 @@ def install_inference_deps(root):
             ("kaldi-native-fbank",      "kaldi_native_fbank", False),
             # ── ONNXRuntime (CPU EP; onnxruntime-qnn is Windows ARM64 only) ───
             ("onnxruntime",             "onnxruntime",  False),
-            # ── QAI AppBuilder (x64 wheel on PyPI) ────────────────────────────
+            # ── QAI Appbuilder (x64 wheel on PyPI) ────────────────────────────
             ("qai-appbuilder",          "qai_appbuilder", False),
             # ── PyTorch (x64 Windows wheels ARE on PyPI — no --index-url) ─────
             ("torch",                   "torch",        False),

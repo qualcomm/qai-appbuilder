@@ -4,7 +4,7 @@
 # ---------------------------------------------------------------------
 <#
 .SYNOPSIS
-    Build the QAI AppBuilder Windows installer(s) (Inno Setup), one per architecture.
+    Build the QAI Appbuilder Windows installer(s) (Inno Setup), one per architecture.
 
 .DESCRIPTION
     1. (optional) refresh frontend\dist via Build.bat
@@ -53,7 +53,7 @@ param(
 
 function Show-Usage {
     @'
-QAI AppBuilder installer build
+QAI Appbuilder installer build
 
 Usage:
   .\installer\build_installer.ps1 [options]

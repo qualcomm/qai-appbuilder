@@ -1,6 +1,6 @@
 ﻿# Models
 
-This directory contains Python inference samples for 30 AI models organized by domain. Each model runs on the Snapdragon NPU (HTP) via QAI AppBuilder and follows the `Init → Inference → Release` pattern.
+This directory contains Python inference samples for 30 AI models organized by domain. Each model runs on the Snapdragon NPU (HTP) via QAI Appbuilder and follows the `Init → Inference → Release` pattern.
 
 ## Directory Structure
 

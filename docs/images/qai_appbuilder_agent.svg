@@ -38,7 +38,7 @@
   <!-- TITLE -->
   <text x="450" y="28" text-anchor="middle"
         font-family="'Segoe UI',Arial,sans-serif" font-size="15" font-weight="700" fill="#1a2a50" letter-spacing="0.3">
-    QAI AppBuilder — AI Agent Capabilities
+    QAI Appbuilder — AI Agent Capabilities
   </text>
 
   <!-- ═══ [1] USER PROMPT ═══ -->
@@ -72,7 +72,7 @@
   <text x="326" y="73" text-anchor="middle"
         font-family="'Segoe UI',Arial,sans-serif" font-size="11" font-weight="700" fill="#ffffff">🤖 AI Agent</text>
   <text x="326" y="92" text-anchor="middle"
-        font-family="'Segoe UI',Arial,sans-serif" font-size="9" font-weight="700" fill="#003388">QAI AppBuilder Core</text>
+        font-family="'Segoe UI',Arial,sans-serif" font-size="9" font-weight="700" fill="#003388">QAI Appbuilder Core</text>
   <text x="326" y="105" text-anchor="middle"
         font-family="'Segoe UI',Arial,sans-serif" font-size="7.5" fill="#4466aa">Plans &amp; orchestrates Skills automatically</text>
 

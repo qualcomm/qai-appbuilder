@@ -11,7 +11,7 @@ REM       characters from command output on some Windows versions (known OS bug)
 
 echo.
 echo  +--------------------------------------------------+
-echo  ^|   QAI AppBuilder  -  Setup Python Environment  ^|
+echo  ^|   QAI Appbuilder  -  Setup Python Environment  ^|
 echo  +--------------------------------------------------+
 echo.
 
@@ -1475,7 +1475,7 @@ echo  ================================================================
 echo.
 echo      *****   SETUP COMPLETED SUCCESSFULLY!   *****
 echo.
-echo      QAI AppBuilder is fully installed and ready to use.
+echo      QAI Appbuilder is fully installed and ready to use.
 echo.
 echo  ================================================================
 echo.

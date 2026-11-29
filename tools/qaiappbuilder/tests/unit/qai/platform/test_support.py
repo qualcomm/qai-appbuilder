@@ -95,12 +95,12 @@ def test_backend_log_tops_up_from_rotation_and_appends_desktop_log(tmp_path: Pat
     text = support.backend_log_text(
         tmp_path,
         lines=5,
-        header=("QAI AppBuilder 9.9.9 (external)",),
+        header=("QAI Appbuilder 9.9.9 (external)",),
         now=datetime(2026, 1, 2, tzinfo=UTC),
     )
 
     lines = text.splitlines()
-    assert lines[0] == "QAI AppBuilder 9.9.9 (external)"
+    assert lines[0] == "QAI Appbuilder 9.9.9 (external)"
     assert "Generated: 2026-01-02T00:00:00+00:00" in text
     body = lines[lines.index("") + 1 :]
     assert body[:5] == ["old 8", "old 9", "new 0", "new 1 token=***", "new 2"]
@@ -124,9 +124,9 @@ def test_mailto_has_subject_and_environment_but_no_log() -> None:
     assert parts.scheme == "mailto"
     assert parts.path == support.SUPPORT_EMAIL == "qaiappbuilder.support@qti.qualcomm.com"
     query = parse_qs(parts.query)
-    assert query["subject"] == ["QAI AppBuilder feedback (v3.2.0)"]
+    assert query["subject"] == ["QAI Appbuilder feedback (v3.2.0)"]
     body = query["body"][0]
-    assert "QAI AppBuilder 3.2.0 (external)" in body
+    assert "QAI Appbuilder 3.2.0 (external)" in body
     assert "OS: Windows 11 (ARM64)" in body
     # No raw quote / space: the Windows fallback wraps the URL in the client's own "%1" quotes.
     assert '"' not in url and " " not in url

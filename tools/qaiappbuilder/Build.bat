@@ -108,7 +108,7 @@ goto parse_args
 
 echo.
 echo  +------------------------------------------+
-echo  ^|   QAI AppBuilder  -  Building WebUI    ^|
+echo  ^|   QAI Appbuilder  -  Building WebUI    ^|
 echo  +------------------------------------------+
 echo.
 
@@ -235,7 +235,7 @@ REM ===========================================================================
 :desktop
 echo.
 echo  +------------------------------------------+
-echo  ^|   QAI AppBuilder  -  Building Desktop  ^|
+echo  ^|   QAI Appbuilder  -  Building Desktop  ^|
 echo  +------------------------------------------+
 echo.
 

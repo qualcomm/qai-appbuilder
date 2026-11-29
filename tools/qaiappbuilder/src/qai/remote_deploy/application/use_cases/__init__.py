@@ -181,7 +181,7 @@ class InstallRemoteUseCase:
         instance.state = DeploymentState.INSTALLING
         await self.repository.save(instance)
         yield (
-            "[install] Downloading QAI AppBuilder release "
+            "[install] Downloading QAI Appbuilder release "
             "(~14 MB, no progress output — this can take a few minutes on a "
             "slow link) …"
         )
@@ -258,7 +258,7 @@ class InstallRemoteUseCase:
 
         instance.state = DeploymentState.INSTALLED
         await self.repository.save(instance)
-        yield f"[done] QAI AppBuilder installed at {_REMOTE_INSTALL_DIR} on {host}."
+        yield f"[done] QAI Appbuilder installed at {_REMOTE_INSTALL_DIR} on {host}."
 
 
 # ---------------------------------------------------------------------------
@@ -326,7 +326,7 @@ class StartRemoteUseCase:
                 instance.state = DeploymentState.FAILED
                 instance.error_message = (
                     f"Port {remote_port} on {host} is held by something that is "
-                    f"not QAI AppBuilder."
+                    f"not QAI Appbuilder."
                 )
                 await self.repository.save(instance)
                 yield "[start] ERROR: port is held by a foreign process."
@@ -334,13 +334,13 @@ class StartRemoteUseCase:
             instance.state = DeploymentState.RUNNING
             instance.remote_url = f"http://{host}:{remote_port}"
             await self.repository.save(instance)
-            yield f"[done] QAI AppBuilder already running at http://{host}:{remote_port}"
+            yield f"[done] QAI Appbuilder already running at http://{host}:{remote_port}"
             return
 
         # --- Step 2: start service ---
         instance.state = DeploymentState.STARTING
         await self.repository.save(instance)
-        yield f"[start] Starting QAI AppBuilder on port {remote_port} …"
+        yield f"[start] Starting QAI Appbuilder on port {remote_port} …"
 
         # setsid + nohup: fully detach from the SSH session so the process
         # survives after the SSH channel closes (plain nohup is not enough on
@@ -485,7 +485,7 @@ class StartRemoteUseCase:
         instance.remote_url = f"http://{host}:{remote_port}"
         instance.remote_pid = pid
         await self.repository.save(instance)
-        yield f"[done] QAI AppBuilder running at http://{host}:{remote_port}"
+        yield f"[done] QAI Appbuilder running at http://{host}:{remote_port}"
 
     async def _is_healthy(self, remote: RemoteHost, remote_port: int) -> bool:
         """True iff ``/api/system/health`` answers on ``remote_port``."""
@@ -513,7 +513,7 @@ class DeployRemoteResult:
 
 @dataclass(slots=True)
 class DeployRemoteUseCase:
-    """Install then start QAI AppBuilder on the remote host.
+    """Install then start QAI Appbuilder on the remote host.
 
     A thin composition of :class:`InstallRemoteUseCase` and
     :class:`StartRemoteUseCase`, kept so the original one-click
@@ -614,7 +614,7 @@ class StopInstanceResult:
 
 @dataclass(slots=True)
 class StopInstanceUseCase:
-    """Stop a running remote QAI AppBuilder instance.
+    """Stop a running remote QAI Appbuilder instance.
 
     Killing the remote process needs SSH credentials, which the instance
     entity deliberately does not retain. The caller therefore passes the
