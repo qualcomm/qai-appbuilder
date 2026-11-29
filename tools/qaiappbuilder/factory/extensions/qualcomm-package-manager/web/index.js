@@ -6,7 +6,7 @@
 // message and closes the dialog. All text is fixed, so nothing here asks the model.
 // Route A: the host's Vue instance; no bare imports or template compiler.
 export function activate(api) {
-  const { h, ref, computed, onMounted } = api.vue;
+  const { h, ref, reactive, computed, onMounted } = api.vue;
   const isEnglish = computed(() => String(api.locale || "zh-CN").startsWith("en"));
   const tr = (zh, en) => (isEnglish.value ? en : zh);
   const message = (error) => (error instanceof Error ? error.message : String(error));
@@ -87,19 +87,6 @@ export function activate(api) {
         },
       ],
     },
-    {
-      title: () => tr("修改 QSC（需要你点确认）", "Change QSC (you must confirm)"),
-      items: [
-        {
-          label: () => tr("把 CR 加到一个请求，或创建 Standard Request", "Add CRs to a request, or create a Standard Request"),
-          ask: () =>
-            tr(
-              "我想把 CR 加到一个请求，或创建一个 Standard Request。请先问我需要的信息，只做准备，不要提交。",
-              "I want to add CRs to a request or create a Standard Request. Ask me for what you need and only prepare it; do not submit.",
-            ),
-        },
-      ],
-    },
   ];
 
   const box = {
@@ -127,6 +114,7 @@ export function activate(api) {
     h("a", { href, target: "_blank", rel: "noopener noreferrer", style }, text);
 
   api.panel({
+    id: "guide",
     title: { en: "Get started", "zh-CN": "快速上手", "zh-TW": "快速上手" },
     component: {
       name: "QpmQuickStart",
@@ -284,13 +272,244 @@ export function activate(api) {
               "div",
               { style: muted },
               tr(
-                "它不能创建 CR，也不能发布版本。改 QSC 之前只会先准备，要你点输入框下面的“确认提交到 QSC”才会真正提交（5 分钟内有效）。",
-                "It cannot create a CR or publish a release. Before changing QSC it only prepares the change; nothing is sent until you click \"Confirm QSC write\" under the chat box (valid for 5 minutes).",
+                "它不能创建 CR，也不能发布版本。要把 CR 加到请求或创建 Standard Request，请点输入框下面的“提交 SR”，在弹窗里填写、检查并确认；助手自己不能提交。",
+                "It cannot create a CR or publish a release. To add CRs to a request or create a Standard Request, click \"Submit SR\" under the chat box and fill in, check and confirm there; the assistant cannot submit anything itself.",
               ),
             ),
           ]);
 
         return () => h("div", { style: { minWidth: "min(560px, 80vw)" } }, [flow(), step1(), step2(), step3()]);
+      },
+    },
+  });
+
+  // ---- the Submit SR dialog -------------------------------------------------------------
+  // The only way to change QSC. Form -> "Check" (the extension asks QSC; nothing is sent)
+  // -> the result and a summary -> "Confirm" sends it. The assistant has no part in this.
+  const KINDS = [
+    { id: "add_cr", label: () => tr("添加 CR 到已有 SR", "Add CRs to an SR") },
+    { id: "create_sr", label: () => tr("创建新 SR", "Create an SR") },
+  ];
+
+  api.panel({
+    id: "submit",
+    title: { en: "Submit SR", "zh-CN": "提交 SR", "zh-TW": "提交 SR" },
+    component: {
+      name: "QpmSubmitSr",
+      setup() {
+        const kind = ref("add_cr");
+        const form = reactive({ sr_id: "", sp: "", family: "", cr_ids: "", base_build: "", comments: "" });
+        const busy = ref(false);
+        const error = ref("");
+        const checked = ref(null); // the answer of write/prepare while there is something to confirm
+        const done = ref(null); // { ok, message } after Confirm
+        const notice = ref(""); // a check that found nothing to submit
+        const keySet = ref(null);
+
+        onMounted(async () => {
+          try {
+            const status = await api.fetch("status");
+            keySet.value = Boolean(status && status.api_key_set);
+          } catch {
+            keySet.value = null;
+          }
+        });
+
+        const payload = () => ({
+          kind: kind.value,
+          base_build: form.base_build,
+          cr_ids: form.cr_ids,
+          ...(kind.value === "add_cr"
+            ? { sr_id: form.sr_id }
+            : { sp: form.sp, family: form.family, comments: form.comments }),
+        });
+
+        // Anything the user edits invalidates the result of the check.
+        async function discard() {
+          const token = checked.value && checked.value.token;
+          checked.value = null;
+          if (token) {
+            try {
+              await api.fetch("write/cancel", { method: "POST", body: { token } });
+            } catch {
+              /* it expires by itself */
+            }
+          }
+        }
+        function edited() {
+          done.value = null;
+          notice.value = "";
+          error.value = "";
+          if (checked.value) discard();
+        }
+        function pick(id) {
+          if (busy.value || kind.value === id) return;
+          kind.value = id;
+          edited();
+        }
+
+        async function check() {
+          if (busy.value) return;
+          busy.value = true;
+          error.value = "";
+          notice.value = "";
+          done.value = null;
+          await discard();
+          try {
+            const r = await api.fetch("write/prepare", { method: "POST", body: payload() });
+            if (r.ready) checked.value = r;
+            else if (r.ok) notice.value = r.message;
+            else error.value = r.message;
+          } catch (err) {
+            error.value = message(err);
+          } finally {
+            busy.value = false;
+          }
+        }
+
+        async function confirm() {
+          const current = checked.value;
+          if (!current || busy.value) return;
+          busy.value = true;
+          error.value = "";
+          try {
+            const r = await api.fetch("write/confirm", { method: "POST", body: { token: current.token } });
+            checked.value = null; // a token runs once, whatever the outcome
+            done.value = { ok: Boolean(r.ok), message: r.message };
+            if (r.ok) api.toast.success(tr("已提交到 QSC", "Submitted to QSC"));
+            else api.toast.error(tr("提交没有成功，请看结果", "Not submitted; see the result"));
+          } catch (err) {
+            checked.value = null;
+            error.value = message(err);
+          } finally {
+            busy.value = false;
+          }
+        }
+
+        async function cancel() {
+          if (busy.value) return;
+          await discard();
+        }
+
+        const field = (key, label, hint, opts = {}) =>
+          h("label", { style: { display: "block", marginBottom: "10px" } }, [
+            h("div", { style: { fontWeight: "bold", marginBottom: "2px" } }, label),
+            h(opts.multiline ? "textarea" : "input", {
+              value: form[key],
+              rows: opts.multiline ? 3 : undefined,
+              placeholder: hint,
+              disabled: busy.value,
+              "data-testid": `qpm-sr-${key}`,
+              style: { width: "100%", boxSizing: "border-box" },
+              onInput: (e) => {
+                form[key] = e.target.value;
+                edited();
+              },
+            }),
+          ]);
+
+        const tabs = () =>
+          h(
+            "div",
+            { style: { display: "flex", gap: "8px", marginBottom: "12px" }, role: "tablist" },
+            KINDS.map((k) =>
+              h(
+                "button",
+                {
+                  type: "button",
+                  role: "tab",
+                  "aria-selected": String(kind.value === k.id),
+                  class: kind.value === k.id ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm",
+                  disabled: busy.value,
+                  "data-testid": `qpm-tab-${k.id}`,
+                  onClick: () => pick(k.id),
+                },
+                k.label(),
+              ),
+            ),
+          );
+
+        const formView = () =>
+          h("div", [
+            kind.value === "add_cr"
+              ? field("sr_id", tr("SR 编号", "SR number"), tr("已有的 Standard Request，例如 12345", "An existing Standard Request, e.g. 12345"))
+              : field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name")),
+            kind.value === "create_sr"
+              ? field("family", tr("产品系列（可选）", "Product family (optional)"), "")
+              : null,
+            field(
+              "cr_ids",
+              tr("CR 编号", "CR numbers"),
+              tr(
+                `用逗号、空格或换行分隔，最多 ${kind.value === "add_cr" ? 30 : 20} 个`,
+                `Separated by commas, spaces or new lines, at most ${kind.value === "add_cr" ? 30 : 20}`,
+              ),
+              { multiline: true },
+            ),
+            field(
+              "base_build",
+              tr("基线构建", "Baseline build"),
+              tr("你当前使用的构建号，用来确认这些 CR 还没有被修复", "The build you run now; used to confirm the CRs are not fixed yet"),
+            ),
+            kind.value === "create_sr"
+              ? field("comments", tr("备注（可选）", "Comments (optional)"), "", { multiline: true })
+              : null,
+          ]);
+
+        const resultBox = (ok, title, text) =>
+          h(
+            "div",
+            {
+              role: ok ? "status" : "alert",
+              style: { ...box, borderColor: ok ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
+              "data-testid": "qpm-sr-result",
+            },
+            [
+              h("div", { style: { fontWeight: "bold", marginBottom: "4px" } }, title),
+              h("pre", { style: { whiteSpace: "pre-wrap", margin: 0, font: "inherit" } }, text),
+            ],
+          );
+
+        const checkedView = () =>
+          h("div", { style: box, "data-testid": "qpm-sr-summary" }, [
+            h("div", { style: { fontWeight: "bold", marginBottom: "4px" } }, checked.value.operation),
+            h("pre", { style: { whiteSpace: "pre-wrap", margin: 0, font: "inherit" } }, checked.value.summary),
+            h(
+              "div",
+              { style: { ...muted, marginTop: "8px" } },
+              tr(
+                "这会修改 QSC 里的数据，无法自动撤销。确认前什么都没有发出；检查结果 5 分钟内有效。",
+                "This changes data in QSC and cannot be undone automatically. Nothing has been sent yet; the check is valid for 5 minutes.",
+              ),
+            ),
+          ]);
+
+        return () =>
+          h("div", { style: { minWidth: "min(560px, 80vw)" } }, [
+            keySet.value === false
+              ? h(
+                  "div",
+                  { style: { ...box, borderColor: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-sr-nokey" },
+                  tr("还没有保存 QSC API key。请先打开“快速上手”保存。", "No QSC API key is saved yet. Open \"Get started\" and save it first."),
+                )
+              : null,
+            tabs(),
+            formView(),
+            error.value ? h("div", { style: { color: "var(--danger, #d33)", marginBottom: "8px" }, role: "alert", "data-testid": "qpm-sr-error" }, error.value) : null,
+            notice.value ? resultBox(true, tr("无需提交", "Nothing to submit"), notice.value) : null,
+            checked.value ? checkedView() : null,
+            done.value
+              ? resultBox(done.value.ok, done.value.ok ? tr("QSC 的回复", "QSC replied") : tr("没有提交成功", "Not submitted"), done.value.message)
+              : null,
+            h("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end" } }, [
+              checked.value
+                ? h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
+                : null,
+              checked.value
+                ? h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: busy.value, "data-testid": "qpm-sr-confirm", onClick: confirm }, tr("确认提交到 QSC", "Confirm and submit to QSC"))
+                : h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
+            ]),
+          ]);
       },
     },
   });

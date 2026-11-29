@@ -8,8 +8,8 @@
 
 Adding CRs to a request and creating a Standard Request go through two stages:
 ``prepare`` registers the operation and returns a short-lived token; ``execute``
-runs it. The extension exposes ``prepare`` to the model and ``execute`` only to a
-button the user clicks, so the model alone can never complete a write.
+runs it. Only the user's dialog reaches ``prepare`` and ``execute`` (extension routes the
+assistant has no tool for), so the model alone can never complete a write.
 
 Guarantees kept here:
 
@@ -122,7 +122,7 @@ def prepare(
 ) -> ConfirmContext:
     """Register a write operation and return its context (token + summary)."""
     ctx = ConfirmContext(
-        token=uuid.uuid4().hex[:8],
+        token=uuid.uuid4().hex,
         operation=operation,
         summary=summary,
         execute_fn=execute_fn,
@@ -136,7 +136,7 @@ def prepare(
 
 
 def execute(token: str, *, conversation_id: str = ""):
-    """Run a prepared operation. Called only from the user's confirm button."""
+    """Run a prepared operation. Called only from the user's Confirm click in the dialog."""
     with _lock:
         ctx = _contexts.get(token)
         if ctx is None:
@@ -213,19 +213,13 @@ def cancel(token: str, *, conversation_id: str = ""):
 
 
 def format_confirm_prompt(ctx: ConfirmContext) -> str:
-    """The text the model shows the user after preparing an operation.
-
-    It points at the confirm button: the user does not type a code, and the model
-    has no tool that can confirm.
-    """
+    """The text shown with a prepared operation (the dialog shows it next to Confirm)."""
     minutes, seconds = divmod(ctx.remaining_seconds, 60)
     ttl = f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
     return (
         f"## Ready to run: {ctx.operation}\n\n"
         f"{ctx.summary}\n\n"
         "---\n"
-        "This changes data in QSC and cannot be undone automatically.\n\n"
-        "To run it, click the **Confirm QSC write** button under the input box. "
-        "To drop it, click **Cancel QSC write** or ignore this message.\n\n"
-        f"(Valid for {ttl}.)"
+        "This changes data in QSC and cannot be undone automatically. "
+        f"Nothing has been sent yet. (Valid for {ttl}.)"
     )

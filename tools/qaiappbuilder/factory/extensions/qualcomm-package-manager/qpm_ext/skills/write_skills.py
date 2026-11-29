@@ -14,7 +14,7 @@ Covers the writes of the QSC Public API:
 
 Every write has two stages:
   1. prepare_xxx() -> returns the confirmation text (SkillResult.data["confirm_token"])
-  2. the user clicks the Confirm button -> confirm_gate.execute(token) really runs it
+  2. the user clicks Confirm in the Submit SR dialog -> confirm_gate.execute(token) runs it
 
 Verification after the write
 ----------------------------
@@ -314,7 +314,7 @@ def _do_add_cr_to_sr(
 ) -> SkillResult:
     """
     S11 the real run: POST the CRs, wait 5 seconds, then verify (up to 3 retries).
-    Called by confirm_gate.execute(); never exposed to the chat.
+    Called by confirm_gate.execute(); never exposed as a tool.
 
     Verification logic:
       - a 200 reply only means the POST was accepted; Qualcomm stores it asynchronously
@@ -399,8 +399,7 @@ def _do_add_cr_to_sr(
         next_batch = all_batches[next_idx]
         success_msg += (
             f"\n\n[batches] Batch {next_idx + 1}/{len(all_batches)} ({len(next_batch)} CR(s)) is "
-            f"still to do."
-            f"\nCall prepare_add_cr with the remaining CR list to continue:\n"
+            f"still to do. Submit these CRs again to continue:\n"
             f"  CRs: {next_batch}"
         )
 

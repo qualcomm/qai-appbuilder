@@ -5,25 +5,25 @@
 
 """Qualcomm Package Manager: query Qualcomm Software Center (QSC) from the chat.
 
-Three tools, split by what they may do:
+Two tools, both for the assistant:
 
 * ``qpm_query``          read-only lookups (CRs, builds, releases, diffs, tools);
-* ``qpm_download_diff``  also writes a package to a folder on this computer;
-* ``qpm_prepare_write``  *prepares* adding CRs to a request or creating a Standard
-  Request. It changes nothing in QSC.
+* ``qpm_download_diff``  also writes a package to a folder on this computer.
 
-Submitting a prepared write is deliberately **not** a tool. It is a button, so it
-runs only when the user clicks it, in the conversation that prepared it.
+Changing QSC (adding CRs to a request, creating a Standard Request) is **not** a tool.
+It lives in the "Submit SR" dialog: the user fills in the form, the dialog asks the
+extension to check it (``POST write/prepare``), shows the result, and only the user's
+click on Confirm sends ``POST write/confirm``. The assistant cannot reach those routes,
+so it can neither submit nor confirm anything.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from qai.ext import (
-    ActionCall,
-    ActionResult,
     ExtensionContext,
     ExtensionError,
     RouteRequest,
@@ -34,7 +34,7 @@ from . import async_runner, config, confirm_gate, dispatcher, log
 
 _READ = frozenset({"read"})
 _DOWNLOAD = frozenset({"download"})
-_PREPARE = frozenset({"prepare"})
+_PREPARE = frozenset({"prepare"})  # reachable only from the Submit SR dialog's route
 
 _QUERY_DESCRIPTION = (
     "Read-only lookups in Qualcomm Software Center (QSC). Pick an `intent` and pass its "
@@ -55,14 +55,6 @@ _DOWNLOAD_DESCRIPTION = (
     "Download a Diff package between a baseline build and the build that contains the given "
     "CRs, into a folder on THIS computer. Use it only when the user asked for a local copy AND "
     "named the destination folder. Without `save_dir` it only lists the files and their sizes."
-)
-
-_PREPARE_DESCRIPTION = (
-    "PREPARE a change to QSC; it does not submit anything. intent `prepare_add_cr` "
-    "(sr_id, cr_ids, base_build) adds CRs to an existing request; intent `prepare_create_sr` "
-    "(sp, cr_ids, base_build, comments) creates a Standard Request. A baseline `base_build` "
-    "is required and every CR must be `Not Fixed` there. After it returns, show the user the "
-    "COMPLETE summary and tell them to click the Confirm button; you cannot confirm for them."
 )
 
 
@@ -87,14 +79,6 @@ _DOWNLOAD_SCHEMA = _obj(
     save_dir={"type": "string", "description": "Folder the user named. Omit to only list files."},
 )
 _DOWNLOAD_SCHEMA["required"] = ["st_id", "base_build"]
-_PREPARE_SCHEMA = {
-    **_obj(
-        intent={"type": "string", "enum": ["prepare_add_cr", "prepare_create_sr"]},
-        params={"type": "object"},
-    ),
-    "required": ["intent", "params"],
-}
-
 _BLOCKING = ("wait",)  # would hold the chat for up to ten minutes
 
 
@@ -130,16 +114,90 @@ def _download_dir(raw: Any) -> str | None:
     return str(path)
 
 
+_ADD_CR_MAX = 30  # QSC limit per request when adding CRs
+_CREATE_SR_MAX = 20  # QSC limit per Standard Request
+_COMMENTS_MAX = 2000
+_NUMBER_RE = re.compile(r"\d{1,12}")
+
+
+def _body(req: RouteRequest) -> dict[str, Any]:
+    return req.body if isinstance(req.body, dict) else {}
+
+
+def _cr_numbers(raw: Any, limit: int) -> list[int]:
+    """CR numbers typed by the user: a list, or text split on commas / spaces / lines."""
+    items = re.split(r"[\s,;]+", raw) if isinstance(raw, str) else raw
+    if not isinstance(items, list):
+        raise ExtensionError("Enter the CR numbers.")
+    numbers: list[int] = []
+    for item in items:
+        word = str(item).strip()
+        if not word:
+            continue
+        if not _NUMBER_RE.fullmatch(word):
+            raise ExtensionError(f"'{word[:20]}' is not a CR number.")
+        if int(word) not in numbers:
+            numbers.append(int(word))
+    if not numbers:
+        raise ExtensionError("Enter at least one CR number.")
+    if len(numbers) > limit:
+        raise ExtensionError(f"At most {limit} CRs at a time; {len(numbers)} were entered.")
+    return numbers
+
+
+def _line(body: dict[str, Any], key: str, label: str, limit: int = 200) -> str:
+    value = str(body.get(key) or "").strip()
+    if not value:
+        raise ExtensionError(f"Enter {label}.")
+    if len(value) > limit or "\n" in value:
+        raise ExtensionError(f"{label[:1].upper()}{label[1:]} is not valid.")
+    return value
+
+
+def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The intent and the validated parameters for a form the user submitted."""
+    kind = str(body.get("kind") or "")
+    base_build = _line(body, "base_build", "the baseline build")
+    if kind == "add_cr":
+        sr_id = _line(body, "sr_id", "the SR number", 12)
+        if not _NUMBER_RE.fullmatch(sr_id):
+            raise ExtensionError("The SR number must be digits only.")
+        return "prepare_add_cr", {
+            "sr_id": int(sr_id),
+            "cr_ids": _cr_numbers(body.get("cr_ids"), _ADD_CR_MAX),
+            "base_build": base_build,
+        }
+    if kind == "create_sr":
+        params: dict[str, Any] = {
+            "sp": _line(body, "sp", "the software product"),
+            "cr_ids": _cr_numbers(body.get("cr_ids"), _CREATE_SR_MAX),
+            "base_build": base_build,
+        }
+        comments = str(body.get("comments") or "").strip()
+        if len(comments) > _COMMENTS_MAX:
+            raise ExtensionError(f"The comments are too long ({_COMMENTS_MAX} characters at most).")
+        if comments:
+            params["comments"] = comments
+        family = str(body.get("family") or "").strip()
+        if family:
+            params["family"] = _line(body, "family", "the product family")
+        return "prepare_create_sr", params
+    raise ExtensionError("Choose what to submit: add CRs to an SR, or create an SR.")
+
+
 def _register_routes(ctx: ExtensionContext) -> None:
-    """The routes behind the front-end quick-start panel (web/index.js)."""
+    """The routes behind the front-end dialogs (web/index.js).
+
+    ``write/*`` is how QSC gets changed. Only the Submit SR dialog calls it, so a write
+    always starts from the user's own click; no tool of the assistant leads here.
+    """
 
     def status(_req: RouteRequest) -> dict[str, Any]:
         # Whether a key is saved, never the key itself.
         return {"api_key_set": config.api_key_ok()}
 
     def save_key(req: RouteRequest) -> dict[str, Any]:
-        body = req.body if isinstance(req.body, dict) else {}
-        key = str(body.get("api_key") or "").strip()
+        key = str(_body(req).get("api_key") or "").strip()
         if not key:
             raise ExtensionError("Enter the QSC API key.")
         try:
@@ -150,8 +208,43 @@ def _register_routes(ctx: ExtensionContext) -> None:
         log.info("setup: the API key was saved")
         return {"api_key_set": True}
 
+    def write_prepare(req: RouteRequest) -> dict[str, Any]:
+        """Check the form against QSC and register the write. Changes nothing in QSC."""
+        intent, params = _write_params(_body(req))
+        result = dispatcher.dispatch(intent, allowed_groups=_PREPARE, **params)
+        token = str((result.data or {}).get("confirm_token") or "") if result.ok else ""
+        log.info("write check intent=%s ok=%s ready=%s", intent, bool(result.ok), bool(token))
+        pending = confirm_gate.get_context(token) if token else None
+        return {
+            "ok": bool(result.ok),
+            "message": _text(result),
+            # `ready` is true only when there is something to confirm
+            "ready": pending is not None,
+            "token": token,
+            "operation": pending.operation if pending else "",
+            "summary": pending.summary if pending else "",
+            "expires_in": pending.remaining_seconds if pending else 0,
+        }
+
+    def write_confirm(req: RouteRequest) -> dict[str, Any]:
+        token = str(_body(req).get("token") or "")
+        if not token:
+            raise ExtensionError("Check the request first.")
+        result = confirm_gate.execute(token)
+        return {"ok": bool(result.ok), "message": _text(result)}
+
+    def write_cancel(req: RouteRequest) -> dict[str, Any]:
+        token = str(_body(req).get("token") or "")
+        if not token:
+            return {"ok": True, "message": ""}
+        result = confirm_gate.cancel(token)
+        return {"ok": bool(result.ok), "message": _text(result)}
+
     ctx.register_route("GET", "status", status)
     ctx.register_route("POST", "key", save_key)
+    ctx.register_route("POST", "write/prepare", write_prepare)
+    ctx.register_route("POST", "write/confirm", write_confirm)
+    ctx.register_route("POST", "write/cancel", write_cancel)
 
 
 def activate(ctx: ExtensionContext) -> None:
@@ -190,15 +283,6 @@ def activate(ctx: ExtensionContext) -> None:
             return f"ERROR: {exc}"
         return _run("release_diff_download", args, _DOWNLOAD, call.conversation_id)
 
-    def qpm_prepare_write(call: ToolCall) -> str:
-        args = call.arguments
-        return _run(
-            str(args.get("intent") or ""),
-            _as_dict(args.get("params")),
-            _PREPARE,
-            call.conversation_id,
-        )
-
     ctx.register_tool(
         "qpm_query", qpm_query, description=_QUERY_DESCRIPTION, parameters=_QUERY_SCHEMA
     )
@@ -208,57 +292,6 @@ def activate(ctx: ExtensionContext) -> None:
         description=_DOWNLOAD_DESCRIPTION,
         parameters=_DOWNLOAD_SCHEMA,
     )
-    ctx.register_tool(
-        "qpm_prepare_write",
-        qpm_prepare_write,
-        description=_PREPARE_DESCRIPTION,
-        parameters=_PREPARE_SCHEMA,
-    )
-
-    # -- buttons: the only way a prepared write is run or dropped ---------------
-
-    def _pending(call: ActionCall) -> tuple[confirm_gate.ConfirmContext | None, str]:
-        found = confirm_gate.pending_for(call.conversation_id)
-        if not found:
-            return None, (
-                "Nothing is waiting for confirmation in this conversation (it may have "
-                "expired after 5 minutes). Ask the assistant to prepare it again."
-            )
-        if len(found) > 1:
-            # Never guess which one the user meant: an irreversible write.
-            return None, (
-                f"{len(found)} writes are waiting in this conversation. Cancel them and "
-                "ask for exactly one, so there is no doubt which one runs."
-            )
-        return found[0], ""
-
-    def confirm_write(call: ActionCall) -> ActionResult:
-        pending, problem = _pending(call)
-        if pending is None:
-            return ActionResult(message=problem, ok=False)
-        result = confirm_gate.execute(pending.token, conversation_id=call.conversation_id)
-        # The outcome goes back to the assistant as the next message so it can report it
-        # faithfully (submitted / visible in QSC / unverified) instead of the user guessing.
-        return ActionResult(
-            message=_text(result)[:300],
-            ok=bool(result.ok),
-            prompt=(
-                "I confirmed the QSC write you prepared. Result from QSC:\n\n"
-                f"{_text(result)}\n\nTell me plainly what happened: submitted, visible in "
-                "QSC, or still unverified. Do not resubmit it."
-            ),
-        )
-
-    def cancel_write(call: ActionCall) -> ActionResult:
-        pending, problem = _pending(call)
-        if pending is None:
-            return ActionResult(message=problem, ok=False)
-        result = confirm_gate.cancel(pending.token, conversation_id=call.conversation_id)
-        return ActionResult(message=_text(result), ok=bool(result.ok))
-
-    ctx.register_action("confirm_write", confirm_write)
-    ctx.register_action("cancel_write", cancel_write)
-
     _register_routes(ctx)
     log.info("activated version=%s", ctx.version)
 

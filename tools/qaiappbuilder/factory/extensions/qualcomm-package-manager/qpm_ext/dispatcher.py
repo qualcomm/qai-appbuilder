@@ -43,7 +43,7 @@ Intents
   Release and Diff (read-only):
     check_released, release_diff, diff_status, release_diff_download (writes files)
 
-  Writes (two stages, confirmed by the user's button):
+  Writes (two stages, confirmed by the user in the Submit SR dialog):
     prepare_add_cr     - S11 prepare adding CRs to an SR
     confirm_add_cr     - S11 run it
     prepare_create_sr  - S12 prepare creating a Standard Request
@@ -588,8 +588,8 @@ _ALIASES: dict[str, str] = {
 # The extension exposes the groups through different doors:
 #   READ     -> the read-only tool (never changes QSC data)
 #   DOWNLOAD -> the download tool (writes files on this computer)
-#   PREPARE  -> the prepare tool (registers a pending write, changes nothing yet)
-#   CONFIRM  -> reachable ONLY from the user's confirm button, never from a tool
+#   PREPARE  -> the dialog's check route (registers a pending write, changes nothing yet)
+#   CONFIRM  -> reachable ONLY from the Submit SR dialog's routes, never from a tool
 #
 # Aliases are resolved first, so an alias can never reach a group its target is
 # not allowed in.
@@ -677,7 +677,7 @@ def dispatch(
             ok=False,
             message=(
                 f"`{intent}` is not available through this tool. "
-                "Writes to QSC are confirmed with the confirm button, never by a tool call."
+                "Writes to QSC are made in the Submit SR dialog, never by a tool call."
             ),
         )
 

@@ -8,9 +8,8 @@
 No test talks to Qualcomm. The QSC client is replaced by a fake that records what it was
 asked, so these tests prove the SAFETY properties of the extension, not the QSC service:
 
-* the read tool can never reach a write, and no tool can confirm one;
-* a write is prepared by a tool and run only by the user's button, in the same conversation,
-  once, before it expires;
+* no tool can reach a write or confirm one: QSC changes only through the Submit SR dialog's
+  routes (check, then confirm), once, before the check expires;
 * the API key, proxy and TLS setting are read live from the host and never logged.
 """
 
@@ -197,7 +196,7 @@ def test_the_extension_loads_clean_through_the_real_host(world) -> None:
     st = world.host.status(NAME)
     assert st.state == "loaded" and st.error == "" and list(st.warnings) == []
     assert world.host.is_builtin(NAME)
-    assert set(st.tools) == {"qpm_query", "qpm_download_diff", "qpm_prepare_write"}
+    assert set(st.tools) == {"qpm_query", "qpm_download_diff"}
     assert st.prompts == {"active": 1}
 
 
@@ -206,29 +205,26 @@ def test_each_tool_has_the_permission_group_it_needs(world) -> None:
     assert group == {
         "qpm_query": "read",  # never changes anything
         "qpm_download_diff": "command",  # writes files on this computer
-        "qpm_prepare_write": "edit",  # prepares a change to QSC data
     }
 
 
-def test_there_is_no_tool_that_confirms_a_write(world) -> None:
+def test_there_is_no_tool_that_writes_to_qsc_or_confirms(world) -> None:
     names = set(world.host.status(NAME).tools)
-    assert not any("confirm" in n or "cancel" in n for n in names)
+    assert not any(w in n for n in names for w in ("confirm", "cancel", "prepare", "write", "sr"))
     for name in names:
         function = world.sink.tools[name][1]["function"]
         props = function["parameters"].get("properties", {})
-        # the only choice offered for a write is to PREPARE it
         enum = props.get("intent", {}).get("enum", [])
-        assert not any(i.startswith(("confirm", "cancel")) for i in enum)
+        assert not any(i.startswith(("confirm", "cancel", "prepare")) for i in enum)
         assert "confirm_token" not in props
 
 
-def test_the_menu_has_a_name_in_every_language_the_two_buttons_and_the_panel(world) -> None:
+def test_the_menu_has_a_name_in_every_language_two_panels_and_no_buttons(world) -> None:
     entry = next(e for e in world.host.ui_entries() if e["name"] == NAME)
     assert set(entry["labels"]) == {"en", "zh-CN", "zh-TW"}
-    assert [a["id"] for a in entry["actions"]] == ["confirm_write", "cancel_write"]
-    assert entry["module"].startswith(f"/api/ext/{NAME}/_ui/")  # the quick-start panel
-    for a in entry["actions"]:
-        assert set(a["labels"]) == {"en", "zh-CN", "zh-TW"}
+    # the old Confirm / Cancel buttons are gone: confirming happens inside the dialog
+    assert entry["actions"] == []
+    assert entry["module"].startswith(f"/api/ext/{NAME}/_ui/")  # the two dialogs
 
 
 def test_the_api_key_is_a_secret_setting_that_is_never_stored_by_the_extension(world) -> None:
@@ -261,11 +257,8 @@ def test_the_ambiguous_confirm_alias_does_not_exist(world) -> None:
     assert "confirm" not in d._ALIASES  # it could have been a way around the button
     assert d.intent_group("confirm") is None
     # through no door does it run anything: it is refused, and no handler exists for it
-    for tool in ("qpm_query", "qpm_prepare_write", "qpm_download_diff"):
-        args = {"intent": "confirm", "params": {"confirm_token": "x"}}
-        if tool == "qpm_download_diff":
-            continue  # that tool takes no intent: it can only ever download
-        assert call(world, tool, **args).startswith("ERROR")
+    args = {"intent": "confirm", "params": {"confirm_token": "x"}}
+    assert call(world, "qpm_query", **args).startswith("ERROR")  # the download tool has no intent
     assert d.dispatch("confirm", confirm_token="x").ok is False
     assert "confirm" not in d._HANDLERS
 
@@ -277,17 +270,6 @@ def test_every_intent_belongs_to_exactly_one_door(world) -> None:
     assert sum(len(x) for x in doors) == len(set().union(*doors))  # no intent in two doors
     # an alias keeps the door of its target
     assert all(d.intent_group(a) is not None for a in d._ALIASES)
-
-
-@pytest.mark.parametrize("intent", ["confirm_add_cr", "confirm_create_sr", "cancel_op"])
-def test_the_prepare_tool_cannot_confirm(world, intent) -> None:
-    out = call(world, "qpm_prepare_write", intent=intent, params={"confirm_token": "x"})
-    assert out.startswith("ERROR") and "not available through this tool" in out
-
-
-def test_the_prepare_tool_cannot_run_a_read_or_a_download(world) -> None:
-    for intent in ("list_st_crs", "release_diff_download"):
-        assert call(world, "qpm_prepare_write", intent=intent, params={}).startswith("ERROR")
 
 
 def test_blocking_wait_is_not_passed_through_to_a_lookup(world, monkeypatch) -> None:
@@ -314,105 +296,197 @@ def test_download_refuses_a_relative_or_a_file_destination(world, tmp_path: Path
     assert out.startswith("ERROR") and "not a folder" in out
 
 
-# ---- two-stage writes: prepare, then the button ---------------------------------------------
+# ---- two-stage writes, through the Submit SR dialog's routes ----------------------------
 
 
-def prepare_add(world, conversation="c1", cr_ids=(11, 22)):
-    return call(
-        world,
-        "qpm_prepare_write",
-        conversation,
-        intent="prepare_add_cr",
-        params={"sr_id": 5, "cr_ids": list(cr_ids), "base_build": "BASE.1"},
-    )
+def check(world, **form):
+    """The dialog's Check: ask the extension to verify the form (nothing is sent to QSC)."""
+    body = {"kind": "add_cr", "sr_id": "5", "cr_ids": "11, 22", "base_build": "BASE.1", **form}
+    return route(world, "POST", "write/prepare", body)
 
 
-def test_preparing_changes_nothing_in_qsc(world, qsc) -> None:
-    out = prepare_add(world)
-    assert "Confirm QSC write" in out and "11" in out and "22" in out
-    writes = [
-        r
-        for r in qsc.requests
-        if r[0] == "POST" and r[1].endswith("/serviceRequests/5/changeRequests")
-    ]
-    assert not writes
+def confirm(world, token):
+    return route(world, "POST", "write/confirm", {"token": token})
+
+
+def test_checking_changes_nothing_in_qsc_and_returns_what_would_be_sent(world, qsc) -> None:
+    out = check(world)
+    assert out["ok"] and out["ready"] and out["token"]
+    assert "11" in out["summary"] and "22" in out["summary"] and "SR" in out["operation"]
+    assert out["expires_in"] > 0
     assert qsc.added == []
+    assert not [r for r in qsc.requests if r[0] == "POST" and r[1].endswith("/5/changeRequests")]
 
 
-def test_the_button_runs_the_prepared_write_once(world, qsc) -> None:
-    prepare_add(world)
-    result = press(world, "confirm_write")
-    assert result.ok and qsc.added == [[11, 22]]
-    assert "I confirmed the QSC write" in result.prompt  # the outcome goes back to the assistant
-    again = press(world, "confirm_write")
-    assert not again.ok and qsc.added == [[11, 22]]  # a second click does not submit again
+def test_confirm_runs_the_checked_write_exactly_once(world, qsc) -> None:
+    token = check(world)["token"]
+    first = confirm(world, token)
+    assert first["ok"] and qsc.added == [[11, 22]]
+    again = confirm(world, token)
+    assert not again["ok"] and qsc.added == [[11, 22]]  # a second click does not submit again
 
 
-def test_the_button_does_nothing_without_a_prepared_write(world, qsc) -> None:
-    result = press(world, "confirm_write")
-    assert not result.ok and "Nothing is waiting" in result.message and qsc.added == []
+def test_confirm_needs_a_token_and_an_unknown_one_runs_nothing(world, qsc) -> None:
+    with pytest.raises(ExtensionError):
+        route(world, "POST", "write/confirm", {})
+    out = confirm(world, "0" * 32)
+    assert not out["ok"] and "not found" in out["message"] and qsc.added == []
 
 
-def test_a_write_prepared_in_one_conversation_is_not_run_from_another(world, qsc) -> None:
-    prepare_add(world, conversation="chat-A")
-    other = press(world, "confirm_write", conversation="chat-B")
-    assert not other.ok and qsc.added == []
-    mine = press(world, "confirm_write", conversation="chat-A")
-    assert mine.ok and qsc.added == [[11, 22]]
-
-
-def test_two_pending_writes_in_a_conversation_are_refused_not_guessed(world, qsc) -> None:
-    prepare_add(world, cr_ids=(1,))
-    prepare_add(world, cr_ids=(2,))
-    result = press(world, "confirm_write")
-    assert not result.ok and "2 writes" in result.message and qsc.added == []
-
-
-def test_an_expired_confirmation_is_not_run(world, qsc, monkeypatch) -> None:
-    prepare_add(world)
+def test_an_expired_check_is_not_run(world, qsc, monkeypatch) -> None:
+    token = check(world)["token"]
     gate = pkg(world, "confirm_gate")
     real = time.time
     monkeypatch.setattr(gate.time, "time", lambda: real() + gate.CONFIRM_TTL + 1)
-    result = press(world, "confirm_write")
-    assert not result.ok and qsc.added == []
+    out = confirm(world, token)
+    assert not out["ok"] and "expired" in out["message"] and qsc.added == []
 
 
-def test_cancel_drops_the_prepared_write(world, qsc) -> None:
-    prepare_add(world)
-    assert press(world, "cancel_write").ok
-    assert not press(world, "confirm_write").ok and qsc.added == []
+def test_cancel_drops_the_checked_write(world, qsc) -> None:
+    token = check(world)["token"]
+    assert route(world, "POST", "write/cancel", {"token": token})["ok"]
+    assert not confirm(world, token)["ok"] and qsc.added == []
+    assert route(world, "POST", "write/cancel", {}) == {"ok": True, "message": ""}
 
 
-def test_a_write_needs_a_baseline_and_a_clear_not_fixed(world, qsc) -> None:
-    no_base = call(
-        world, "qpm_prepare_write", intent="prepare_add_cr", params={"sr_id": 5, "cr_ids": [1]}
-    )
-    assert no_base.startswith("ERROR") and "baseline" in no_base.lower()
-    for verdict in ("Queued", "NotApplicable", "weird"):
-        qsc.search_status = verdict
-        out = prepare_add(world, cr_ids=(7,))
-        assert out.startswith("ERROR") and "clear Not Fixed" in out, verdict
+def test_a_token_is_long_and_random(world, qsc) -> None:
+    tokens = {check(world, cr_ids=str(n))["token"] for n in (1, 2, 3)}
+    assert len(tokens) == 3 and all(len(t) == 32 for t in tokens)  # not guessable
+
+
+def test_a_check_with_nothing_to_do_gives_nothing_to_confirm(world, qsc) -> None:
+    qsc.search_status = "Fixed"
+    out = check(world)
+    assert out["ok"] and not out["ready"] and out["token"] == ""
+    assert "nothing to add" in out["message"] and qsc.added == []
+
+
+@pytest.mark.parametrize("verdict", ["Queued", "NotApplicable", "weird"])
+def test_a_check_needs_a_clear_not_fixed(world, qsc, verdict) -> None:
+    qsc.search_status = verdict
+    out = check(world)
+    assert not out["ok"] and not out["ready"] and "clear Not Fixed" in out["message"]
     assert qsc.added == []
 
 
-def test_a_fixed_cr_is_not_requested(world, qsc) -> None:
-    qsc.search_status = "Fixed"
-    out = prepare_add(world)
-    assert "nothing to add" in out and qsc.added == []
-    assert not press(world, "confirm_write").ok
+def test_a_write_needs_a_baseline(world, qsc) -> None:
+    with pytest.raises(ExtensionError, match="baseline"):
+        check(world, base_build="   ")
+    assert qsc.requests == []
+
+
+def test_creating_an_sr_is_checked_then_confirmed(world, qsc, monkeypatch) -> None:
+    sent: list[dict] = []
+    ws = pkg(world, "skills.write_skills")
+    monkeypatch.setattr(
+        ws,
+        "_do_create_sr",
+        lambda client, sp, ids, comments="", family=None: (
+            sent.append({"sp": sp, "ids": ids, "comments": comments, "family": family}),
+            SimpleNamespace(ok=True, message="created", data=None),
+        )[1],
+    )
+    out = route(
+        world,
+        "POST",
+        "write/prepare",
+        {
+            "kind": "create_sr",
+            "sp": "SP.1",
+            "cr_ids": ["7", "8", "7"],
+            "base_build": "BASE.1",
+            "comments": " hi ",
+            "family": "",
+        },
+    )
+    assert out["ready"] and "SP.1" in out["summary"] and sent == []  # checked, not created
+    assert confirm(world, out["token"])["ok"]
+    assert sent == [{"sp": "SP.1", "ids": [7, 8], "comments": "hi", "family": None}]
 
 
 @pytest.mark.parametrize(
-    ("intent", "params"),
+    "form",
     [
-        ("prepare_add_cr", {"sr_id": 5, "cr_ids": [1]}),
-        ("prepare_create_sr", {"sp": "SP.1", "cr_ids": [1]}),
+        {"kind": ""},
+        {"kind": "delete_sr"},
+        {"sr_id": ""},
+        {"sr_id": "5x"},
+        {"sr_id": "-5"},
+        {"sr_id": "5\n6"},
+        {"cr_ids": ""},
+        {"cr_ids": "abc"},
+        {"cr_ids": "1, 2x"},
+        {"cr_ids": "1.5"},
+        {"cr_ids": " , ;"},
+        {"cr_ids": " ".join(str(n) for n in range(1, 32))},  # 31 > the 30 QSC allows
+        {"cr_ids": {"a": 1}},
     ],
 )
+def test_a_malformed_form_is_refused_before_qsc_is_asked(world, qsc, form) -> None:
+    with pytest.raises(ExtensionError):
+        check(world, **form)
+    assert qsc.requests == [] and qsc.added == []
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {"sp": ""},
+        {"sp": "a\nb"},
+        {"sp": "x" * 201},
+        {"cr_ids": " ".join(str(n) for n in range(1, 22))},  # 21 > the 20 an SR allows
+        {"comments": "x" * 2001},
+    ],
+)
+def test_a_malformed_create_form_is_refused(world, qsc, form) -> None:
+    base = {"kind": "create_sr", "sp": "SP.1", "cr_ids": "1", "base_build": "B"}
+    with pytest.raises(ExtensionError):
+        route(world, "POST", "write/prepare", {**base, **form})
+    assert qsc.requests == []
+
+
+def test_the_dialog_check_cannot_run_a_read_or_a_confirmation(world, qsc) -> None:
+    # `kind` only ever maps to the two prepare intents; nothing the browser sends picks another
+    for kind in ("confirm_add_cr", "cancel_op", "list_st_crs", "release_diff_download"):
+        with pytest.raises(ExtensionError):
+            route(world, "POST", "write/prepare", {"kind": kind, "base_build": "B", "cr_ids": "1"})
+    assert qsc.requests == []
+
+
+def test_the_check_route_has_its_own_door_even_if_the_form_parser_were_wrong(
+    world, qsc, monkeypatch
+) -> None:
+    """Defence in depth: the route runs only prepare intents, whatever the parser returns."""
+    init = sys.modules[module_name_for(NAME)]
+    for intent in ("list_st_crs", "confirm_add_cr", "cancel_op", "release_diff_download"):
+        monkeypatch.setattr(init, "_write_params", lambda _b, i=intent: (i, {"st_id": 1}))
+        out = route(world, "POST", "write/prepare", {})
+        assert not out["ok"] and not out["ready"] and "not available" in out["message"], intent
+    assert qsc.requests == []
+
+
+def test_the_write_routes_are_not_reachable_through_any_tool(world, qsc) -> None:
+    out = call(world, "qpm_query", intent="prepare_add_cr", params={"sr_id": 5, "cr_ids": [1]})
+    assert out.startswith("ERROR") and "not available through this tool" in out
+    assert qsc.requests == []
+
+
+def test_a_check_in_one_dialog_session_can_be_confirmed_only_by_its_token(world, qsc) -> None:
+    mine = check(world, cr_ids="1")["token"]
+    other = check(world, cr_ids="2")["token"]
+    assert confirm(world, other)["ok"] and qsc.added == [[2]]  # exactly the one named
+    assert confirm(world, mine)["ok"] and qsc.added == [[2], [1]]
+
+
 @pytest.mark.parametrize("flag", [True, "true", "True"])
-def test_skip_check_cannot_bypass_the_baseline_check(world, qsc, intent, params, flag) -> None:
-    out = call(world, "qpm_prepare_write", intent=intent, params={**params, "skip_check": flag})
-    assert out.startswith("ERROR") and "cannot be skipped" in out
+def test_skip_check_cannot_bypass_the_baseline_check(world, qsc, flag) -> None:
+    disp = pkg(world, "dispatcher")
+    for intent, params in (
+        ("prepare_add_cr", {"sr_id": 5, "cr_ids": [1]}),
+        ("prepare_create_sr", {"sp": "SP.1", "cr_ids": [1]}),
+    ):
+        out = disp.dispatch(intent, **params, skip_check=flag)
+        assert not out.ok and "cannot be skipped" in out.message
     assert qsc.requests == [] and qsc.added == []  # it stopped before asking QSC anything
 
 
@@ -483,23 +557,37 @@ def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, mon
         assert secret not in out
 
 
-# ---- the quick-start panel's routes: status and key ----------------------------------------------
+# ---- the dialogs' routes: status and key ----------------------------------------------
 
 
 def route(world, method: str, path: str, body=None):
     found = world.host.route_handler(NAME, method, path)
     assert found is not None, f"{method} {path} is not served"
     handler, params, _decl = found
-    req = RouteRequest(
-        method=method, path=path, params=params, query={}, body=body, headers={}
-    )
+    req = RouteRequest(method=method, path=path, params=params, query={}, body=body, headers={})
     return asyncio.run(call_handler(handler, req))
 
 
-def test_only_the_two_panel_routes_are_served(world) -> None:
-    assert world.host.route_handler(NAME, "GET", "status") is not None
-    assert world.host.route_handler(NAME, "POST", "key") is not None
-    for method, path in (("GET", "key"), ("POST", "status"), ("DELETE", "key"), ("GET", "dump")):
+def test_only_the_dialog_routes_are_served(world) -> None:
+    served = [
+        ("GET", "status"),
+        ("POST", "key"),
+        ("POST", "write/prepare"),
+        ("POST", "write/confirm"),
+        ("POST", "write/cancel"),
+    ]
+    for method, path in served:
+        assert world.host.route_handler(NAME, method, path) is not None
+    for method, path in (
+        ("GET", "key"),
+        ("POST", "status"),
+        ("GET", "write/prepare"),
+        ("PUT", "write/confirm"),
+        ("POST", "write"),
+        ("POST", "write/execute"),
+        ("DELETE", "key"),
+        ("GET", "dump"),
+    ):
         assert world.host.route_handler(NAME, method, path) is None
 
 
@@ -552,6 +640,9 @@ def test_the_panel_module_is_shipped_and_keeps_the_key_out_of_storage() -> None:
     assert "import " not in source.replace("// ", "")  # no imports: the host's Vue only
     assert "getting-started" in source and "API Keys" in source and "Generate" in source
     assert "api.closePanel" in source and "api.sendPrompt" in source
+    assert source.count("api.panel(") == 2  # Get started + Submit SR
+    assert "write/prepare" in source and "write/confirm" in source
+    assert "Confirm QSC write" not in source  # the old button is gone
     assert 'type: "password"' in source  # the key field hides what is typed
     assert "localStorage" not in source and "sessionStorage" not in source
 

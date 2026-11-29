@@ -3,9 +3,9 @@
   "name": "qualcomm-package-manager",
   "version": "0.1.0",
   "description": {
-    "en": "Query Qualcomm Software Center (QSC): change requests, builds, releases, diffs, tools and licenses. Prepare adding CRs to a request or creating a Standard Request; the write runs only when you click Confirm.",
-    "zh-CN": "查询高通软件中心（QSC）：变更请求（CR）、构建、发布、差异包、工具和许可证。可准备向请求添加 CR 或创建 Standard Request；只有你点击确认按钮后才会真正提交。",
-    "zh-TW": "查詢高通軟體中心（QSC）：變更請求（CR）、建置、發佈、差異套件、工具與授權。可準備向請求新增 CR 或建立 Standard Request；只有你按下確認按鈕後才會真正送出。"
+    "en": "Query Qualcomm Software Center (QSC): change requests, builds, releases, diffs, tools and licenses. The Submit SR dialog adds CRs to a request or creates a Standard Request; nothing is sent until you click Confirm in it.",
+    "zh-CN": "查询高通软件中心（QSC）：变更请求（CR）、构建、发布、差异包、工具和许可证。「提交 SR」弹窗可把 CR 加入请求或创建 Standard Request；只有你在弹窗里点击确认才会真正提交。",
+    "zh-TW": "查詢高通軟體中心（QSC）：變更請求（CR）、建置、發佈、差異套件、工具與授權。「提交 SR」視窗可將 CR 加入請求或建立 Standard Request；只有你在視窗中按下確認才會真正送出。"
   },
   "entry": "qpm_ext",
   "tools": [
@@ -16,10 +16,6 @@
     {
       "name": "qpm_download_diff",
       "group": "command"
-    },
-    {
-      "name": "qpm_prepare_write",
-      "group": "edit"
     }
   ],
   "prompts": [
@@ -33,7 +29,7 @@
       "key": "qsc_api_key",
       "type": "secret",
       "label": "QSC API key",
-      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. The Get started button under the chat box walks you through it.",
+      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. The Get started dialog under the chat box walks you through it.",
       "required": true
     },
     {
@@ -58,26 +54,6 @@
       "zh-TW": "高通軟體套件管理"
     },
     "icon": "📦",
-    "actions": [
-      {
-        "id": "confirm_write",
-        "label": {
-          "en": "Confirm QSC write",
-          "zh-CN": "确认提交到 QSC",
-          "zh-TW": "確認送出到 QSC"
-        },
-        "description": "Run the write the assistant just prepared in this conversation. It changes data in QSC."
-      },
-      {
-        "id": "cancel_write",
-        "label": {
-          "en": "Cancel QSC write",
-          "zh-CN": "取消提交",
-          "zh-TW": "取消送出"
-        },
-        "description": "Drop the write the assistant just prepared in this conversation."
-      }
-    ],
     "module": "web/index.js"
   },
   "routes": [
@@ -88,6 +64,18 @@
     {
       "method": "POST",
       "path": "key"
+    },
+    {
+      "method": "POST",
+      "path": "write/prepare"
+    },
+    {
+      "method": "POST",
+      "path": "write/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "write/cancel"
     }
   ]
 }

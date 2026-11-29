@@ -18,9 +18,17 @@ const activate = new Function(
   `${source.replace("export function activate", "function activate")}; return activate;`,
 )();
 
-function panel(opts: { keySet?: boolean; closePanel?: boolean; failSave?: boolean } = {}) {
-  let component: any;
-  let title: any;
+type Opts = {
+  keySet?: boolean;
+  closePanel?: boolean;
+  failSave?: boolean;
+  /** What the write routes answer; a function sees the request body. */
+  prepare?: unknown | ((body: any) => unknown);
+  confirm?: unknown | ((body: any) => unknown);
+};
+
+function build(opts: Opts = {}) {
+  const panels: Record<string, { title: any; component: any }> = {};
   const locale = Vue.ref("zh-CN");
   const api: Record<string, any> = {
     vue: Vue,
@@ -28,13 +36,16 @@ function panel(opts: { keySet?: boolean; closePanel?: boolean; failSave?: boolea
       return locale.value;
     },
     panel: (spec: any) => {
-      component = spec.component;
-      title = spec.title;
+      panels[spec.id ?? "default"] = { title: spec.title, component: spec.component };
     },
     toast: { success: vi.fn(), error: vi.fn() },
     sendPrompt: vi.fn(),
-    fetch: vi.fn(async (path: string, init?: { method?: string; body?: unknown }) => {
+    fetch: vi.fn(async (path: string, init?: { method?: string; body?: any }) => {
       if (path === "status") return { api_key_set: opts.keySet ?? false };
+      const answer = (v: unknown) => (typeof v === "function" ? v(init?.body) : v);
+      if (path === "write/prepare") return answer(opts.prepare);
+      if (path === "write/confirm") return answer(opts.confirm);
+      if (path === "write/cancel") return { ok: true, message: "" };
       if (path === "key" && init?.method === "POST") {
         if (opts.failSave) throw new Error("The API key could not be stored.");
         return { api_key_set: true };
@@ -44,7 +55,18 @@ function panel(opts: { keySet?: boolean; closePanel?: boolean; failSave?: boolea
   };
   if (opts.closePanel !== false) api.closePanel = vi.fn();
   activate(api);
-  return { api, locale, title, wrapper: mount(component) };
+  return { api, locale, panels };
+}
+
+function panel(opts: Opts = {}) {
+  const b = build(opts);
+  const { title, component } = b.panels.guide!;
+  return { api: b.api, locale: b.locale, title, wrapper: mount(component) };
+}
+
+function submit(opts: Opts = {}) {
+  const b = build(opts);
+  return { api: b.api, locale: b.locale, title: b.panels.submit!.title, wrapper: mount(b.panels.submit!.component) };
 }
 
 const examples = (wrapper: any) => wrapper.findAll('[data-testid="qpm-example"]');
@@ -53,6 +75,15 @@ describe("Qualcomm Package Manager quick-start panel", () => {
   it("is named Get started in every language", () => {
     const { title } = panel();
     expect(title).toEqual({ en: "Get started", "zh-CN": "快速上手", "zh-TW": "快速上手" });
+  });
+
+  it("no longer offers to change QSC from an example: that is the Submit SR dialog", async () => {
+    const { wrapper, api } = panel();
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("确认提交到 QSC");
+    expect(wrapper.text()).toContain("提交 SR");
+    for (const ex of examples(wrapper)) await ex.trigger("click");
+    for (const call of api.sendPrompt.mock.calls) expect(String(call[0])).not.toMatch(/prepare|submit/i);
   });
 
   it("shows the flow, the official key steps and the examples without calling any model", async () => {
@@ -64,7 +95,7 @@ describe("Qualcomm Package Manager quick-start panel", () => {
       expect(text).toContain(needle);
     }
     expect(wrapper.find('a[href^="https://api-docs.qualcomm.com/"]').exists()).toBe(true);
-    expect(examples(wrapper).length).toBeGreaterThanOrEqual(6);
+    expect(examples(wrapper).length).toBeGreaterThanOrEqual(5);
     expect(api.sendPrompt).not.toHaveBeenCalled();
   });
 
@@ -152,5 +183,205 @@ describe("Qualcomm Package Manager quick-start panel", () => {
     expect(api.toast.error).toHaveBeenCalled();
     expect(api.closePanel).not.toHaveBeenCalled();
     expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+});
+
+// ---- the Submit SR dialog ------------------------------------------------------------------------
+
+const READY = {
+  ok: true,
+  ready: true,
+  token: "tok-1",
+  operation: "Add CRs to SR 5 (batch 1/1, 2 CR(s))",
+  summary: "Target SR 5\nCR 11: a title",
+  message: "",
+  expires_in: 300,
+};
+const tid = (id: string) => `[data-testid="${id}"]`;
+
+async function fill(wrapper: any, kind: "add_cr" | "create_sr" = "add_cr") {
+  if (kind === "add_cr") await wrapper.get(tid("qpm-sr-sr_id")).setValue("5");
+  else await wrapper.get(tid("qpm-sr-sp")).setValue("SP.1");
+  await wrapper.get(tid("qpm-sr-cr_ids")).setValue("11, 22");
+  await wrapper.get(tid("qpm-sr-base_build")).setValue("BASE.1");
+}
+
+describe("Qualcomm Package Manager Submit SR dialog", () => {
+  it("is named Submit SR and has two tabs", async () => {
+    const { wrapper, title } = submit();
+    await flushPromises();
+    expect(title).toEqual({ en: "Submit SR", "zh-CN": "提交 SR", "zh-TW": "提交 SR" });
+    expect(wrapper.get(tid("qpm-tab-add_cr")).text()).toBe("添加 CR 到已有 SR");
+    expect(wrapper.get(tid("qpm-tab-create_sr")).text()).toBe("创建新 SR");
+    expect(wrapper.find(tid("qpm-sr-sr_id")).exists()).toBe(true);
+    expect(wrapper.find(tid("qpm-sr-sp")).exists()).toBe(false);
+  });
+
+  it("the other tab asks for the product instead of the SR number", async () => {
+    const { wrapper } = submit();
+    await flushPromises();
+    await wrapper.get(tid("qpm-tab-create_sr")).trigger("click");
+    expect(wrapper.find(tid("qpm-sr-sp")).exists()).toBe(true);
+    expect(wrapper.find(tid("qpm-sr-sr_id")).exists()).toBe(false);
+    expect(wrapper.find(tid("qpm-sr-comments")).exists()).toBe(true);
+  });
+
+  it("warns when no API key is saved, and not when one is", async () => {
+    const none = submit({ keySet: false });
+    await flushPromises();
+    expect(none.wrapper.find(tid("qpm-sr-nokey")).exists()).toBe(true);
+    const set = submit({ keySet: true });
+    await flushPromises();
+    expect(set.wrapper.find(tid("qpm-sr-nokey")).exists()).toBe(false);
+  });
+  it("Check sends the form, shows the summary and only then offers Confirm; nothing is confirmed yet", async () => {
+    const { wrapper, api } = submit({ prepare: READY });
+    await flushPromises();
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false); // nothing checked yet
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    expect(api.fetch).toHaveBeenCalledWith("write/prepare", {
+      method: "POST",
+      body: { kind: "add_cr", base_build: "BASE.1", cr_ids: "11, 22", sr_id: "5" },
+    });
+    expect(wrapper.get(tid("qpm-sr-summary")).text()).toContain("CR 11: a title");
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(true);
+    expect(api.fetch.mock.calls.some((c: any[]) => c[0] === "write/confirm")).toBe(false);
+    expect(api.sendPrompt).not.toHaveBeenCalled(); // the assistant is not involved
+  });
+
+  it("Confirm sends only the token of the check, once, and shows QSC's answer", async () => {
+    const { wrapper, api } = submit({
+      prepare: READY,
+      confirm: { ok: true, message: "[verified] 2 CR(s) are in SR 5" },
+    });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    await wrapper.get(tid("qpm-sr-confirm")).trigger("click");
+    await flushPromises();
+    const confirms = api.fetch.mock.calls.filter((c: any[]) => c[0] === "write/confirm");
+    expect(confirms).toEqual([["write/confirm", { method: "POST", body: { token: "tok-1" } }]]);
+    expect(wrapper.get(tid("qpm-sr-result")).text()).toContain("[verified] 2 CR(s) are in SR 5");
+    expect(api.toast.success).toHaveBeenCalled();
+    // the token is spent: no Confirm button is left to click a second time
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("a failed submit is shown as a failure and cannot be confirmed again", async () => {
+    const { wrapper, api } = submit({
+      prepare: READY,
+      confirm: { ok: false, message: "[!] accepted but not visible yet; do not resubmit" },
+    });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    await wrapper.get(tid("qpm-sr-confirm")).trigger("click");
+    await flushPromises();
+    const box = wrapper.get(tid("qpm-sr-result"));
+    expect(box.attributes("role")).toBe("alert");
+    expect(box.text()).toContain("do not resubmit");
+    expect(api.toast.error).toHaveBeenCalled();
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+  });
+
+  it("Cancel drops the check on the server and hides Confirm", async () => {
+    const { wrapper, api } = submit({ prepare: READY });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    await wrapper.get(tid("qpm-sr-cancel")).trigger("click");
+    await flushPromises();
+    expect(api.fetch).toHaveBeenCalledWith("write/cancel", { method: "POST", body: { token: "tok-1" } });
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+    expect(wrapper.find(tid("qpm-sr-check")).exists()).toBe(true);
+  });
+
+  it("editing a field after the check withdraws it, so what is confirmed is what was checked", async () => {
+    const { wrapper, api } = submit({ prepare: READY });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(true);
+    await wrapper.get(tid("qpm-sr-cr_ids")).setValue("11, 22, 33");
+    await flushPromises();
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+    expect(api.fetch).toHaveBeenCalledWith("write/cancel", { method: "POST", body: { token: "tok-1" } });
+  });
+
+  it("switching tabs withdraws the check too", async () => {
+    const { wrapper } = submit({ prepare: READY });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    await wrapper.get(tid("qpm-tab-create_sr")).trigger("click");
+    await flushPromises();
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+  });
+
+  it("a check that finds nothing to do shows why and offers no Confirm", async () => {
+    const { wrapper } = submit({
+      prepare: { ok: true, ready: false, token: "", message: "Every CR is already Fixed in the baseline; nothing to add" },
+    });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    expect(wrapper.get(tid("qpm-sr-result")).text()).toContain("nothing to add");
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+  });
+
+  it("a refused check shows the reason and offers no Confirm", async () => {
+    const { wrapper } = submit({
+      prepare: { ok: false, ready: false, token: "", message: "ERROR: The CR inclusion check did not give a clear Not Fixed" },
+    });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    expect(wrapper.get(tid("qpm-sr-error")).text()).toContain("clear Not Fixed");
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+  });
+
+  it("a server-side validation error is shown in the dialog", async () => {
+    const { wrapper } = submit({
+      prepare: () => {
+        throw new Error("'abc' is not a CR number.");
+      },
+    });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    expect(wrapper.get(tid("qpm-sr-error")).text()).toContain("not a CR number");
+  });
+
+  it("the create tab sends the product, family and comments", async () => {
+    const { wrapper, api } = submit({ prepare: { ...READY, operation: "Create a Standard Request" } });
+    await flushPromises();
+    await wrapper.get(tid("qpm-tab-create_sr")).trigger("click");
+    await fill(wrapper, "create_sr");
+    await wrapper.get(tid("qpm-sr-comments")).setValue("please");
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    expect(api.fetch).toHaveBeenCalledWith("write/prepare", {
+      method: "POST",
+      body: { kind: "create_sr", base_build: "BASE.1", cr_ids: "11, 22", sp: "SP.1", family: "", comments: "please" },
+    });
+  });
+
+  it("works in English", async () => {
+    const { wrapper, locale } = submit();
+    locale.value = "en";
+    await flushPromises();
+    expect(wrapper.get(tid("qpm-tab-add_cr")).text()).toBe("Add CRs to an SR");
+    expect(wrapper.get(tid("qpm-sr-check")).text()).toBe("Check");
   });
 });

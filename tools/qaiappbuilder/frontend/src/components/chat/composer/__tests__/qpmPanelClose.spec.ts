@@ -90,4 +90,34 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     expect(w.emitted("send-prompt")?.length).toBe(1); // the LLM request is sent
     expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull(); // and the dialog closes
   });
+
+  it("shows two buttons, Get started and Submit SR, each opening its own dialog", async () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: "en",
+      messages: { en: { extensions: enExtensions, common: { cancel: "Cancel" } } },
+    });
+    const w = mount(ComposerExtensionMenu, {
+      props: { tabId: "tab-1", conversationId: "conv-1" },
+      slots: { default: "<span />" },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    });
+    mounted.push(w);
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
+    await flushPromises();
+    await w.get(`[data-testid="ext-menu-item-${NAME}"]`).trigger("click");
+    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(2));
+    expect(w.findAll("[data-panel-id]").map((b) => b.text())).toEqual(["Get started", "Submit SR"]);
+
+    await w.get('[data-panel-id="submit"]').trigger("click");
+    expect(document.querySelector('[data-testid="qpm-tab-add_cr"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="qpm-key-input"]')).toBeNull();
+
+    // clicking the other button switches to its dialog
+    await w.get('[data-panel-id="guide"]').trigger("click");
+    expect(document.querySelector('[data-testid="qpm-key-input"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="qpm-tab-add_cr"]')).toBeNull();
+  });
 });

@@ -3,12 +3,13 @@
 A built-in extension (source in `factory/extensions/qualcomm-package-manager/`). It lets the
 assistant look things up in **Qualcomm Software Center (QSC)** through the QSC Public API:
 change requests (CRs), builds, releases, Diff packages, tools and licenses. It can also
-**prepare** adding CRs to a request or creating a Standard Request, but it only **submits**
-when you click a button.
+add CRs to a request or create a Standard Request, but only in the **Submit SR** dialog, where
+you fill in a form, check it and confirm it yourself. The assistant cannot submit anything.
 
 It is a port of the external `qpm-skill`, rebuilt around what an extension offers: the API key
-lives in the app's secret store, requests use the app's proxy and TLS setting, the write is
-confirmed by a button instead of a typed code, and everything stays in one process.
+lives in the app's secret store, requests use the app's proxy and TLS setting, a write
+is confirmed in a dialog by the user instead of by a typed code, and everything stays in one
+process.
 
 ## Before you use it
 
@@ -29,11 +30,11 @@ and sends it to the chat. The text is fixed; the model is not involved.
    **QSC user ID** on the card's Settings (needed only to list your own Standard Requests).
 3. **Ask**, or click an example in the dialog.
 
-Buttons under the chat box: **Get started**, and **Confirm QSC write** / **Cancel QSC write**
-(only meaningful after the assistant prepared a write).
+Two buttons under the chat box: **Get started** and **Submit SR** (below).
 
-The dialog is `web/index.js`. It talks to two routes of this extension: `GET status` (is a key
-saved? never the key) and `POST key` (save it).
+The dialogs are in `web/index.js`. They talk to the extension through five routes: `GET status`
+(is a key saved? never the key), `POST key` (save it), and `POST write/prepare`,
+`POST write/confirm`, `POST write/cancel` (the Submit SR dialog).
 
 Your account must be entitled to the QSC API. A `401`/`403` is an access problem, not proof that
 an ID is wrong. The extension talks only to `https://api.qualcomm.com`.
@@ -48,28 +49,34 @@ an ID is wrong. The extension talks only to `https://api.qualcomm.com`.
 | Is a CR already fixed in a build, CR differences between two builds, known issues | `qpm_query` | start a background job and return a `job_id`; ask again later (`check_job`) |
 | Were CRs released with an ST, can a Diff be downloaded | `qpm_query` | read only |
 | Download a Diff package to a folder | `qpm_download_diff` | writes files; needs an absolute folder you named |
-| Add CRs to a request / create a Standard Request | `qpm_prepare_write` | **prepares only** |
+| Add CRs to a request / create a Standard Request | none: the **Submit SR** dialog | you confirm; the assistant has no tool for it |
 
-## Writes: prepare, then your click
+## Writes: the Submit SR dialog
 
-Adding CRs and creating a Standard Request change data in QSC. The assistant can only
-*prepare* them. There is **no tool that confirms**.
+Adding CRs and creating a Standard Request change data in QSC, so the assistant has **no tool**
+for them and cannot confirm one. Click **Submit SR** under the input box. It has two tabs:
 
-1. The assistant calls `qpm_prepare_write`. It needs a baseline build, and every CR must be
-   `Not Fixed` there. `Fixed` CRs are left out; `NotApplicable`, `Queued`, missing or unknown
-   results stop the operation. This check cannot be skipped.
-2. It shows you the complete summary.
-3. Click **Confirm QSC write** (or **Cancel QSC write**) under the input box.
+* **Add CRs to an SR**: the SR number, the CR numbers (at most 30) and a baseline build.
+* **Create an SR**: the software product, the CR numbers (at most 20), a baseline build, and
+  optionally a product family and comments.
 
-Guarantees, each covered by a test:
+1. Fill in the form and click **Check**. The extension asks QSC whether each CR is `Not Fixed` in
+   the baseline build. `Fixed` CRs are left out; `NotApplicable`, `Queued`, missing or unknown
+   results stop the operation. This check cannot be skipped. **Nothing is sent to QSC yet.**
+2. The dialog shows what would be sent. If you change any field or tab, the check is withdrawn.
+3. Click **Confirm and submit to QSC**, or **Cancel**. The dialog then shows QSC's answer.
 
-* the code is valid for 5 minutes;
-* it belongs to the conversation that prepared it: another chat tab cannot use it;
-* it runs at most once: a second click, or a click while it is still running, is refused;
-* if two writes are waiting in one conversation, nothing runs until you cancel one;
+The request to confirm comes from your click in the dialog; the assistant can neither call it
+nor see the token. Guarantees, each covered by a test:
+
+* the check is valid for 5 minutes, and its token is random and 128 bits long;
+* the token runs at most once: a second click, or a click while it is still running, is refused;
+* the form is validated before QSC is asked (CR numbers are digits, the counts are limited);
 * a failed or timed-out write is **never retried automatically**. The outcome is unknown until
   you check QSC.
 
+The assistant can still help beforehand with read-only lookups (is a CR already in a build, what
+are my requests) and tells you to open **Submit SR**.
 A successful reply from QSC is not proof the data was saved. After adding CRs the extension
 reads QSC back; a CR that does not appear yet is reported as *not yet verified*, not as failed.
 
@@ -97,11 +104,11 @@ remove the extension with *delete data* ticked.
 ## Layout
 
 ```
-extension.json          manifest: 3 tools, 2 buttons, settings, prompt
+extension.json          manifest: 2 tools, 5 routes, settings, prompt
 prompts/active.md       rules the model follows in this mode
-web/index.js            the Get started dialog (front end, fixed text)
-qpm_ext/__init__.py     activate(): tools, the two buttons, the two routes; which door each intent may use
-qpm_ext/dispatcher.py   intent -> skill routing, and the four doors (read/download/prepare/confirm)
+web/index.js            the Get started and Submit SR dialogs (front end)
+qpm_ext/__init__.py     activate(): the two tools and the five routes (form checks, write/prepare|confirm|cancel)
+qpm_ext/dispatcher.py   intent -> skill routing, and the four doors (read/download/prepare/confirm); the last two are reachable only from the dialog
 qpm_ext/confirm_gate.py the two-stage write gate
 qpm_ext/qsc_client.py   QSC HTTP client (retries, paging)
 qpm_ext/net.py          the only place that opens a connection (app proxy, TLS, https only)
