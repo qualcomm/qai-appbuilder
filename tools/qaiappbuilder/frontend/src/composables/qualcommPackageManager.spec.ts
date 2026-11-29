@@ -75,9 +75,9 @@ describe("Qualcomm Package Manager quick-start panel", () => {
     const byHref = Object.fromEntries(links.map((a: any) => [a.attributes("href"), a]));
     expect(Object.keys(byHref).sort()).toEqual([
       "https://api-docs.qualcomm.com/qualcomm-software-center/getting-started",
-      "https://softwarecenter.qualcomm.com",
+      "https://softwarecenter.qualcomm.com/",
     ]);
-    expect(byHref["https://softwarecenter.qualcomm.com"].text()).toBe("Qualcomm Software Center");
+    expect(byHref["https://softwarecenter.qualcomm.com/"].text()).toBe("Qualcomm Software Center");
     for (const a of links) {
       // a new window, never the app's own page; no opener handle for the site
       expect(a.attributes("target")).toBe("_blank");

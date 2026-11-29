@@ -11,7 +11,7 @@ export function activate(api) {
   const tr = (zh, en) => (isEnglish.value ? en : zh);
   const message = (error) => (error instanceof Error ? error.message : String(error));
 
-  const QSC_URL = "https://softwarecenter.qualcomm.com";
+  const QSC_URL = "https://softwarecenter.qualcomm.com/";
   const GUIDE_URL = "https://api-docs.qualcomm.com/qualcomm-software-center/getting-started";
 
   // What it can do. Each `ask` is sent as the user's message when the example is clicked.
