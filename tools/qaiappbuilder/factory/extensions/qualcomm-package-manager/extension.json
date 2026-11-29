@@ -1,0 +1,58 @@
+{
+  "manifest_version": 1,
+  "name": "qualcomm-package-manager",
+  "version": "0.1.0",
+  "description": {
+    "en": "Query Qualcomm Software Center (QSC): change requests, builds, releases, diffs, tools and licenses. Prepare adding CRs to a request or creating a Standard Request; the write runs only when you click Confirm.",
+    "zh-CN": "查询高通软件中心（QSC）：变更请求（CR）、构建、发布、差异包、工具和许可证。可准备向请求添加 CR 或创建 Standard Request；只有你点击确认按钮后才会真正提交。",
+    "zh-TW": "查詢高通軟體中心（QSC）：變更請求（CR）、建置、發佈、差異套件、工具與授權。可準備向請求新增 CR 或建立 Standard Request；只有你按下確認按鈕後才會真正送出。"
+  },
+  "entry": "qpm_ext",
+  "tools": [
+    { "name": "qpm_query", "group": "read" },
+    { "name": "qpm_download_diff", "group": "command" },
+    { "name": "qpm_prepare_write", "group": "edit" }
+  ],
+  "prompts": [
+    { "when": "active", "file": "prompts/active.md" }
+  ],
+  "settings": [
+    {
+      "key": "qsc_api_key",
+      "type": "secret",
+      "label": "QSC API key",
+      "description": "Your own key, generated at https://api-docs.qualcomm.com/ after you sign in. It is stored encrypted and never shown again.",
+      "required": true
+    },
+    {
+      "key": "qsc_user_id",
+      "type": "text",
+      "label": "QSC user ID",
+      "description": "Optional. Needed only to list your own Standard Requests."
+    },
+    {
+      "key": "timeout",
+      "type": "number",
+      "label": "Request timeout (s)",
+      "default": 30,
+      "min": 5,
+      "max": 300
+    }
+  ],
+  "ui": {
+    "label": { "en": "Qualcomm Package Manager", "zh-CN": "高通软件包管理", "zh-TW": "高通軟體套件管理" },
+    "icon": "📦",
+    "actions": [
+      {
+        "id": "confirm_write",
+        "label": { "en": "Confirm QSC write", "zh-CN": "确认提交到 QSC", "zh-TW": "確認送出到 QSC" },
+        "description": "Run the write the assistant just prepared in this conversation. It changes data in QSC."
+      },
+      {
+        "id": "cancel_write",
+        "label": { "en": "Cancel QSC write", "zh-CN": "取消提交", "zh-TW": "取消送出" },
+        "description": "Drop the write the assistant just prepared in this conversation."
+      }
+    ]
+  }
+}

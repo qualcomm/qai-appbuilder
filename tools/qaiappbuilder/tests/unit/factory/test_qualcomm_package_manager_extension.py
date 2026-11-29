@@ -1,0 +1,584 @@
+# ---------------------------------------------------------------------
+# Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+# SPDX-License-Identifier: BSD-3-Clause
+# ---------------------------------------------------------------------
+
+"""Built-in ``qualcomm-package-manager``: loaded through the real extension host.
+
+No test talks to Qualcomm. The QSC client is replaced by a fake that records what it was
+asked, so these tests prove the SAFETY properties of the extension, not the QSC service:
+
+* the read tool can never reach a write, and no tool can confirm one;
+* a write is prepared by a tool and run only by the user's button, in the same conversation,
+  once, before it expires;
+* the API key, proxy and TLS setting are read live from the host and never logged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import sys
+import threading
+import time
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from qai.platform.user_extensions import UserExtensionHost, module_name_for, run_action
+
+ROOT = Path(__file__).resolve().parents[3]
+EXT = ROOT / "factory" / "extensions" / "qualcomm-package-manager"
+NAME = "qualcomm-package-manager"
+KEY = "qsc-key-SECRET-0123456789"
+PROXY = "http://user:proxy-pass@proxy.example:8080"
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.tools: dict[str, tuple[Any, Any]] = {}
+
+    def tool_names(self) -> frozenset[str]:
+        return frozenset(self.tools)
+
+    def register(self, name, handler, *, schema) -> None:
+        self.tools[name] = (handler, schema)
+
+    def unregister(self, name) -> None:
+        self.tools.pop(name, None)
+
+    def handler_for(self, name):
+        return self.tools.get(name, (None,))[0]
+
+
+class SecretStore:
+    def __init__(self) -> None:
+        self.data: dict[tuple[str, str], str] = {}
+
+    def get(self, service, key):
+        return self.data[(service, key)]
+
+    def set(self, service, key, value) -> None:
+        self.data[(service, key)] = value
+
+    def delete(self, service, key) -> None:
+        del self.data[(service, key)]
+
+    def list_keys(self, service):
+        return [k for s, k in self.data if s == service]
+
+    def exists(self, service, key) -> bool:
+        return (service, key) in self.data
+
+
+class Env:
+    """What the host would inject; tests change it between calls."""
+
+    def __init__(self) -> None:
+        self.settings: dict[str, Any] = {}
+        self.proxy: str | None = None
+        self.verify = True
+
+
+@pytest.fixture
+def world(tmp_path: Path):
+    scan = tmp_path / "extensions"
+    scan.mkdir()
+    builtin = tmp_path / "builtin"
+    shutil.copytree(EXT, builtin / NAME, ignore=shutil.ignore_patterns("__pycache__"))
+    prefix = module_name_for(NAME)
+    before = {k for k in sys.modules if k == prefix or k.startswith(prefix + ".")}
+    sink, store, env = Sink(), SecretStore(), Env()
+    host = UserExtensionHost(
+        scan,
+        sink,
+        data_root=tmp_path,
+        builtin_root=builtin,
+        secret_store=store,
+        stored_settings=lambda _n: env.settings,
+        proxy_url=lambda: env.proxy,
+        ssl_verify=lambda: env.verify,
+    )
+    host.load_all()
+    try:
+        yield SimpleNamespace(host=host, sink=sink, store=store, env=env, tmp=tmp_path)
+    finally:
+        host.unload_all()
+        for key in list(sys.modules):
+            if (key == prefix or key.startswith(prefix + ".")) and key not in before:
+                sys.modules.pop(key, None)
+
+
+def pkg(world, module: str):
+    """A submodule of the loaded extension (the same module objects the tools use)."""
+    return sys.modules[f"{module_name_for(NAME)}.{module}"]
+
+
+def call(world, tool: str, conversation: str = "c1", **arguments):
+    req = SimpleNamespace(
+        arguments=arguments, tool_name=tool, conversation_id=conversation, tab_id="t"
+    )
+    return asyncio.run(world.sink.tools[tool][0](req))
+
+
+def press(world, action: str, conversation: str = "c1"):
+    decl, handler = world.host.action_handler(NAME, action)
+    return asyncio.run(run_action(decl, handler, {}, conversation_id=conversation, tab_id="t"))
+
+
+# ---- a fake QSC, so no test goes near the network ----------------------------------------
+
+
+class FakeQsc:
+    """Records every request; answers the few endpoints the write path uses."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str]] = []
+        self.created_sr = 0
+        self.added: list[list[int]] = []
+        self.search_status = "Not Fixed"
+
+    def get(self, path, params=None):
+        self.requests.append(("GET", path))
+        if path.endswith("/changeRequests"):
+            built = [{"changeRequestId": c} for batch in self.added for c in batch]
+            return {"spBuildCrDetails": [{"productBuild": "B", "changeRequestDetails": built}]}
+        return {}
+
+    def post(self, path, body=None, params=None):
+        self.requests.append(("POST", path))
+        if path.endswith("/changeRequests") and isinstance(body, dict):
+            self.added.append(list(body["changeRequestIds"]))
+            return {}
+        if path.endswith("/changeRequests/details"):
+            return {"crDetails": [{"problemDescription": "a title"}]}
+        return {}
+
+    def _headers(self):
+        return {}
+
+
+@pytest.fixture
+def qsc(world, monkeypatch) -> FakeQsc:
+    fake = FakeQsc()
+    for mod in ("qsc_client", "skills.write_skills", "skills.cr_skills"):
+        m = pkg(world, mod)
+        if hasattr(m, "get_client"):
+            monkeypatch.setattr(m, "get_client", lambda: fake)
+
+    def fake_search(cr_ids, build_id, wait=False, client=None):
+        rows = [{"changeRequestId": c, "crStatus": fake.search_status} for c in cr_ids]
+        return SimpleNamespace(ok=True, data={"result": {"data": rows}}, message="ok")
+
+    monkeypatch.setattr(pkg(world, "skills.cr_skills"), "search_cr_in_build", fake_search)
+    # the verification waits would only slow the test down
+    ws = pkg(world, "skills.write_skills")
+    monkeypatch.setattr(ws, "_VERIFY_INITIAL_WAIT", 0)
+    monkeypatch.setattr(ws, "_VERIFY_RETRY_WAIT", 0)
+    return fake
+
+
+# ---- loading -----------------------------------------------------------------------------
+
+
+def test_the_extension_loads_clean_through_the_real_host(world) -> None:
+    st = world.host.status(NAME)
+    assert st.state == "loaded" and st.error == "" and list(st.warnings) == []
+    assert world.host.is_builtin(NAME)
+    assert set(st.tools) == {"qpm_query", "qpm_download_diff", "qpm_prepare_write"}
+    assert st.prompts == {"active": 1}
+
+
+def test_each_tool_has_the_permission_group_it_needs(world) -> None:
+    group = {n: world.host.tools[n].declaration.group for n in world.host.status(NAME).tools}
+    assert group == {
+        "qpm_query": "read",  # never changes anything
+        "qpm_download_diff": "command",  # writes files on this computer
+        "qpm_prepare_write": "edit",  # prepares a change to QSC data
+    }
+
+
+def test_there_is_no_tool_that_confirms_a_write(world) -> None:
+    names = set(world.host.status(NAME).tools)
+    assert not any("confirm" in n or "cancel" in n for n in names)
+    for name in names:
+        function = world.sink.tools[name][1]["function"]
+        props = function["parameters"].get("properties", {})
+        # the only choice offered for a write is to PREPARE it
+        enum = props.get("intent", {}).get("enum", [])
+        assert not any(i.startswith(("confirm", "cancel")) for i in enum)
+        assert "confirm_token" not in props
+
+
+def test_the_menu_has_a_name_in_every_language_and_the_two_buttons(world) -> None:
+    entry = next(e for e in world.host.ui_entries() if e["name"] == NAME)
+    assert set(entry["labels"]) == {"en", "zh-CN", "zh-TW"}
+    assert {a["id"] for a in entry["actions"]} == {"confirm_write", "cancel_write"}
+    for a in entry["actions"]:
+        assert set(a["labels"]) == {"en", "zh-CN", "zh-TW"}
+
+
+def test_the_api_key_is_a_secret_setting_that_is_never_stored_by_the_extension(world) -> None:
+    settings = {s.key: s for s in world.host.manifest(NAME).settings}
+    assert settings["qsc_api_key"].type == "secret" and settings["qsc_api_key"].required
+    assert "qsc_api_key" not in dict(world.host._contexts[NAME].settings)  # secrets are not here
+
+
+# ---- the doors: what each tool may reach ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "intent",
+    ["confirm_add_cr", "confirm_create_sr", "cancel_op", "prepare_add_cr", "prepare_create_sr"],
+)
+def test_the_read_tool_cannot_reach_a_write_or_a_confirmation(world, intent) -> None:
+    out = call(world, "qpm_query", intent=intent, params={"confirm_token": "x"})
+    assert out.startswith("ERROR") and "not available through this tool" in out
+
+
+@pytest.mark.parametrize("alias", ["add_cr", "create_sr", "cancel"])
+def test_an_alias_cannot_smuggle_a_write_through_the_read_tool(world, alias) -> None:
+    out = call(world, "qpm_query", intent=alias, params={})
+    # refused because of the door, not because the name is unknown
+    assert out.startswith("ERROR") and "not available through this tool" in out
+
+
+def test_the_ambiguous_confirm_alias_does_not_exist(world) -> None:
+    d = pkg(world, "dispatcher")
+    assert "confirm" not in d._ALIASES  # it could have been a way around the button
+    assert d.intent_group("confirm") is None
+    # through no door does it run anything: it is refused, and no handler exists for it
+    for tool in ("qpm_query", "qpm_prepare_write", "qpm_download_diff"):
+        args = {"intent": "confirm", "params": {"confirm_token": "x"}}
+        if tool == "qpm_download_diff":
+            continue  # that tool takes no intent: it can only ever download
+        assert call(world, tool, **args).startswith("ERROR")
+    assert d.dispatch("confirm", confirm_token="x").ok is False
+    assert "confirm" not in d._HANDLERS
+
+
+def test_every_intent_belongs_to_exactly_one_door(world) -> None:
+    d = pkg(world, "dispatcher")
+    doors = [d.READ_INTENTS, d.DOWNLOAD_INTENTS, d.PREPARE_INTENTS, d.CONFIRM_INTENTS]
+    assert set().union(*doors) == set(d._HANDLERS)  # nothing is unreachable or unguarded
+    assert sum(len(x) for x in doors) == len(set().union(*doors))  # no intent in two doors
+    # an alias keeps the door of its target
+    assert all(d.intent_group(a) is not None for a in d._ALIASES)
+
+
+@pytest.mark.parametrize("intent", ["confirm_add_cr", "confirm_create_sr", "cancel_op"])
+def test_the_prepare_tool_cannot_confirm(world, intent) -> None:
+    out = call(world, "qpm_prepare_write", intent=intent, params={"confirm_token": "x"})
+    assert out.startswith("ERROR") and "not available through this tool" in out
+
+
+def test_the_prepare_tool_cannot_run_a_read_or_a_download(world) -> None:
+    for intent in ("list_st_crs", "release_diff_download"):
+        assert call(world, "qpm_prepare_write", intent=intent, params={}).startswith("ERROR")
+
+
+def test_blocking_wait_is_not_passed_through_to_a_lookup(world, monkeypatch) -> None:
+    seen: dict[str, Any] = {}
+    disp = pkg(world, "dispatcher")
+    real = disp.dispatch
+
+    def spy(intent, **kw):
+        seen.update(kw)
+        return real(intent, **kw)
+
+    monkeypatch.setattr(disp, "dispatch", spy)
+    monkeypatch.setattr(sys.modules[module_name_for(NAME)], "dispatcher", disp)
+    call(world, "qpm_query", intent="check_job", params={"job_id": "nope", "wait": "true"})
+    assert "wait" not in seen
+
+
+def test_download_refuses_a_relative_or_a_file_destination(world, tmp_path: Path) -> None:
+    out = call(world, "qpm_download_diff", st_id=1, base_build="b", save_dir="relative/dir")
+    assert out.startswith("ERROR") and "absolute" in out
+    a_file = tmp_path / "f.txt"
+    a_file.write_text("x")
+    out = call(world, "qpm_download_diff", st_id=1, base_build="b", save_dir=str(a_file))
+    assert out.startswith("ERROR") and "not a folder" in out
+
+
+# ---- two-stage writes: prepare, then the button ---------------------------------------------
+
+
+def prepare_add(world, conversation="c1", cr_ids=(11, 22)):
+    return call(
+        world,
+        "qpm_prepare_write",
+        conversation,
+        intent="prepare_add_cr",
+        params={"sr_id": 5, "cr_ids": list(cr_ids), "base_build": "BASE.1"},
+    )
+
+
+def test_preparing_changes_nothing_in_qsc(world, qsc) -> None:
+    out = prepare_add(world)
+    assert "Confirm QSC write" in out and "11" in out and "22" in out
+    writes = [
+        r
+        for r in qsc.requests
+        if r[0] == "POST" and r[1].endswith("/serviceRequests/5/changeRequests")
+    ]
+    assert not writes
+    assert qsc.added == []
+
+
+def test_the_button_runs_the_prepared_write_once(world, qsc) -> None:
+    prepare_add(world)
+    result = press(world, "confirm_write")
+    assert result.ok and qsc.added == [[11, 22]]
+    assert "I confirmed the QSC write" in result.prompt  # the outcome goes back to the assistant
+    again = press(world, "confirm_write")
+    assert not again.ok and qsc.added == [[11, 22]]  # a second click does not submit again
+
+
+def test_the_button_does_nothing_without_a_prepared_write(world, qsc) -> None:
+    result = press(world, "confirm_write")
+    assert not result.ok and "Nothing is waiting" in result.message and qsc.added == []
+
+
+def test_a_write_prepared_in_one_conversation_is_not_run_from_another(world, qsc) -> None:
+    prepare_add(world, conversation="chat-A")
+    other = press(world, "confirm_write", conversation="chat-B")
+    assert not other.ok and qsc.added == []
+    mine = press(world, "confirm_write", conversation="chat-A")
+    assert mine.ok and qsc.added == [[11, 22]]
+
+
+def test_two_pending_writes_in_a_conversation_are_refused_not_guessed(world, qsc) -> None:
+    prepare_add(world, cr_ids=(1,))
+    prepare_add(world, cr_ids=(2,))
+    result = press(world, "confirm_write")
+    assert not result.ok and "2 writes" in result.message and qsc.added == []
+
+
+def test_an_expired_confirmation_is_not_run(world, qsc, monkeypatch) -> None:
+    prepare_add(world)
+    gate = pkg(world, "confirm_gate")
+    real = time.time
+    monkeypatch.setattr(gate.time, "time", lambda: real() + gate.CONFIRM_TTL + 1)
+    result = press(world, "confirm_write")
+    assert not result.ok and qsc.added == []
+
+
+def test_cancel_drops_the_prepared_write(world, qsc) -> None:
+    prepare_add(world)
+    assert press(world, "cancel_write").ok
+    assert not press(world, "confirm_write").ok and qsc.added == []
+
+
+def test_a_write_needs_a_baseline_and_a_clear_not_fixed(world, qsc) -> None:
+    no_base = call(
+        world, "qpm_prepare_write", intent="prepare_add_cr", params={"sr_id": 5, "cr_ids": [1]}
+    )
+    assert no_base.startswith("ERROR") and "baseline" in no_base.lower()
+    for verdict in ("Queued", "NotApplicable", "weird"):
+        qsc.search_status = verdict
+        out = prepare_add(world, cr_ids=(7,))
+        assert out.startswith("ERROR") and "clear Not Fixed" in out, verdict
+    assert qsc.added == []
+
+
+def test_a_fixed_cr_is_not_requested(world, qsc) -> None:
+    qsc.search_status = "Fixed"
+    out = prepare_add(world)
+    assert "nothing to add" in out and qsc.added == []
+    assert not press(world, "confirm_write").ok
+
+
+@pytest.mark.parametrize(
+    ("intent", "params"),
+    [
+        ("prepare_add_cr", {"sr_id": 5, "cr_ids": [1]}),
+        ("prepare_create_sr", {"sp": "SP.1", "cr_ids": [1]}),
+    ],
+)
+@pytest.mark.parametrize("flag", [True, "true", "True"])
+def test_skip_check_cannot_bypass_the_baseline_check(world, qsc, intent, params, flag) -> None:
+    out = call(world, "qpm_prepare_write", intent=intent, params={**params, "skip_check": flag})
+    assert out.startswith("ERROR") and "cannot be skipped" in out
+    assert qsc.requests == [] and qsc.added == []  # it stopped before asking QSC anything
+
+
+# ---- credentials, proxy, TLS, logs -----------------------------------------------------------
+
+
+def test_the_key_is_read_live_from_the_secret_store(world) -> None:
+    cfg = pkg(world, "config")
+    assert cfg.read_api_key() == ""  # nothing entered yet
+    assert call(world, "qpm_query", intent="get_st_build", params={"st_id": 1}).startswith("ERROR")
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    assert cfg.read_api_key() == KEY  # picked up without a reload
+    world.store.delete(f"ext.{NAME}", "qsc_api_key")
+    assert cfg.read_api_key() == ""
+
+
+def test_proxy_and_tls_follow_the_app_live(world) -> None:
+    cfg, net = pkg(world, "config"), pkg(world, "net")
+    assert cfg.read_proxy_url() is None and cfg.read_ssl_verify() is True
+    world.env.proxy, world.env.verify = PROXY, False
+    assert cfg.read_proxy_url() == PROXY and cfg.read_ssl_verify() is False
+    opener = net.build_opener()
+    assert any(type(h).__name__ == "ProxyHandler" for h in opener.handlers)
+    ctx = next(h for h in opener.handlers if type(h).__name__ == "HTTPSHandler")._context
+    assert ctx.verify_mode.name == "CERT_NONE"
+    world.env.verify = True
+    handlers = net.build_opener().handlers
+    ctx = next(h for h in handlers if type(h).__name__ == "HTTPSHandler")._context
+    assert ctx.verify_mode.name == "CERT_REQUIRED"
+
+
+def test_only_https_urls_are_opened(world) -> None:
+    net = pkg(world, "net")
+    for url in ("http://insecure.example/x", "file:///etc/passwd", "ftp://x/y"):
+        with pytest.raises(ValueError, match="https"):
+            net.open_url(url, timeout=1)
+
+
+def test_the_ledger_lives_in_the_extension_data_dir_not_the_home_dir(world) -> None:
+    where = pkg(world, "ledger")._db_path()
+    data_dir = world.tmp / "extensions-data" / NAME
+    assert where == data_dir / "ledger.db"
+    assert "qpm_skill" not in where.parts  # not the old ~/.qpm_skill folder
+
+
+def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, monkeypatch) -> None:
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    world.env.proxy = PROXY
+    client = pkg(world, "qsc_client")
+    monkeypatch.setattr(client.time, "sleep", lambda _s: None)
+
+    def refuse(request, timeout):
+        # what a gateway answering 503 looks like: the URL (with the query) is in the error
+        raise urllib.error.HTTPError(
+            request.full_url + "?key=" + KEY, 503, "Service Unavailable", {}, None
+        )
+
+    monkeypatch.setattr(client.net, "open_url", refuse)
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        pkg(world, "log").info("hello %s", "world")
+        out = call(world, "qpm_query", intent="get_st_build", params={"st_id": 1})
+    assert out.startswith("ERROR")  # it failed, so the error path really ran
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert f"[{NAME}] hello world" in text
+    assert f"[{NAME}] GET /chipSoftware/serviceRequests/1/releases -> HTTP 503" in text
+    for secret in (KEY, "proxy-pass", PROXY):
+        assert secret not in text
+        assert secret not in out
+
+
+# ---- reload / unload ----------------------------------------------------------------------------
+
+
+def test_unloading_stops_the_background_pollers_and_forgets_the_key(world) -> None:
+    runner, cfg = pkg(world, "async_runner"), pkg(world, "config")
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    assert cfg.read_api_key() == KEY
+    world.host.unload_all()
+    assert runner._stop.is_set()
+    assert cfg.read_api_key() == ""  # the injected getters were dropped
+
+
+def test_a_reload_starts_clean(world) -> None:
+    world.host.unload_all()
+    world.host.load_all()
+    assert world.host.status(NAME).state == "loaded"
+    assert not pkg(world, "async_runner")._stop.is_set()
+    out = call(world, "qpm_query", intent="check_job", params={"job_id": "zzz"})
+    assert out.startswith("ERROR")
+
+
+# ---- the gate, called directly: its guarantees must hold without the button's own checks
+
+
+@pytest.fixture
+def gate(world):
+    g = pkg(world, "confirm_gate")
+    ran: list[int] = []
+
+    def make(conversation="c1"):
+        result = pkg(world, "skills.st_skills").SkillResult
+        ctx = g.prepare(
+            "op",
+            "summary",
+            lambda: (ran.append(1), result(ok=True, message="done"))[1],
+            conversation_id=conversation,
+        )
+        return ctx
+
+    return SimpleNamespace(g=g, make=make, ran=ran)
+
+
+def test_the_gate_runs_a_prepared_operation_exactly_once(gate) -> None:
+    ctx = gate.make()
+    assert gate.g.execute(ctx.token, conversation_id="c1").ok
+    again = gate.g.execute(ctx.token, conversation_id="c1")
+    assert not again.ok and "already submitted" in again.message
+    assert gate.ran == [1]
+
+
+def test_the_gate_refuses_another_conversation_even_with_the_right_token(gate) -> None:
+    ctx = gate.make(conversation="chat-A")
+    refused = gate.g.execute(ctx.token, conversation_id="chat-B")
+    assert not refused.ok and "different conversation" in refused.message
+    assert not gate.g.cancel(ctx.token, conversation_id="chat-B").ok
+    assert gate.ran == []
+    assert gate.g.execute(ctx.token, conversation_id="chat-A").ok and gate.ran == [1]
+
+
+def test_the_gate_refuses_an_expired_token(gate, monkeypatch) -> None:
+    ctx = gate.make()
+    real = time.time
+    monkeypatch.setattr(gate.g.time, "time", lambda: real() + gate.g.CONFIRM_TTL + 1)
+    refused = gate.g.execute(ctx.token, conversation_id="c1")
+    assert not refused.ok and "expired" in refused.message and gate.ran == []
+
+
+def test_the_gate_does_not_run_a_cancelled_operation(gate) -> None:
+    ctx = gate.make()
+    assert gate.g.cancel(ctx.token, conversation_id="c1").ok
+    assert not gate.g.execute(ctx.token, conversation_id="c1").ok and gate.ran == []
+
+
+def test_a_failed_write_is_never_retried_by_the_gate(gate) -> None:
+    def boom():
+        gate.ran.append(1)
+        raise RuntimeError("timeout")
+
+    ctx = gate.g.prepare("op", "s", boom, conversation_id="c1")
+    first = gate.g.execute(ctx.token, conversation_id="c1")
+    assert not first.ok and "unknown" in first.message.lower()
+    second = gate.g.execute(ctx.token, conversation_id="c1")
+    assert not second.ok and "not retried" in second.message
+    assert gate.ran == [1]  # the write was attempted ONCE
+
+
+def test_two_clicks_at_once_run_the_write_only_once(gate) -> None:
+    started, release = threading.Event(), threading.Event()
+    result = pkg_result = None  # noqa: F841
+
+    def slow():
+        gate.ran.append(1)
+        started.set()
+        release.wait(5)
+        return SimpleNamespace(ok=True, message="done", data=None)
+
+    ctx = gate.g.prepare("op", "s", slow, conversation_id="c1")
+    out: list[Any] = []
+    first = threading.Thread(
+        target=lambda: out.append(gate.g.execute(ctx.token, conversation_id="c1"))
+    )
+    first.start()
+    assert started.wait(5)
+    second = gate.g.execute(ctx.token, conversation_id="c1")  # while the first is still running
+    release.set()
+    first.join(5)
+    assert not second.ok and "already running" in second.message
+    assert gate.ran == [1]
