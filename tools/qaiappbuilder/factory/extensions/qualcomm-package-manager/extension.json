@@ -29,14 +29,8 @@
       "key": "qsc_api_key",
       "type": "secret",
       "label": "QSC API key",
-      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. The Get started dialog under the chat box walks you through it.",
+      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. The Settings button under the chat box saves it too, together with your QSC user ID.",
       "required": true
-    },
-    {
-      "key": "qsc_user_id",
-      "type": "text",
-      "label": "QSC user ID",
-      "description": "Optional. Needed only to list your own Standard Requests."
     },
     {
       "key": "timeout",
@@ -64,6 +58,10 @@
     {
       "method": "POST",
       "path": "key"
+    },
+    {
+      "method": "POST",
+      "path": "user"
     },
     {
       "method": "POST",

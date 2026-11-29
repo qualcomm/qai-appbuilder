@@ -91,7 +91,7 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull(); // and the dialog closes
   });
 
-  it("shows two buttons, Get started and Submit SR, each opening its own dialog", async () => {
+  it("shows three buttons, Get started, Submit SR and Settings, each opening its own dialog", async () => {
     const i18n = createI18n({
       legacy: false,
       locale: "en",
@@ -108,17 +108,27 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     await w.get('[data-testid="ext-menu-btn"]').trigger("click");
     await flushPromises();
     await w.get(`[data-testid="ext-menu-item-${NAME}"]`).trigger("click");
-    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(2));
-    expect(w.findAll("[data-panel-id]").map((b) => b.text())).toEqual(["Get started", "Submit SR"]);
+    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(3));
+    expect(w.findAll("[data-panel-id]").map((b) => b.text())).toEqual([
+      "Get started",
+      "Submit SR",
+      "Settings",
+    ]);
 
     await w.get('[data-panel-id="submit"]').trigger("click");
     expect(document.querySelector('[data-testid="qpm-tab-add_cr"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="qpm-key-input"]')).toBeNull();
 
-    // clicking the other button switches to its dialog
-    await w.get('[data-panel-id="guide"]').trigger("click");
-    expect(document.querySelector('[data-testid="qpm-key-input"]')).not.toBeNull();
+    // clicking another button switches to its dialog
+    await w.get('[data-panel-id="settings"]').trigger("click");
+    expect(document.querySelector('[data-testid="qpm-set-key"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="qpm-set-user"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="qpm-tab-add_cr"]')).toBeNull();
+    await w.get('[data-panel-id="guide"]').trigger("click");
+    // Get started has no input: it only points to Settings
+    expect(document.querySelector('[data-testid="qpm-go-settings"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="qpm-set-key"]')).toBeNull();
+    expect(document.querySelector('[data-testid="qpm-key-input"]')).toBeNull();
   });
 
   it("the dialog has the SSH dialog's shell: a title bar with an X, and the app's own input style", async () => {
@@ -138,7 +148,7 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     await w.get('[data-testid="ext-menu-btn"]').trigger("click");
     await flushPromises();
     await w.get(`[data-testid="ext-menu-item-${NAME}"]`).trigger("click");
-    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(2));
+    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(3));
     await w.get('[data-panel-id="submit"]').trigger("click");
 
     const overlay = document.querySelector(".rename-dialog-overlay");

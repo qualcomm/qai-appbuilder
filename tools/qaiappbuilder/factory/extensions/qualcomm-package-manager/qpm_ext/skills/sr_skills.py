@@ -38,7 +38,7 @@ def get_my_srs(
     S05: list the Standard Requests the current user submitted, with their status.
 
     Arguments:
-        user_id   : the user id; read from the settings when None
+        user_id   : the user id; the one saved in the Settings dialog when None
         status    : filter by status ("Active"/"Completed"/"Failed" ...); None = no filter
         sp        : filter by softwareProduct; None = no filter
         max_items : maximum rows returned
@@ -66,8 +66,9 @@ def get_my_srs(
 
     if not uid:
         return _err(
-            "No user ID is set. Enter your QSC user ID in this extension's settings, "
-            "or pass a user_id argument."
+            "No QSC user ID is saved. Ask the user to click the Settings button under the chat "
+            "box and enter their QSC user ID there. Do not guess the ID, and do not tell them "
+            "where to find it in QSC."
         )
 
     # Build the filter

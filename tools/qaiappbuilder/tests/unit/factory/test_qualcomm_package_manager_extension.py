@@ -572,6 +572,7 @@ def test_only_the_dialog_routes_are_served(world) -> None:
     served = [
         ("GET", "status"),
         ("POST", "key"),
+        ("POST", "user"),
         ("POST", "write/prepare"),
         ("POST", "write/confirm"),
         ("POST", "write/cancel"),
@@ -592,10 +593,10 @@ def test_only_the_dialog_routes_are_served(world) -> None:
 
 
 def test_status_says_whether_a_key_is_saved_and_never_returns_it(world) -> None:
-    assert route(world, "GET", "status") == {"api_key_set": False}
+    assert route(world, "GET", "status") == {"api_key_set": False, "user_id": ""}
     world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
     out = route(world, "GET", "status")
-    assert out == {"api_key_set": True}
+    assert out == {"api_key_set": True, "user_id": ""}
     assert KEY not in repr(out)
 
 
@@ -631,6 +632,80 @@ def test_a_store_failure_is_reported_without_the_key(world, monkeypatch, caplog)
     assert KEY not in "\n".join(r.getMessage() for r in caplog.records)
 
 
+# ---- the QSC user id: saved from the Settings dialog, kept with the key ---------------------
+
+
+def test_the_user_id_is_not_a_card_setting_any_more(world) -> None:
+    keys = {s.key for s in world.host.manifest(NAME).settings}
+    assert "qsc_user_id" not in keys and "qsc_api_key" in keys
+
+
+def test_saving_the_user_id_stores_it_trimmed_and_status_returns_it(world, qsc) -> None:
+    assert route(world, "POST", "user", {"user_id": "  jsmith  "}) == {"user_id": "jsmith"}
+    assert world.store.get(f"ext.{NAME}", "qsc_user_id") == "jsmith"
+    assert route(world, "GET", "status")["user_id"] == "jsmith"
+    assert pkg(world, "config").read_user_id() == "jsmith"  # the tools see it at once
+
+
+def test_an_empty_user_id_clears_it(world) -> None:
+    route(world, "POST", "user", {"user_id": "jsmith"})
+    assert route(world, "POST", "user", {"user_id": "  "}) == {"user_id": ""}
+    assert not world.store.exists(f"ext.{NAME}", "qsc_user_id")
+    assert route(world, "POST", "user", {}) == {"user_id": ""}  # clearing nothing is fine
+    assert route(world, "GET", "status")["user_id"] == ""
+
+
+@pytest.mark.parametrize(
+    "bad", ["a b", "a,b", "a:b", "x" * 101, "a\nb", "a/b", "a;status:Failed", "name=1", "名字"]
+)
+def test_a_user_id_that_could_alter_the_filter_is_refused(world, bad) -> None:
+    route(world, "POST", "user", {"user_id": "keep"})
+    with pytest.raises(ExtensionError):
+        route(world, "POST", "user", {"user_id": bad})
+    assert world.store.get(f"ext.{NAME}", "qsc_user_id") == "keep"  # nothing changed
+
+
+@pytest.mark.parametrize("good", ["jsmith", "J.Smith", "a_b-c", "user@qti.qualcomm.com", "u+1"])
+def test_ordinary_user_ids_are_accepted(world, good) -> None:
+    assert route(world, "POST", "user", {"user_id": good}) == {"user_id": good}
+
+
+def test_a_store_failure_for_the_user_id_is_reported_without_echoing_it(
+    world, monkeypatch, caplog
+) -> None:
+    def broken(*_a, **_k):
+        raise RuntimeError("keyring exploded for jsmith")
+
+    monkeypatch.setattr(world.store, "set", broken)
+    with (
+        caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"),
+        pytest.raises(ExtensionError) as err,
+    ):
+        route(world, "POST", "user", {"user_id": "jsmith"})
+    assert "jsmith" not in str(err.value) and "jsmith" not in repr(err.value.__cause__)
+    assert "jsmith" not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_listing_my_requests_uses_the_saved_user_id_in_the_filter(world, qsc) -> None:
+    seen: list[dict] = []
+
+    def get_all_pages(path, params=None, page_size=50, max_items=50):
+        seen.append({"path": path, "params": params})
+        return [{"standardRequestId": 7, "status": "Submitted", "softwareProduct": "SP.1"}]
+
+    qsc.get_all_pages = get_all_pages
+    pkg_sr = pkg(world, "skills.sr_skills")
+    pkg_sr.get_client = lambda: qsc
+    out = call(world, "qpm_query", intent="list_my_srs", params={})
+    assert out.startswith("ERROR") and "Settings" in out and not seen  # no id yet: asks for it
+    route(world, "POST", "user", {"user_id": "jsmith"})
+    out = call(world, "qpm_query", intent="list_my_srs", params={})
+    assert "SR 7" in out and seen[0]["params"] == {"filter": "requester:jsmith"}
+    # a different user is never listed, whatever the model passes
+    other = call(world, "qpm_query", intent="list_my_srs", params={"user_id": "someone-else"})
+    assert other.startswith("ERROR") and len(seen) == 1
+
+
 # ---- the front-end panel itself ---------------------------------------------------------------
 
 
@@ -640,7 +715,7 @@ def test_the_panel_module_is_shipped_and_keeps_the_key_out_of_storage() -> None:
     assert "import " not in source.replace("// ", "")  # no imports: the host's Vue only
     assert "getting-started" in source and "API Keys" in source and "Generate" in source
     assert "api.closePanel" in source and "api.sendPrompt" in source
-    assert source.count("api.panel(") == 2  # Get started + Submit SR
+    assert source.count("api.panel(") == 3  # Get started + Submit SR + Settings
     assert "write/prepare" in source and "write/confirm" in source
     assert "Confirm QSC write" not in source  # the old button is gone
     assert 'type: "password"' in source  # the key field hides what is typed

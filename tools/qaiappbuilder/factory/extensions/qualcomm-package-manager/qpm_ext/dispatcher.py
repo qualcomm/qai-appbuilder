@@ -162,16 +162,17 @@ def _handle_get_download_link(kwargs: dict) -> SkillResult:
 
 
 def _handle_list_my_srs(kwargs: dict) -> SkillResult:
-    """S05: list the SRs of the user configured in the settings. Optional: status, sp."""
+    """S05: list the SRs of the user saved in the Settings dialog. Optional: status, sp."""
     configured_user_id = read_user_id()
     requested_user_id = kwargs.get("user_id")
     if requested_user_id and not configured_user_id:
         return _err(
-            "Enter your own QSC user ID in this extension's settings first; SRs of other users "
-            "are never listed."
+            "No QSC user ID is saved. Ask the user to click the Settings button under the chat "
+            "box and enter their QSC user ID there; SRs of other users are never listed. Do not "
+            "guess the ID."
         )
     if requested_user_id and str(requested_user_id).casefold() != configured_user_id.casefold():
-        return _err("Only the SRs of the user set in the settings can be listed.")
+        return _err("Only the SRs of the user saved in the Settings dialog can be listed.")
     return get_my_srs(
         user_id=configured_user_id or None,
         status=kwargs.get("status"),

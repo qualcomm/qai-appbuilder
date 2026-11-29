@@ -128,39 +128,14 @@ export function activate(api) {
       name: "QpmQuickStart",
       setup() {
         const keySet = ref(null); // null = unknown yet
-        const key = ref("");
-        const saving = ref(false);
-        const error = ref("");
-
-        async function refresh() {
+        onMounted(async () => {
           try {
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
-          } catch (err) {
+          } catch {
             keySet.value = null;
-            error.value = message(err);
           }
-        }
-        onMounted(refresh);
-
-        async function save() {
-          const value = key.value.trim();
-          if (!value || saving.value) return;
-          saving.value = true;
-          error.value = "";
-          try {
-            await api.fetch("key", { method: "POST", body: { api_key: value } });
-            key.value = ""; // never keep the secret in the page
-            keySet.value = true;
-            api.toast.success(tr("已保存 API key", "API key saved"));
-          } catch (err) {
-            error.value = message(err);
-            api.toast.error(error.value);
-          } finally {
-            saving.value = false;
-          }
-        }
-
+        });
         function ask(item) {
           api.sendPrompt(item.ask());
           if (typeof api.closePanel === "function") api.closePanel();
@@ -173,7 +148,7 @@ export function activate(api) {
             [
               tr("1 在 QSC 网站获取 key", "1 Get a key on the QSC site"),
               " → ",
-              tr("2 在下面保存", "2 Save it below"),
+              tr("2 在“设置”里保存", "2 Save it in Settings"),
               " → ",
               tr("3 点一个示例或直接提问", "3 Click an example or just ask"),
             ],
@@ -209,54 +184,29 @@ export function activate(api) {
           h("div", { style: stepBox }, [
             h("div", { style: num }, "2"),
             h("div", { style: { flex: "1 1 0", minWidth: 0 } }, [
+              h("div", { style: { fontWeight: "bold" } }, tr("在“设置”里保存 API key", "Save the API key in Settings")),
               h(
                 "div",
-                { style: { fontWeight: "bold" } },
-                keySet.value === true
-                  ? tr("保存 API key（已设置，可重新输入替换）", "Save the API key (already set; enter a new one to replace it)")
-                  : tr("保存 API key（尚未设置）", "Save the API key (not set yet)"),
-              ),
-              h("div", { style: { display: "flex", gap: "8px", marginTop: "6px" } }, [
-                h("input", {
-                  class: "config-input",
-                  type: "password",
-                  autocomplete: "off",
-                  value: key.value,
-                  placeholder: tr("粘贴 API key", "Paste the API key"),
-                  "data-testid": "qpm-key-input",
-                  style: { flex: "1 1 0", minWidth: 0 },
-                  onInput: (e) => {
-                    key.value = e.target.value;
-                  },
-                  onKeydown: (e) => {
-                    if (e.key === "Enter") save();
-                  },
-                }),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "rename-dialog-btn rename-dialog-btn--confirm",
-                    style: btnStyle,
-                    disabled: saving.value || key.value.trim() === "",
-                    "data-testid": "qpm-key-save",
-                    onClick: save,
-                  },
-                  tr("保存", "Save"),
-                ),
-              ]),
-              h(
-                "div",
-                { style: muted },
+                { style: { margin: "6px 0" }, "data-testid": "qpm-go-settings" },
                 tr(
-                  "加密保存，之后不再显示。不要把 key 发到聊天里。用户 ID 是可选的，在扩展卡片的设置里填。",
-                  "Stored encrypted and never shown again. Never paste the key into the chat. The user ID is optional: set it on the extension card's Settings.",
+                  "点输入框下面的“设置”按钮，粘贴 key 并保存。需要列出你自己的 Standard Request 时，也在那里填 QSC 用户 ID。",
+                  "Click the \"Settings\" button under the chat box, paste the key and save it. To list your own Standard Requests, enter your QSC user ID there too.",
                 ),
               ),
-              error.value ? h("div", { style: { color: "var(--danger, #d33)" }, role: "alert" }, error.value) : null,
+              h(
+                "div",
+                {
+                  style: { fontWeight: "bold", color: keySet.value ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
+                  "data-testid": "qpm-key-state",
+                },
+                keySet.value === null
+                  ? ""
+                  : keySet.value
+                    ? tr("✓ API key 已保存", "✓ An API key is saved")
+                    : tr("还没有保存 API key，请先去“设置”", "No API key is saved yet: open \"Settings\""),
+              ),
             ]),
           ]);
-
         const step3 = () =>
           h("div", { style: box }, [
             h("div", { style: { fontWeight: "bold", marginBottom: "6px" } }, tr("3 能做什么（点一项就会发给助手）", "3 What it can do (click one to send it)")),
@@ -561,6 +511,172 @@ export function activate(api) {
                 : h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
             ]),
           ]);
+      },
+    },
+  });
+
+  // ---- the Settings dialog ----------------------------------------------------------------
+  // The API key and the QSC user ID. The key is write-only: the page never gets it back. The
+  // user ID is not a secret, so it is shown and can be edited.
+  api.panel({
+    id: "settings",
+    title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
+    component: {
+      name: "QpmSettings",
+      setup() {
+        const keySet = ref(null);
+        const key = ref("");
+        const userId = ref("");
+        const savedUserId = ref("");
+        const busyKey = ref(false);
+        const busyUser = ref(false);
+        const keyError = ref("");
+        const userError = ref("");
+
+        onMounted(async () => {
+          try {
+            const status = await api.fetch("status");
+            keySet.value = Boolean(status && status.api_key_set);
+            savedUserId.value = String((status && status.user_id) || "");
+            userId.value = savedUserId.value;
+          } catch (err) {
+            keyError.value = message(err);
+          }
+        });
+
+        async function saveKey() {
+          const value = key.value.trim();
+          if (!value || busyKey.value) return;
+          busyKey.value = true;
+          keyError.value = "";
+          try {
+            await api.fetch("key", { method: "POST", body: { api_key: value } });
+            key.value = ""; // never keep the secret in the page
+            keySet.value = true;
+            api.toast.success(tr("已保存 API key", "API key saved"));
+          } catch (err) {
+            keyError.value = message(err);
+            api.toast.error(keyError.value);
+          } finally {
+            busyKey.value = false;
+          }
+        }
+
+        async function saveUser() {
+          if (busyUser.value) return;
+          busyUser.value = true;
+          userError.value = "";
+          try {
+            const r = await api.fetch("user", { method: "POST", body: { user_id: userId.value } });
+            savedUserId.value = String((r && r.user_id) || "");
+            userId.value = savedUserId.value;
+            api.toast.success(savedUserId.value ? tr("已保存用户 ID", "User ID saved") : tr("已清除用户 ID", "User ID cleared"));
+          } catch (err) {
+            userError.value = message(err);
+            api.toast.error(userError.value);
+          } finally {
+            busyUser.value = false;
+          }
+        }
+
+        const row = (children) => h("div", { style: { display: "flex", gap: "var(--space-2)", alignItems: "stretch" } }, children);
+        const errorLine = (text, id) =>
+          text ? h("div", { style: { color: "var(--danger, #d33)" }, role: "alert", "data-testid": id }, text) : null;
+
+        const keyBox = () =>
+          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
+            h("label", { style: labelStyle, for: "qpm-set-key" }, tr("QSC API key", "QSC API key")),
+            row([
+              h("input", {
+                id: "qpm-set-key",
+                class: "config-input",
+                type: "password",
+                autocomplete: "off",
+                value: key.value,
+                placeholder:
+                  keySet.value === true
+                    ? tr("已保存；输入新的 key 可替换", "Saved; enter a new key to replace it")
+                    : tr("粘贴 API key", "Paste the API key"),
+                disabled: busyKey.value,
+                "data-testid": "qpm-set-key",
+                style: { flex: "1 1 0", minWidth: 0 },
+                onInput: (e) => {
+                  key.value = e.target.value;
+                },
+                onKeydown: (e) => {
+                  if (e.key === "Enter") saveKey();
+                },
+              }),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "rename-dialog-btn rename-dialog-btn--confirm",
+                  style: btnStyle,
+                  disabled: busyKey.value || key.value.trim() === "",
+                  "data-testid": "qpm-set-key-save",
+                  onClick: saveKey,
+                },
+                tr("保存", "Save"),
+              ),
+            ]),
+            h(
+              "div",
+              { style: muted },
+              keySet.value === true
+                ? tr("✓ 已保存。加密保存，之后不再显示。", "✓ Saved. Stored encrypted and never shown again.")
+                : tr("还没有保存。加密保存，之后不再显示；不要把 key 发到聊天里。怎么获取见“快速上手”。", "Not saved yet. Stored encrypted and never shown again; never paste it into the chat. \"Get started\" shows how to get one."),
+            ),
+            errorLine(keyError.value, "qpm-set-key-error"),
+          ]);
+
+        const userBox = () =>
+          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
+            h("label", { style: labelStyle, for: "qpm-set-user" }, tr("QSC 用户 ID（可选）", "QSC user ID (optional)")),
+            row([
+              h("input", {
+                id: "qpm-set-user",
+                class: "config-input",
+                type: "text",
+                autocomplete: "off",
+                value: userId.value,
+                placeholder: tr("你的 QSC 用户名", "Your QSC user name"),
+                disabled: busyUser.value,
+                "data-testid": "qpm-set-user",
+                style: { flex: "1 1 0", minWidth: 0 },
+                onInput: (e) => {
+                  userId.value = e.target.value;
+                },
+                onKeydown: (e) => {
+                  if (e.key === "Enter") saveUser();
+                },
+              }),
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "rename-dialog-btn rename-dialog-btn--confirm",
+                  style: btnStyle,
+                  disabled: busyUser.value || userId.value.trim() === savedUserId.value,
+                  "data-testid": "qpm-set-user-save",
+                  onClick: saveUser,
+                },
+                tr("保存", "Save"),
+              ),
+            ]),
+            h(
+              "div",
+              { style: muted },
+              tr(
+                "只用来列出你自己的 Standard Request，不会查别人的。留空并保存会清除。",
+                "Only used to list your own Standard Requests, never anyone else's. Save it empty to clear it.",
+              ),
+            ),
+            errorLine(userError.value, "qpm-set-user-error"),
+          ]);
+
+        return () =>
+          h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-4)" } }, [keyBox(), userBox()]);
       },
     },
   });

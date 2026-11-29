@@ -88,8 +88,8 @@ def _handle_qsc_error(e: QSCError, context: str = "") -> SkillResult:
     prefix = f"{context}: " if context else ""
     if isinstance(e, QSCAuthError):
         return _err(
-            f"{prefix}The QSC API key is invalid or expired; update it in this extension's "
-            f"settings."
+            f"{prefix}The QSC API key is invalid or expired; save a new one with the Settings "
+            f"button under the chat box."
         )
     if isinstance(e, QSCNotFoundError):
         return _err(f"{prefix}The resource does not exist; check the ST/SR/CR number.")

@@ -22,6 +22,8 @@ type Opts = {
   keySet?: boolean;
   closePanel?: boolean;
   failSave?: boolean;
+  userId?: string;
+  failUser?: string;
   /** What the write routes answer; a function sees the request body. */
   prepare?: unknown | ((body: any) => unknown);
   confirm?: unknown | ((body: any) => unknown);
@@ -41,11 +43,15 @@ function build(opts: Opts = {}) {
     toast: { success: vi.fn(), error: vi.fn() },
     sendPrompt: vi.fn(),
     fetch: vi.fn(async (path: string, init?: { method?: string; body?: any }) => {
-      if (path === "status") return { api_key_set: opts.keySet ?? false };
+      if (path === "status") return { api_key_set: opts.keySet ?? false, user_id: opts.userId ?? "" };
       const answer = (v: unknown) => (typeof v === "function" ? v(init?.body) : v);
       if (path === "write/prepare") return answer(opts.prepare);
       if (path === "write/confirm") return answer(opts.confirm);
       if (path === "write/cancel") return { ok: true, message: "" };
+      if (path === "user" && init?.method === "POST") {
+        if (opts.failUser) throw new Error(opts.failUser);
+        return { user_id: String(init.body.user_id ?? "").trim() };
+      }
       if (path === "key" && init?.method === "POST") {
         if (opts.failSave) throw new Error("The API key could not be stored.");
         return { api_key_set: true };
@@ -62,6 +68,11 @@ function panel(opts: Opts = {}) {
   const b = build(opts);
   const { title, component } = b.panels.guide!;
   return { api: b.api, locale: b.locale, title, wrapper: mount(component) };
+}
+
+function settings(opts: Opts = {}) {
+  const b = build(opts);
+  return { api: b.api, locale: b.locale, title: b.panels.settings!.title, wrapper: mount(b.panels.settings!.component) };
 }
 
 function submit(opts: Opts = {}) {
@@ -142,50 +153,137 @@ describe("Qualcomm Package Manager quick-start panel", () => {
     expect(String(api.sendPrompt.mock.calls[0][0])).toMatch(/^I want /);
   });
 
-  it("says whether a key is saved", async () => {
+  it("has no input of its own: it points to Settings and shows whether a key is saved", async () => {
     const none = panel({ keySet: false });
     await flushPromises();
-    expect(none.wrapper.text()).toContain("尚未设置");
+    expect(none.wrapper.find("input").exists()).toBe(false);
+    expect(none.wrapper.find('[data-testid="qpm-key-input"]').exists()).toBe(false);
+    expect(none.wrapper.get('[data-testid="qpm-go-settings"]').text()).toContain("设置");
+    expect(none.wrapper.get('[data-testid="qpm-key-state"]').text()).toContain("还没有保存");
     const set = panel({ keySet: true });
     await flushPromises();
-    expect(set.wrapper.text()).toContain("已设置");
+    expect(set.wrapper.get('[data-testid="qpm-key-state"]').text()).toContain("已保存");
+    expect(set.wrapper.find("input").exists()).toBe(false);
+  });
+
+  it("never saves anything itself", async () => {
+    const { wrapper, api } = panel();
+    await flushPromises();
+    for (const b of wrapper.findAll("button")) await b.trigger("click");
+    const writes = api.fetch.mock.calls.filter((c: any[]) => c[1]?.method === "POST");
+    expect(writes).toEqual([]);
+  });
+
+  it("says the same in English", async () => {
+    const { wrapper, locale } = panel({ keySet: false });
+    locale.value = "en";
+    await flushPromises();
+    expect(wrapper.get('[data-testid="qpm-go-settings"]').text()).toContain('"Settings" button');
+  });
+});
+
+// ---- the Settings dialog -------------------------------------------------------------------------
+
+describe("Qualcomm Package Manager Settings dialog", () => {
+  it("is named Settings in every language", () => {
+    const { title } = settings();
+    expect(title).toEqual({ en: "Settings", "zh-CN": "设置", "zh-TW": "設定" });
+  });
+
+  it("shows the saved user ID, and never the key", async () => {
+    const { wrapper } = settings({ keySet: true, userId: "jsmith" });
+    await flushPromises();
+    expect((wrapper.get('[data-testid="qpm-set-user"]').element as HTMLInputElement).value).toBe("jsmith");
+    expect((wrapper.get('[data-testid="qpm-set-key"]').element as HTMLInputElement).value).toBe("");
+    expect(wrapper.text()).toContain("已保存");
+    expect(wrapper.get('[data-testid="qpm-set-key"]').attributes("type")).toBe("password");
   });
 
   it("saves the key through the route, clears the field and never keeps the key in the page", async () => {
-    const { wrapper, api } = panel();
+    const { wrapper, api } = settings();
     await flushPromises();
-    const input = wrapper.get('[data-testid="qpm-key-input"]');
-    expect(input.attributes("type")).toBe("password");
-    const save = wrapper.get('[data-testid="qpm-key-save"]');
+    const input = wrapper.get('[data-testid="qpm-set-key"]');
+    const save = wrapper.get('[data-testid="qpm-set-key-save"]');
     expect(save.attributes("disabled")).toBeDefined(); // nothing typed yet
     await input.setValue("  SECRET-KEY-123  ");
     await save.trigger("click");
     await flushPromises();
-    expect(api.fetch).toHaveBeenCalledWith("key", {
-      method: "POST",
-      body: { api_key: "SECRET-KEY-123" },
-    });
+    expect(api.fetch).toHaveBeenCalledWith("key", { method: "POST", body: { api_key: "SECRET-KEY-123" } });
     expect((input.element as HTMLInputElement).value).toBe("");
-    expect(wrapper.text()).not.toContain("SECRET-KEY-123");
     expect(wrapper.html()).not.toContain("SECRET-KEY-123");
     expect(api.toast.success).toHaveBeenCalled();
-    expect(wrapper.text()).toContain("已设置");
+    expect(wrapper.text()).toContain("已保存");
     expect(api.sendPrompt).not.toHaveBeenCalled(); // the key never goes near the chat
   });
 
-  it("shows an error and keeps the dialog open when saving fails", async () => {
-    const { wrapper, api } = panel({ failSave: true });
+  it("a failed key save is shown and nothing is sent to the chat", async () => {
+    const { wrapper, api } = settings({ failSave: true });
     await flushPromises();
-    await wrapper.get('[data-testid="qpm-key-input"]').setValue("k");
-    await wrapper.get('[data-testid="qpm-key-save"]').trigger("click");
+    await wrapper.get('[data-testid="qpm-set-key"]').setValue("k");
+    await wrapper.get('[data-testid="qpm-set-key-save"]').trigger("click");
     await flushPromises();
-    expect(wrapper.get('[role="alert"]').text()).toContain("could not be stored");
+    expect(wrapper.get('[data-testid="qpm-set-key-error"]').text()).toContain("could not be stored");
     expect(api.toast.error).toHaveBeenCalled();
-    expect(api.closePanel).not.toHaveBeenCalled();
     expect(api.sendPrompt).not.toHaveBeenCalled();
   });
-});
 
+  it("saves the user ID and keeps showing it; Save is off until it changes", async () => {
+    const { wrapper, api } = settings({ userId: "old" });
+    await flushPromises();
+    const save = wrapper.get('[data-testid="qpm-set-user-save"]');
+    expect(save.attributes("disabled")).toBeDefined(); // unchanged
+    await wrapper.get('[data-testid="qpm-set-user"]').setValue("  jsmith  ");
+    expect(save.attributes("disabled")).toBeUndefined();
+    await save.trigger("click");
+    await flushPromises();
+    expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: "  jsmith  " } });
+    expect((wrapper.get('[data-testid="qpm-set-user"]').element as HTMLInputElement).value).toBe("jsmith");
+    expect(wrapper.get('[data-testid="qpm-set-user-save"]').attributes("disabled")).toBeDefined();
+    expect(api.toast.success).toHaveBeenCalled();
+  });
+
+  it("clears the user ID when it is saved empty", async () => {
+    const { wrapper, api } = settings({ userId: "jsmith" });
+    await flushPromises();
+    await wrapper.get('[data-testid="qpm-set-user"]').setValue("");
+    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
+    await flushPromises();
+    expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: "" } });
+    expect(api.toast.success).toHaveBeenCalledWith("已清除用户 ID");
+  });
+
+  it("a refused user ID is shown and the old one stays", async () => {
+    const { wrapper } = settings({ userId: "keep", failUser: "The user ID may only contain letters" });
+    await flushPromises();
+    await wrapper.get('[data-testid="qpm-set-user"]').setValue("a b");
+    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="qpm-set-user-error"]').text()).toContain("only contain letters");
+    // still dirty: the user sees it was not saved
+    expect(wrapper.get('[data-testid="qpm-set-user-save"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("saving the key does not touch the user ID and the other way round", async () => {
+    const { wrapper, api } = settings({ userId: "jsmith" });
+    await flushPromises();
+    await wrapper.get('[data-testid="qpm-set-key"]').setValue("K");
+    await wrapper.get('[data-testid="qpm-set-key-save"]').trigger("click");
+    await flushPromises();
+    expect(api.fetch.mock.calls.filter((c: any[]) => c[0] === "user")).toEqual([]);
+    await wrapper.get('[data-testid="qpm-set-user"]').setValue("other");
+    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
+    await flushPromises();
+    expect(api.fetch.mock.calls.filter((c: any[]) => c[0] === "key").length).toBe(1);
+  });
+
+  it("works in English", async () => {
+    const { wrapper, locale } = settings();
+    locale.value = "en";
+    await flushPromises();
+    expect(wrapper.text()).toContain("QSC user ID (optional)");
+    expect(wrapper.text()).toContain("Not saved yet");
+  });
+});
 // ---- the Submit SR dialog ------------------------------------------------------------------------
 
 const READY = {

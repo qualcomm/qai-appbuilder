@@ -177,7 +177,7 @@ class QSCClient:
     Client of the QSC Public API.
 
     Usage:
-        client = QSCClient()                    # the key is read from the extension settings
+        client = QSCClient()                    # the key is read from the secret store
         client = QSCClient(api_key="xxx")       # an explicit key (tests)
 
     Every method raises a QSCError subclass on failure and returns a Python object
@@ -198,8 +198,9 @@ class QSCClient:
 
         if not (self._explicit_key or read_api_key()):
             raise QSCAuthError(
-                "The QSC API key is not set. Enter it in this extension's settings "
-                "(Settings > Extensions > Qualcomm Package Manager)."
+                "The QSC API key is not saved. Ask the user to click the Settings button under the "
+                "chat box and save their QSC API key there (the Get started dialog shows how to "
+                "get one)."
             )
 
     # -- internals -------------------------------------------------------------
@@ -295,8 +296,8 @@ class QSCClient:
                     log.warning("%s %s -> HTTP %d", method, path, status)
                 if status == 401:
                     raise QSCAuthError(
-                        "The API key is invalid or expired. Generate a new one in QSC and update "
-                        "it in the extension settings.",
+                        "The API key is invalid or expired. Generate a new one in QSC and save it "
+                        "with the Settings button under the chat box.",
                         status_code=status,
                         body=body_text,
                     ) from e

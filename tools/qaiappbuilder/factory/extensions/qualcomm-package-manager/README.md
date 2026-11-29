@@ -13,28 +13,32 @@ process.
 
 ## Before you use it
 
-Select the extension and click **Get started** under the chat box: a dialog with these steps, a
-box to save the key, and the things you can ask. Clicking one of those examples closes the dialog
-and sends it to the chat. The text is fixed; the model is not involved.
+Select the extension. Three buttons appear under the chat box: **Get started** (these steps and
+the things you can ask; clicking an example closes the dialog and sends it to the chat),
+**Submit SR** (changes QSC, see below) and **Settings** (your key and user ID). The text of the
+dialogs is fixed; the model is not involved.
 
 ```
-[1 Get a key on the QSC site] -> [2 Save it in the dialog] -> [3 Click an example or ask]
+[1 Get a key on the QSC site] -> [2 Save it in Settings] -> [3 Click an example or ask]
 ```
 
 1. **Get your own API key** on the Qualcomm Software Center site (official steps:
    <https://api-docs.qualcomm.com/qualcomm-software-center/getting-started>):
    log in with your Qualcomm account, click your username > **Settings** > **API Keys** tab >
    **Generate**, then copy the key. A new key replaces the old one; a key expires after 6 months.
-2. **Save it**: paste the key into the dialog's box and click **Save**. It is stored encrypted
-   and is never shown again (the same field is on the extension card's Settings). Optionally set
-   **QSC user ID** on the card's Settings (needed only to list your own Standard Requests).
+2. **Save it**: click **Settings**, paste the key and click **Save**. It is stored encrypted
+   and is never shown again (the same field is on the extension card's Settings). In the same
+   dialog you can enter your **QSC user ID**; it is needed only to list your own Standard
+   Requests, and it is stored encrypted next to the key.
 3. **Ask**, or click an example in the dialog.
 
-Two buttons under the chat box: **Get started** and **Submit SR** (below).
+The dialogs are in `web/index.js`. They talk to the extension through six routes: `GET status`
+(is a key saved? the user ID; never the key), `POST key` and `POST user` (Settings), and
+`POST write/prepare`, `POST write/confirm`, `POST write/cancel` (Submit SR).
 
-The dialogs are in `web/index.js`. They talk to the extension through five routes: `GET status`
-(is a key saved? never the key), `POST key` (save it), and `POST write/prepare`,
-`POST write/confirm`, `POST write/cancel` (the Submit SR dialog).
+If you ask the assistant for "my Standard Requests" before a user ID is saved, it tells you to
+open **Settings**. The QSC API has no call that returns the current user, so the extension cannot
+find the ID by itself, and it does not say where to look for it in QSC.
 
 Your account must be entitled to the QSC API. A `401`/`403` is an access problem, not proof that
 an ID is wrong. The extension talks only to `https://api.qualcomm.com`.
@@ -104,10 +108,10 @@ remove the extension with *delete data* ticked.
 ## Layout
 
 ```
-extension.json          manifest: 2 tools, 5 routes, settings, prompt
+extension.json          manifest: 2 tools, 6 routes, the key and timeout settings, prompt
 prompts/active.md       rules the model follows in this mode
-web/index.js            the Get started and Submit SR dialogs (front end)
-qpm_ext/__init__.py     activate(): the two tools and the five routes (form checks, write/prepare|confirm|cancel)
+web/index.js            the Get started, Submit SR and Settings dialogs (front end)
+qpm_ext/__init__.py     activate(): the two tools and the six routes (key, user ID, form checks, write/prepare|confirm|cancel)
 qpm_ext/dispatcher.py   intent -> skill routing, and the four doors (read/download/prepare/confirm); the last two are reachable only from the dialog
 qpm_ext/confirm_gate.py the two-stage write gate
 qpm_ext/qsc_client.py   QSC HTTP client (retries, paging)

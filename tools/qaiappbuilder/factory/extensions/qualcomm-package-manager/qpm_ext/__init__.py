@@ -118,6 +118,8 @@ _ADD_CR_MAX = 30  # QSC limit per request when adding CRs
 _CREATE_SR_MAX = 20  # QSC limit per Standard Request
 _COMMENTS_MAX = 2000
 _NUMBER_RE = re.compile(r"\d{1,12}")
+# A QSC user id ends up in a filter (`requester:<id>,status:...`), so it may not hold , : or spaces.
+_USER_ID_RE = re.compile(r"[A-Za-z0-9_.@+-]{1,100}")
 
 
 def _body(req: RouteRequest) -> dict[str, Any]:
@@ -193,8 +195,8 @@ def _register_routes(ctx: ExtensionContext) -> None:
     """
 
     def status(_req: RouteRequest) -> dict[str, Any]:
-        # Whether a key is saved, never the key itself.
-        return {"api_key_set": config.api_key_ok()}
+        # Whether a key is saved, never the key itself. The user id is not a secret.
+        return {"api_key_set": config.api_key_ok(), "user_id": config.read_user_id()}
 
     def save_key(req: RouteRequest) -> dict[str, Any]:
         key = str(_body(req).get("api_key") or "").strip()
@@ -207,6 +209,24 @@ def _register_routes(ctx: ExtensionContext) -> None:
             raise ExtensionError("The API key could not be stored.") from None
         log.info("setup: the API key was saved")
         return {"api_key_set": True}
+
+    def save_user(req: RouteRequest) -> dict[str, Any]:
+        """Save (or, when empty, clear) the user id used to list the user's own requests."""
+        value = str(_body(req).get("user_id") or "").strip()
+        if value and not _USER_ID_RE.fullmatch(value):
+            raise ExtensionError(
+                "The user ID may only contain letters, digits and . _ @ + - (no spaces)."
+            )
+        try:
+            if value:
+                ctx.secrets.set("qsc_user_id", value)
+            else:
+                ctx.secrets.delete("qsc_user_id")
+        except Exception:  # noqa: BLE001 - e.g. no secret store
+            log.warning("setup: the user ID could not be stored")
+            raise ExtensionError("The user ID could not be stored.") from None
+        log.info("setup: the user ID was %s", "saved" if value else "cleared")
+        return {"user_id": value}
 
     def write_prepare(req: RouteRequest) -> dict[str, Any]:
         """Check the form against QSC and register the write. Changes nothing in QSC."""
@@ -242,6 +262,7 @@ def _register_routes(ctx: ExtensionContext) -> None:
 
     ctx.register_route("GET", "status", status)
     ctx.register_route("POST", "key", save_key)
+    ctx.register_route("POST", "user", save_user)
     ctx.register_route("POST", "write/prepare", write_prepare)
     ctx.register_route("POST", "write/confirm", write_confirm)
     ctx.register_route("POST", "write/cancel", write_cancel)
@@ -258,7 +279,7 @@ def activate(ctx: ExtensionContext) -> None:
 
     config.configure(
         api_key=lambda: _secret("qsc_api_key"),
-        user_id=lambda: str(ctx.settings.get("qsc_user_id") or ""),
+        user_id=lambda: _secret("qsc_user_id"),
         timeout=lambda: int(ctx.settings.get("timeout") or config.DEFAULT_TIMEOUT),
         proxy_url=ctx.proxy_url,
         ssl_verify=lambda: ctx.ssl_verify,
