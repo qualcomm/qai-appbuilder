@@ -25,6 +25,8 @@
  *   api.panel(spec)       register the extension's panel (`{title, component}`)
  *   api.toast.success|error(text)
  *   api.sendPrompt(text)  send `text` as the user's next chat message
+ *   api.closePanel()      close the extension's panel dialog (it stays open after
+ *                         `sendPrompt` unless the panel closes it)
  *   api.onDispose(fn)     run `fn` when the extension is unloaded / reloaded
  *
  * Trust: this is the extension's JavaScript running in the app's own page, with
@@ -107,10 +109,16 @@ export function resolveLocalizedText(value: LocalizedText, locale: string): stri
 const loaded = reactive(new Map<string, Loaded>());
 const errors = reactive(new Map<string, string>());
 let sendPromptHandler: ((text: string) => void) | null = null;
+let closePanelHandler: (() => void) | null = null;
 
 /** The composer registers how to send an extension-originated prompt. */
 export function setExtensionPromptSender(fn: ((text: string) => void) | null): void {
   sendPromptHandler = fn;
+}
+
+/** The composer registers how to close the open extension panel. */
+export function setExtensionPanelCloser(fn: (() => void) | null): void {
+  closePanelHandler = fn;
 }
 
 function buildApi(name: string, entry: Loaded) {
@@ -166,6 +174,9 @@ function buildApi(name: string, entry: Loaded) {
       if (typeof text === "string" && text.trim() !== "" && sendPromptHandler !== null) {
         sendPromptHandler(text);
       }
+    },
+    closePanel(): void {
+      closePanelHandler?.();
     },
     onDispose(fn: () => void): void {
       if (typeof fn === "function") entry.dispose.push(fn);
@@ -241,4 +252,5 @@ export function __resetExtensionFrontendForTests(): void {
   loaded.clear();
   errors.clear();
   sendPromptHandler = null;
+  closePanelHandler = null;
 }
