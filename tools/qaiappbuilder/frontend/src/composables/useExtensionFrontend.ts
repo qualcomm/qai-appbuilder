@@ -22,7 +22,9 @@
  *   api.mcpStatus()       read the global MCP status
  *   api.setMcpEnabled(on) update the global MCP enabled switch
  *   api.settings.get()    the user's non-secret settings (`GET .../settings`)
- *   api.panel(spec)       register the extension's panel (`{title, component}`)
+ *   api.panel(spec)       register a panel (`{id?, title, component}`): one button under
+ *                         the input box and one dialog per panel. `id` defaults to
+ *                         `default`; registering the same `id` again replaces it.
  *   api.toast.success|error(text)
  *   api.sendPrompt(text)  send `text` as the user's next chat message
  *   api.closePanel()      close the extension's panel dialog (it stays open after
@@ -48,16 +50,31 @@ import { useUiStore } from "@/stores/ui";
 /** A fixed label or one label per UI locale (`en`, `zh-CN`, `zh-TW`). */
 export type LocalizedText = string | Readonly<Record<string, string>>;
 
+/** The id of a panel registered without one. */
+export const DEFAULT_PANEL_ID = "default";
+/** At most this many panels per extension (one button each under the input box). */
+export const MAX_PANELS = 8;
+
+const PANEL_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
 export interface ExtensionPanelSpec {
+  /** Identifies the panel inside the extension (`a-z`, digits, `_`, `-`; default `default`). */
+  id?: string;
   /** Shown in the panel header and on the composer button. */
   title: LocalizedText;
   /** A component built with the host Vue's render functions. */
   component: Component;
 }
 
+/** A registered panel: the spec with its id resolved. */
+export interface ExtensionPanel extends ExtensionPanelSpec {
+  id: string;
+}
+
 interface Loaded {
   version: string; // the module URL (carries ?v=)
-  panel: ExtensionPanelSpec | null;
+  /** In registration order (a Map keeps it; replacing an id keeps its place). */
+  panels: Map<string, ExtensionPanel>;
   dispose: (() => void)[];
 }
 
@@ -164,7 +181,14 @@ function buildApi(name: string, entry: Loaded) {
       if (!spec || !isLocalizedText(spec.title) || !spec.component) {
         throw new Error("panel({ title, component }) needs a title and a component");
       }
-      entry.panel = { title: spec.title, component: markRaw(spec.component) };
+      const id = spec.id ?? DEFAULT_PANEL_ID;
+      if (typeof id !== "string" || !PANEL_ID_RE.test(id)) {
+        throw new Error("panel id must be lowercase letters, digits, '_' or '-' (max 32)");
+      }
+      if (!entry.panels.has(id) && entry.panels.size >= MAX_PANELS) {
+        throw new Error(`an extension can register at most ${MAX_PANELS} panels`);
+      }
+      entry.panels.set(id, { id, title: spec.title, component: markRaw(spec.component) });
     },
     toast: Object.freeze({
       success: (text: string) => toast.success(String(text)),
@@ -203,7 +227,7 @@ export async function loadExtensionFrontend(name: string, url: string): Promise<
   const current = loaded.get(name);
   if (current?.version === url) return; // already running exactly this version
   if (current) unloadExtensionFrontend(name);
-  const entry: Loaded = { version: url, panel: null, dispose: [] };
+  const entry: Loaded = { version: url, panels: new Map(), dispose: [] };
   try {
     // A runtime URL the bundler must not (and cannot) resolve.
     const mod = (await import(/* @vite-ignore */ url)) as { activate?: (api: unknown) => unknown };
@@ -239,8 +263,11 @@ export async function syncExtensionFrontends(
 
 export function useExtensionFrontend() {
   return {
-    /** The panel an extension registered (`null` when it has none / failed). */
-    panelOf: (name: string): ExtensionPanelSpec | null => loaded.get(name)?.panel ?? null,
+    /** Every panel an extension registered, in order (`[]` when none / it failed). */
+    panelsOf: (name: string): ExtensionPanel[] => [...(loaded.get(name)?.panels.values() ?? [])],
+    /** One panel by id (`null` when absent). */
+    panelOf: (name: string, id: string = DEFAULT_PANEL_ID): ExtensionPanel | null =>
+      loaded.get(name)?.panels.get(id) ?? null,
     errorOf: (name: string): string => errors.get(name) ?? "",
     isLoaded: (name: string): boolean => loaded.has(name),
   };

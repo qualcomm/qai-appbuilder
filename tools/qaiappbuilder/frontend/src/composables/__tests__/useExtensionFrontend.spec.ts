@@ -106,6 +106,83 @@ describe("loading", () => {
     expect(resolveLocalizedText("Fixed", "zh-CN")).toBe("Fixed");
   });
 
+  it("api.panel can register several panels, in order, each with its own id", async () => {
+    await loadExtensionFrontend(
+      "m-ext",
+      mod(`export function activate(api) {
+        const c = api.vue.defineComponent({ render: () => null });
+        api.panel({ id: "guide", title: "Guide", component: c });
+        api.panel({ id: "submit", title: "Submit", component: c });
+      }`),
+    );
+    expect(fe.panelsOf("m-ext").map((p) => [p.id, p.title])).toEqual([
+      ["guide", "Guide"],
+      ["submit", "Submit"],
+    ]);
+    expect(fe.panelOf("m-ext", "submit")?.title).toBe("Submit");
+    expect(fe.panelOf("m-ext", "nope")).toBeNull();
+    expect(fe.panelsOf("nobody")).toEqual([]);
+  });
+
+  it("a panel without an id is the default one (old extensions keep working)", async () => {
+    await loadExtensionFrontend(
+      "o-ext",
+      mod(`export function activate(api) {
+        api.panel({ title: "Old", component: api.vue.defineComponent({ render: () => null }) });
+      }`),
+    );
+    expect(fe.panelsOf("o-ext").map((p) => p.id)).toEqual(["default"]);
+    expect(fe.panelOf("o-ext")?.title).toBe("Old");
+  });
+
+  it("registering an id again replaces that panel and keeps its place", async () => {
+    await loadExtensionFrontend(
+      "r-ext",
+      mod(`export function activate(api) {
+        const c = api.vue.defineComponent({ render: () => null });
+        api.panel({ id: "a", title: "A1", component: c });
+        api.panel({ id: "b", title: "B", component: c });
+        api.panel({ id: "a", title: "A2", component: c });
+      }`),
+    );
+    expect(fe.panelsOf("r-ext").map((p) => [p.id, p.title])).toEqual([
+      ["a", "A2"],
+      ["b", "B"],
+    ]);
+  });
+
+  it.each(["", "Bad", "1x", "has space", "a/b", "x".repeat(33)])(
+    "api.panel rejects the id %j",
+    async (id) => {
+      await loadExtensionFrontend(
+        "i-ext",
+        mod(`export function activate(api) { api.panel({ id: ${JSON.stringify(id)}, title: "T",
+          component: api.vue.defineComponent({ render: () => null }) }); }`),
+      );
+      expect(fe.errorOf("i-ext")).toContain("panel id");
+      expect(fe.isLoaded("i-ext")).toBe(false);
+    },
+  );
+
+  it("an extension can register at most 8 panels", async () => {
+    await loadExtensionFrontend(
+      "x-ext",
+      mod(`export function activate(api) {
+        const c = api.vue.defineComponent({ render: () => null });
+        for (let i = 0; i < 9; i++) api.panel({ id: "p" + i, title: "P" + i, component: c });
+      }`),
+    );
+    expect(fe.errorOf("x-ext")).toContain("at most 8");
+    await loadExtensionFrontend(
+      "y-ext",
+      mod(`export function activate(api) {
+        const c = api.vue.defineComponent({ render: () => null });
+        for (let i = 0; i < 8; i++) api.panel({ id: "p" + i, title: "P" + i, component: c });
+      }`),
+    );
+    expect(fe.panelsOf("y-ext")).toHaveLength(8);
+  });
+
   it("api.panel rejects a malformed spec", async () => {
     await loadExtensionFrontend(
       "e-ext",

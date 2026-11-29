@@ -759,13 +759,26 @@ ctx.register_route("GET", "status", lambda req: {"items": ["alpha", "beta"]})
 | `api.mcpStatus()` | 读取全局 MCP 状态 |
 | `api.setMcpEnabled(on)` | 开关全局 MCP 总开关 |
 | `api.settings.get()` | 读取用户设置的**非密码**值 |
-| `api.panel({title, component})` | 注册面板：选中扩展后，标签右边出现一个以 `title` 命名的按钮，点开是弹窗，里面渲染 `component`。`title` 可以是字符串，也可以是 `{ en, "zh-CN", "zh-TW" }` |
+| `api.panel({id, title, component})` | 注册面板：选中扩展后，标签右边出现一个以 `title` 命名的按钮，点开是弹窗，里面渲染 `component`。`title` 可以是字符串，也可以是 `{ en, "zh-CN", "zh-TW" }`。**可以调用多次**，每个面板一个按钮、一个弹窗（见下）。`id` 可省略，默认 `default` |
 | `api.toast.success(text)` / `.error(text)` | 提示条 |
 | `api.sendPrompt(text)` | 把 `text` 作为用户的下一条聊天消息发出。**不会关闭面板弹窗**，需要时接着调 `api.closePanel()` |
-| `api.closePanel()` | 关闭本扩展的面板弹窗 |
+| `api.closePanel()` | 关闭当前打开的面板弹窗 |
 | `api.onDispose(fn)` | 扩展被卸载或重载时运行 `fn` |
 
 **关于按钮名**：扩展名已经显示在左下角的标签上了，按钮表达“用途”即可，**建议叫“设置 / Settings”**，不要重复写扩展名。
+
+**多个面板**：一个扩展可以注册多个面板，各自有按钮和弹窗，互不影响：
+
+```js
+api.panel({ id: "guide",  title: "Get started", component: Guide });
+api.panel({ id: "submit", title: "Submit",      component: Submit });
+```
+
+- `id`：小写字母开头，由小写字母、数字、`_`、`-` 组成，最长 32；不合法会让整个前端模块加载失败。
+- 按钮按注册顺序排列；同一时间只打开一个弹窗，点另一个按钮会切换。
+- 用同一个 `id` 再注册一次，会替换原来的面板（位置不变）。
+- 一个扩展最多 8 个面板。
+- 只注册一个、不写 `id` 的旧写法照常工作。
 
 ### 9.4 多语言
 
