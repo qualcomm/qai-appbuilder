@@ -95,7 +95,12 @@ def get_my_srs(
         return SkillResult(
             ok=True,
             data={"user_id": uid, "total": 0, "srs": []},
-            message=f"No Standard Request was found for user {uid}{filter_desc}.",
+            message=(
+                f"No Standard Request was found for user {uid}{filter_desc}. In QSC the requester "
+                "is the user's e-mail address (for example name@company.com). If the saved user "
+                "ID is not the full e-mail address, ask the user to correct it in Settings; "
+                "otherwise they may simply have none."
+            ),
         )
 
     srs = []

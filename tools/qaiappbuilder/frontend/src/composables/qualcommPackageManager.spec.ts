@@ -276,11 +276,57 @@ describe("Qualcomm Package Manager Settings dialog", () => {
     expect(api.fetch.mock.calls.filter((c: any[]) => c[0] === "key").length).toBe(1);
   });
 
+  it("asks for the e-mail address: label, placeholder and hint", async () => {
+    const { wrapper, locale } = settings();
+    await flushPromises();
+    const label = wrapper.get('label[for="qpm-set-user"]').text();
+    expect(label).toContain("邮箱");
+    expect(wrapper.get('[data-testid="qpm-set-user"]').attributes("placeholder")).toBe("例如 name@company.com");
+    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("完整邮箱地址");
+    locale.value = "en";
+    await flushPromises();
+    expect(wrapper.get('label[for="qpm-set-user"]').text()).toContain("e-mail address");
+    expect(wrapper.get('[data-testid="qpm-set-user"]').attributes("placeholder")).toBe("e.g. name@company.com");
+    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("full e-mail address");
+  });
+
+  it.each(["jingweif", "jing wei@x.com", "a@b", "@x.com", "a@@x.com"])(
+    "warns, without blocking, when %j does not look like an e-mail",
+    async (value) => {
+      const { wrapper, api } = settings();
+      await flushPromises();
+      expect(wrapper.find('[data-testid="qpm-set-user-warn"]').exists()).toBe(false); // empty: no nagging
+      await wrapper.get('[data-testid="qpm-set-user"]').setValue(value);
+      expect(wrapper.get('[data-testid="qpm-set-user-warn"]').text()).toContain("不是邮箱");
+      // only a reminder: the value can still be saved as typed
+      const save = wrapper.get('[data-testid="qpm-set-user-save"]');
+      expect(save.attributes("disabled")).toBeUndefined();
+      await save.trigger("click");
+      await flushPromises();
+      expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: value } });
+    },
+  );
+
+  it.each(["jingweif@qti.qualcomm.com", "  a.b+c@x.co  ", "name@company.com"])(
+    "does not warn for the e-mail %j",
+    async (value) => {
+      const { wrapper } = settings();
+      await flushPromises();
+      await wrapper.get('[data-testid="qpm-set-user"]').setValue(value);
+      expect(wrapper.find('[data-testid="qpm-set-user-warn"]').exists()).toBe(false);
+    },
+  );
+
+  it("Get started also says the user ID is the e-mail address", async () => {
+    const { wrapper } = panel();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="qpm-go-settings"]').text()).toContain("邮箱地址");
+  });
   it("works in English", async () => {
     const { wrapper, locale } = settings();
     locale.value = "en";
     await flushPromises();
-    expect(wrapper.text()).toContain("QSC user ID (optional)");
+    expect(wrapper.text()).toContain("QSC user ID (your e-mail address, optional)");
     expect(wrapper.text()).toContain("Not saved yet");
   });
 });

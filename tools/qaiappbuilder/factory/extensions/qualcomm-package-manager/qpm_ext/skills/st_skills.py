@@ -38,7 +38,9 @@ from ..qsc_client import (
     QSCClient,
     QSCClientError,
     QSCError,
+    QSCForbiddenError,
     QSCNotFoundError,
+    QSCServerError,
     get_client,
 )
 
@@ -84,7 +86,12 @@ def _fmt_date(iso: str) -> str:
 
 
 def _handle_qsc_error(e: QSCError, context: str = "") -> SkillResult:
-    """Turn a QSCError into a user-friendly error message."""
+    """Turn a QSCError into the error text the assistant reports.
+
+    A server (5xx) or unexpected (4xx) answer is reported with QSC's own message and traceId,
+    so the user sees what QSC really said and can quote the traceId to QSC support. The text
+    tells the assistant not to guess a cause.
+    """
     prefix = f"{context}: " if context else ""
     if isinstance(e, QSCAuthError):
         return _err(
@@ -93,6 +100,7 @@ def _handle_qsc_error(e: QSCError, context: str = "") -> SkillResult:
         )
     if isinstance(e, QSCNotFoundError):
         return _err(f"{prefix}The resource does not exist; check the ST/SR/CR number.")
+    said = e.server_text()
     if isinstance(e, QSCClientError):
         # A 400 that really means "no permission"
         body = e.body or ""
@@ -101,7 +109,16 @@ def _handle_qsc_error(e: QSCError, context: str = "") -> SkillResult:
                 f"{prefix}This account cannot access the resource; check the ST number and your "
                 f"access."
             )
-        return _err(f"{prefix}Invalid request: {e}")
+        return _err(f"{prefix}Invalid request (HTTP {e.status_code}). {said}".rstrip())
+    if isinstance(e, QSCServerError):
+        return _err(
+            f"{prefix}QSC answered HTTP {e.status_code} on every attempt. "
+            f"{said or 'It gave no details.'} "
+            "This is an error on QSC's side, not a wrong key or a wrong number. Report this "
+            "text as it is. Do not guess a cause, and do not claim the CR/ST does not exist."
+        )
+    if isinstance(e, QSCForbiddenError):
+        return _err(f"{prefix}QSC refused access (HTTP 403). {said}".rstrip())
     return _err(f"{prefix}The API request failed: {e}")
 
 

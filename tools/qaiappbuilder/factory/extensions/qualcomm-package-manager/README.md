@@ -28,8 +28,9 @@ dialogs is fixed; the model is not involved.
    **Generate**, then copy the key. A new key replaces the old one; a key expires after 6 months.
 2. **Save it**: click **Settings**, paste the key and click **Save**. It is stored encrypted
    and is never shown again (the same field is on the extension card's Settings). In the same
-   dialog you can enter your **QSC user ID**; it is needed only to list your own Standard
-   Requests, and it is stored encrypted next to the key.
+   dialog you can enter your **QSC user ID**, which is your **e-mail address** (QSC records the
+   requester as an e-mail). It is needed only to list your own Standard Requests, and it is
+   stored encrypted next to the key. The dialog warns when what you typed is not an e-mail.
 3. **Ask**, or click an example in the dialog.
 
 The dialogs are in `web/index.js`. They talk to the extension through six routes: `GET status`
@@ -43,6 +44,13 @@ find the ID by itself, and it does not say where to look for it in QSC.
 Your account must be entitled to the QSC API. A `401`/`403` is an access problem, not proof that
 an ID is wrong. The extension talks only to `https://api.qualcomm.com`.
 
+## When QSC returns an error
+
+The assistant reports QSC's own words: the HTTP status, QSC's `message` and its `traceId` (only
+these two fields of the answer are read; anything else in it is dropped). For a 5xx such as
+"Unexpected upstream error" the error is on QSC's side, so quote the `traceId` to QSC support. The
+log records the same message and `traceId` after `[qualcomm-package-manager]`. A wrong or missing
+CR number is **not** a 5xx: QSC answers 200 with an empty list.
 ## What it can do
 
 | Ask for | Tool | Notes |

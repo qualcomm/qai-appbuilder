@@ -115,6 +115,7 @@ export function activate(api) {
   const root = { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" };
   // The SSH dialog's form look: small secondary labels over the app's own `config-input`.
   const labelStyle = { fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontWeight: 500 };
+  const looksLikeEmail = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(value).trim());
   const btnStyle = { flex: "0 0 auto", padding: "var(--space-2) var(--space-4)" };
   // A link opens in the system browser: the desktop shell sends every non-app http(s)
   // link there (and a browser tab does it by itself), so a plain <a target=_blank> is enough.
@@ -189,8 +190,8 @@ export function activate(api) {
                 "div",
                 { style: { margin: "6px 0" }, "data-testid": "qpm-go-settings" },
                 tr(
-                  "点输入框下面的“设置”按钮，粘贴 key 并保存。需要列出你自己的 Standard Request 时，也在那里填 QSC 用户 ID。",
-                  "Click the \"Settings\" button under the chat box, paste the key and save it. To list your own Standard Requests, enter your QSC user ID there too.",
+                  "点输入框下面的“设置”按钮，粘贴 key 并保存。需要列出你自己的 Standard Request 时，也在那里填 QSC 用户 ID（填你的邮箱地址）。",
+                  "Click the \"Settings\" button under the chat box, paste the key and save it. To list your own Standard Requests, enter your QSC user ID there too (your e-mail address).",
                 ),
               ),
               h(
@@ -632,7 +633,7 @@ export function activate(api) {
 
         const userBox = () =>
           h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
-            h("label", { style: labelStyle, for: "qpm-set-user" }, tr("QSC 用户 ID（可选）", "QSC user ID (optional)")),
+            h("label", { style: labelStyle, for: "qpm-set-user" }, tr("QSC 用户 ID（你的邮箱，可选）", "QSC user ID (your e-mail address, optional)")),
             row([
               h("input", {
                 id: "qpm-set-user",
@@ -640,7 +641,7 @@ export function activate(api) {
                 type: "text",
                 autocomplete: "off",
                 value: userId.value,
-                placeholder: tr("你的 QSC 用户名", "Your QSC user name"),
+                placeholder: tr("例如 name@company.com", "e.g. name@company.com"),
                 disabled: busyUser.value,
                 "data-testid": "qpm-set-user",
                 style: { flex: "1 1 0", minWidth: 0 },
@@ -666,12 +667,20 @@ export function activate(api) {
             ]),
             h(
               "div",
-              { style: muted },
+              { style: muted, "data-testid": "qpm-set-user-hint" },
               tr(
-                "只用来列出你自己的 Standard Request，不会查别人的。留空并保存会清除。",
-                "Only used to list your own Standard Requests, never anyone else's. Save it empty to clear it.",
+                "请填写你登录 QSC 的完整邮箱地址（QSC 里的请求人就是邮箱），不要只填用户名。只用来列出你自己的 Standard Request，不会查别人的。留空并保存会清除。",
+                "Enter the full e-mail address you use in QSC (QSC records the requester as an e-mail), not just a user name. Only used to list your own Standard Requests, never anyone else's. Save it empty to clear it.",
               ),
             ),
+            // A reminder, not a block: the value is still saved as typed.
+            looksLikeEmail(userId.value) || userId.value.trim() === ""
+              ? null
+              : h(
+                  "div",
+                  { style: { color: "var(--warning, #b7791f)" }, role: "status", "data-testid": "qpm-set-user-warn" },
+                  tr("这看起来不是邮箱地址。QSC 里的请求人是邮箱，只填用户名通常查不到你的 SR。", "This does not look like an e-mail address. QSC records the requester as an e-mail, so a bare user name usually finds nothing."),
+                ),
             errorLine(userError.value, "qpm-set-user-error"),
           ]);
 

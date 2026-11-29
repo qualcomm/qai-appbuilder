@@ -16,6 +16,8 @@ asked, so these tests prove the SAFETY properties of the extension, not the QSC 
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import logging
 import shutil
 import sys
@@ -555,6 +557,285 @@ def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, mon
     for secret in (KEY, "proxy-pass", PROXY):
         assert secret not in text
         assert secret not in out
+
+
+# ---- what QSC said: its message and traceId reach the user, nothing else of the answer ----------
+
+TRACE = "917395fe-8ac8-44bb-a696-1bc922318771"
+UPSTREAM = '{"message":"Unexpected upstream error","traceId":"' + TRACE + '"}'
+
+
+class Answer:
+    """What `urllib` raises for an HTTP error answer: status, headers and a readable body."""
+
+    def __init__(self, status: int, body: str) -> None:
+        self.status, self.body = status, body
+
+    def error(self, request) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError(
+            request.full_url, self.status, "x", {}, io.BytesIO(self.body.encode("utf-8"))
+        )
+
+
+@pytest.fixture
+def qsc_answers(world, monkeypatch):
+    """Make every QSC call answer with the next prepared HTTP error."""
+    client = pkg(world, "qsc_client")
+    monkeypatch.setattr(client.time, "sleep", lambda _s: None)
+    queue: list[Answer] = []
+    seen: list[str] = []
+
+    def answer(request, timeout):
+        seen.append(request.full_url)
+        raise (queue[0] if len(queue) == 1 else queue.pop(0)).error(request)
+
+    monkeypatch.setattr(client.net, "open_url", answer)
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    return SimpleNamespace(queue=queue, seen=seen)
+
+
+def get_cr(world, ids=(1234567,)):
+    return call(world, "qpm_query", intent="get_cr_detail", params={"cr_ids": list(ids)})
+
+
+def test_a_server_error_is_reported_with_qscs_own_message_and_trace_id(world, qsc_answers) -> None:
+    qsc_answers.queue.append(Answer(500, UPSTREAM))
+    out = get_cr(world)
+    assert out.startswith("ERROR")
+    assert "Unexpected upstream error" in out and TRACE in out
+    assert "HTTP 500" in out and "QSC's side" in out
+    # it must not let the assistant blame the number or the account
+    assert "Do not guess a cause" in out and "does not exist" in out.split("Do not guess")[1]
+    assert "retrying" not in out.lower()
+    assert len(qsc_answers.seen) == 4  # first try + 3 retries, then it stops
+
+
+def test_the_log_carries_qscs_message_and_trace_id_but_no_secret(
+    world, qsc_answers, caplog
+) -> None:
+    qsc_answers.queue.append(Answer(500, UPSTREAM))
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        get_cr(world)
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert f"[{NAME}] POST /chipSoftware/changeRequests/details -> HTTP 500" in text
+    assert "Unexpected upstream error" in text and TRACE in text
+    assert KEY not in text
+
+
+def test_a_4xx_answer_is_reported_with_qscs_message_too(world, qsc_answers, caplog) -> None:
+    qsc_answers.queue.append(
+        Answer(400, '{"message":"Missing inputs: crList","traceId":"abc-123"}')
+    )
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        out = get_cr(world)
+    assert "Invalid request (HTTP 400)" in out and "Missing inputs: crList" in out
+    assert "abc-123" in out and len(qsc_answers.seen) == 1  # a 400 is not retried
+    assert "Missing inputs: crList" in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_a_missing_resource_is_still_reported_as_missing(world, qsc_answers) -> None:
+    qsc_answers.queue.append(Answer(404, '{"message":"Not found","traceId":"t-1"}'))
+    out = call(world, "qpm_query", intent="get_st_build", params={"st_id": 1})
+    assert "does not exist" in out and "QSC's side" not in out
+
+
+def test_an_error_without_a_body_still_says_it_gave_no_details(world, qsc_answers) -> None:
+    qsc_answers.queue.append(Answer(502, ""))
+    out = get_cr(world)
+    assert "HTTP 502" in out and "It gave no details" in out and "traceId" not in out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<html><body>Bad gateway</body></html>",
+        "not json at all",
+        "[1, 2, 3]",
+        '"just a string"',
+        "null",
+        '{"message": 5, "traceId": 7}',
+        '{"message": {"a": 1}, "traceId": ["x"]}',
+    ],
+)
+def test_an_answer_that_is_not_the_expected_shape_is_not_passed_on(
+    world, qsc_answers, body
+) -> None:
+    qsc_answers.queue.append(Answer(500, body))
+    out = get_cr(world)
+    assert "HTTP 500" in out and "It gave no details" in out
+    for fragment in ("<html", "Bad gateway", "not json", "[1, 2, 3]"):
+        assert fragment not in out
+
+
+def test_only_message_and_trace_id_are_taken_from_the_answer(world, qsc_answers, caplog) -> None:
+    secret_ish = "internal-host.corp.example:8443 password=hunter2"
+    qsc_answers.queue.append(
+        Answer(
+            500,
+            '{"message":"boom","traceId":"t-9","detail":"' + secret_ish + '","stack":"at x.y"}',
+        )
+    )
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        out = get_cr(world)
+    text = out + "\n".join(r.getMessage() for r in caplog.records)
+    assert "boom" in out and "t-9" in out
+    for leaked in ("hunter2", "internal-host", "at x.y", "corp.example"):
+        assert leaked not in text
+
+
+def test_the_servers_text_is_one_short_clean_line(world, qsc_answers) -> None:
+    long = "x" * 5000
+    qsc_answers.queue.append(
+        Answer(500, '{"message":"line1\\n\\u0000line2\\u001b[31m ' + long + '","traceId":"t"}')
+    )
+    out = get_cr(world)
+    said = out.split('QSC said: "')[1].split('"')[0]
+    assert len(said) <= 300 and "\n" not in said and "\x00" not in said and "\x1b" not in said
+    assert said.startswith("line1 line2")
+
+
+@pytest.mark.parametrize(
+    "trace", ["has space", "a/b", "x" * 65, "<script>", "a;b", "", "tab\tx", "名字"]
+)
+def test_a_trace_id_that_is_not_a_plain_token_is_dropped(world, qsc_answers, trace) -> None:
+    body = json.dumps({"message": "boom", "traceId": trace})
+    qsc_answers.queue.append(Answer(500, body))
+    out = get_cr(world)
+    assert "boom" in out and "traceId" not in out
+
+
+def test_a_retry_that_recovers_returns_the_data_and_no_error(world, monkeypatch) -> None:
+    client = pkg(world, "qsc_client")
+    monkeypatch.setattr(client.time, "sleep", lambda _s: None)
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    calls: list[int] = []
+
+    class Ok:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"crDetails": []}'
+
+    def flaky(request, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(
+                request.full_url, 500, "x", {}, io.BytesIO(UPSTREAM.encode())
+            )
+        return Ok()
+
+    monkeypatch.setattr(client.net, "open_url", flaky)
+    out = get_cr(world)
+    assert len(calls) == 3 and not out.startswith("ERROR") and TRACE not in out
+
+
+def test_an_empty_sr_list_says_the_requester_is_an_email(world, qsc) -> None:
+    qsc.get_all_pages = lambda *_a, **_k: []
+    pkg(world, "skills.sr_skills").get_client = lambda: qsc
+    route(world, "POST", "user", {"user_id": "jingweif"})
+    out = call(world, "qpm_query", intent="list_my_srs", params={})
+    assert "No Standard Request was found for user jingweif" in out
+    assert "e-mail" in out and "Settings" in out and not out.startswith("ERROR")
+
+
+def test_a_400_does_not_copy_the_raw_answer_back(world, qsc_answers, caplog) -> None:
+    """Only message and traceId may come back; the rest of a 400 body must not."""
+    qsc_answers.queue.append(
+        Answer(
+            400,
+            json.dumps(
+                {
+                    "message": "Missing inputs: crList",
+                    "traceId": "t-4",
+                    "internal": "db-host-7 secret-token-xyz",
+                }
+            ),
+        )
+    )
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        out = get_cr(world)
+    text = out + "\n".join(r.getMessage() for r in caplog.records)
+    assert "Missing inputs: crList" in out and "t-4" in out
+    for leaked in ("db-host-7", "secret-token-xyz", "internal"):
+        assert leaked not in text
+
+
+def test_a_400_with_an_odd_body_is_not_echoed(world, qsc_answers) -> None:
+    qsc_answers.queue.append(Answer(400, "<html>proxy says no: 10.1.2.3</html>"))
+    out = get_cr(world)
+    assert "Invalid request (HTTP 400)" in out
+    assert "10.1.2.3" not in out and "<html" not in out
+
+
+@pytest.mark.parametrize("status", [400, 418, 422])
+def test_no_4xx_error_text_carries_the_raw_answer(world, status) -> None:
+    """`str(error)` is printed by several skills, so it must not hold the raw body either."""
+    client = pkg(world, "qsc_client")
+    seen: list = []
+
+    def answer(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            status,
+            "x",
+            {},
+            io.BytesIO(b'{"message":"bad","traceId":"t-1","internal":"db-host-7 token-xyz"}'),
+        )
+
+    original = client.net.open_url
+    client.net.open_url = answer
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    try:
+        with pytest.raises(client.QSCError) as err:
+            client.get_client().get("/chipSoftware/standardRequests/1")
+    finally:
+        client.net.open_url = original
+    seen.append(str(err.value))
+    assert "bad" in seen[0] and "t-1" in seen[0]
+    assert "db-host-7" not in seen[0] and "token-xyz" not in seen[0]
+
+
+def test_every_qsc_error_prints_with_what_qsc_said(world) -> None:
+    """`str(error)` is what the other skills (read-back, download) put in their messages."""
+    client = pkg(world, "qsc_client")
+    err = client.QSCServerError("failed", status_code=500, body=UPSTREAM)
+    assert str(err) == f'[HTTP 500] failed QSC said: "Unexpected upstream error" traceId: {TRACE}'
+    assert str(client.QSCError("plain")) == "plain"
+    assert str(client.QSCError("odd", 502, "<html>")) == "[HTTP 502] odd"
+
+
+def test_a_read_back_failure_after_a_write_shows_the_trace_id(world, qsc_answers) -> None:
+    """The create-SR read-back prints `str(e)`: it must still carry QSC's traceId."""
+    qsc_answers.queue.append(Answer(500, UPSTREAM))
+    client = pkg(world, "qsc_client")
+    caught = None
+    try:
+        client.get_client().get("/chipSoftware/standardRequests/1")
+    except client.QSCError as exc:
+        caught = exc
+    assert caught is not None and TRACE in str(caught) and TRACE in str(caught)[:300]
+
+
+def test_an_empty_sr_list_tells_the_assistant_to_check_the_saved_id(world, qsc) -> None:
+    qsc.get_all_pages = lambda *_a, **_k: []
+    pkg(world, "skills.sr_skills").get_client = lambda: qsc
+    route(world, "POST", "user", {"user_id": "jingweif"})
+    out = call(world, "qpm_query", intent="list_my_srs", params={})
+    assert "the requester is the user's e-mail address" in out
+    assert "ask the user to correct it in Settings" in out and "may simply have none" in out
+
+
+def test_the_prompt_forbids_guessing_a_cause_for_a_server_error() -> None:
+    text = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
+    assert "traceId" in text and "5xx" in text
+    assert "Do **not** list possible causes" in text
+    assert "e-mail" in text
 
 
 # ---- the dialogs' routes: status and key ----------------------------------------------

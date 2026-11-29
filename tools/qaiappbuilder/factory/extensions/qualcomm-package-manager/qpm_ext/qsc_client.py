@@ -60,6 +60,7 @@ QSCError                  base class
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -79,6 +80,37 @@ from .config import (
     read_timeout,
 )
 
+# ------------------------------------------------------------------------------
+# What the server said
+# ------------------------------------------------------------------------------
+_SERVER_TEXT_MAX = 300
+_TRACE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+
+def _clean(text: str) -> str:
+    """One line, no control characters, bounded: safe to show and to log."""
+    flat = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(flat.split())[:_SERVER_TEXT_MAX]
+
+
+def server_fields(body: str) -> tuple[str, str]:
+    """``(message, traceId)`` from a QSC error body, or ``("", "")``.
+
+    Only these two fields are read; nothing else of the body is passed on (it is not trusted:
+    it may carry anything the server or a gateway put there).
+    """
+    try:
+        data = json.loads(body) if body and body.strip() else None
+    except ValueError:
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    message = data.get("message")
+    trace = data.get("traceId")
+    text = _clean(message) if isinstance(message, str) else ""
+    trace_id = trace if isinstance(trace, str) and _TRACE_ID_RE.fullmatch(trace) else ""
+    return text, trace_id
+
 
 # ------------------------------------------------------------------------------
 # Exceptions
@@ -90,12 +122,27 @@ class QSCError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.body = body  # raw response body, for debugging
+        self.server_message, self.trace_id = server_fields(body)
 
     def __str__(self) -> str:
+        # Every place that prints the error (`{e}`, `str(e)`) also shows what QSC said, so the
+        # server's own message and traceId are never lost on the way to the user.
         base = super().__str__()
+        said = self.server_text()
+        if said and said not in base:
+            base = f"{base} {said}".strip()
         if self.status_code:
             return f"[HTTP {self.status_code}] {base}"
         return base
+
+    def server_text(self) -> str:
+        """What QSC itself said: its message and trace id, or "" when it said nothing usable."""
+        parts = []
+        if self.server_message:
+            parts.append(f'QSC said: "{self.server_message}"')
+        if self.trace_id:
+            parts.append(f"traceId: {self.trace_id}")
+        return " ".join(parts)
 
 
 class QSCAuthError(QSCError):
@@ -293,7 +340,13 @@ class QSCClient:
                 # 4xx that are not retried. Log the method, path and status only: never the query
                 # string, request body or response body.
                 if status not in (429,) and status < 500:
-                    log.warning("%s %s -> HTTP %d", method, path, status)
+                    log.warning(
+                        "%s %s -> HTTP %d %s",
+                        method,
+                        path,
+                        status,
+                        QSCError("", status, body_text).server_text(),
+                    )
                 if status == 401:
                     raise QSCAuthError(
                         "The API key is invalid or expired. Generate a new one in QSC and save it "
@@ -303,7 +356,7 @@ class QSCClient:
                     ) from e
                 if status == 403:
                     raise QSCForbiddenError(
-                        "No permission to access this resource.",
+                        "QSC refused access to this resource (no permission).",
                         status_code=status,
                         body=body_text,
                     ) from e
@@ -315,7 +368,7 @@ class QSCClient:
                     ) from e
                 if status == 400:
                     raise QSCClientError(
-                        f"Invalid request parameters (400). Response: {body_text[:300]}",
+                        "Invalid request parameters (400).",
                         status_code=status,
                         body=body_text,
                     ) from e
@@ -337,11 +390,18 @@ class QSCClient:
                     raise last_exc from e
 
                 if status >= 500:
-                    log.warning("%s %s -> HTTP %d (attempt %d)", method, path, status, attempt)
                     last_exc = QSCServerError(
-                        f"Server error ({status}); retrying.",
+                        f"QSC returned a server error after {attempt + 1} attempt(s).",
                         status_code=status,
                         body=body_text,
+                    )
+                    log.warning(
+                        "%s %s -> HTTP %d (attempt %d) %s",
+                        method,
+                        path,
+                        status,
+                        attempt,
+                        last_exc.server_text(),
                     )
                     if attempt < self._max_retries:
                         continue
@@ -349,7 +409,7 @@ class QSCClient:
 
                 # Any other 4xx
                 raise QSCClientError(
-                    f"Request failed ({status}): {body_text[:300]}",
+                    f"Request failed ({status}).",
                     status_code=status,
                     body=body_text,
                 ) from e
