@@ -101,6 +101,8 @@ const ModeFrameGomaster = IS_INTERNAL
   ? defineAsyncComponent(() => import("@/components/chat/toolbar-modes/ModeFrameGomaster.vue"))
   : null;
 import ComposerModeButtons from "./composer/ComposerModeButtons.vue";
+import ComposerExtensionMenu from "./composer/ComposerExtensionMenu.vue";
+import { clearExtensionMode } from "@/composables/useExtensionModes";
 import ActiveRunsButton from "./composer/ActiveRunsButton.vue";
 import ComposerPendingImages from "./composer/ComposerPendingImages.vue";
 import ComposerLightbox from "./composer/ComposerLightbox.vue";
@@ -435,6 +437,14 @@ async function onBudgetContinue(): Promise<void> {
   // model keeps working. The backend now sees a higher cap and won't re-stop
   // immediately. Enqueue-while-streaming safe: the tab is idle at END time.
   text.value = t("chat.budgetDecision.continuePrompt");
+  autoResize();
+  onSubmit();
+}
+
+/** An extension action asked to send a prompt: send it as the user's next
+ *  message (same path as typing it; enqueued while the tab is streaming). */
+function sendExtensionPrompt(prompt: string): void {
+  text.value = prompt;
   autoResize();
   onSubmit();
 }
@@ -1275,6 +1285,7 @@ function setToolModeFromKey(modeStr: string): void {
   // Unknown future mode: mirror only to the global UI store.
   const next = ui.activeToolMode === modeStr ? null : (modeStr as ToolMode);
   ui.setActiveToolMode(next);
+  if (next !== null) clearExtensionMode(tab.id); // built-in and extension modes are exclusive
 }
 
 function exitMode(): void {
@@ -1944,16 +1955,24 @@ const {
         </div>
 
         <div class="rit-toolbar">
-          <!-- Default toolbar (no active mode) — attach + data-driven mode
-               buttons (ARCH-1 split into ComposerModeButtons). -->
-          <ComposerModeButtons
+          <!-- One left-hand group: the default buttons and Extension entry
+               stay together. Selecting an extension replaces the default
+               buttons with its mode badge/actions, like a built-in mode. -->
+          <ComposerExtensionMenu
             v-if="effectiveMode === null"
-            :modules="visibleToolbarModules"
-            :effective-mode="effectiveMode"
-            @attach="openFilePicker"
-            @pick-mode="setToolModeFromKey"
-            @ssh="showSshPanel = true"
-          />
+            :tab-id="store.activeTab?.id ?? null"
+            :conversation-id="store.activeTab?.conversationId ?? null"
+            @send-prompt="sendExtensionPrompt"
+            @entered="exitMode"
+          >
+            <ComposerModeButtons
+              :modules="visibleToolbarModules"
+              :effective-mode="effectiveMode"
+              @attach="openFilePicker"
+              @pick-mode="setToolModeFromKey"
+              @ssh="showSshPanel = true"
+            />
+          </ComposerExtensionMenu>
 
           <!-- Active-mode sub-toolbars — only one renders at a time. -->
           <ModeFrameModelBuilder

@@ -1699,6 +1699,30 @@ class SystemPromptBuilderPort(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PromptAddenda:
+    """Extra prompt text contributed by the composition root for one turn.
+
+    ``system_suffix`` is appended to the system prompt. It must only change
+    when the contributing configuration changes (never per turn), because the
+    whole system prompt is one prompt-cache prefix.
+
+    ``context`` varies with per-turn state (what the user has selected). It is
+    sent as a synthetic user-role message right before the real user message
+    -- the same channel as the SKILL body -- so the system prompt stays
+    byte-stable. Empty strings mean "nothing".
+    """
+
+    system_suffix: str = ""
+    context: str = ""
+
+
+#: ``provider(selected) -> PromptAddenda``. ``selected`` is the set of names the
+#: client marked active for this turn (``extra["active_extensions"]``). The chat
+#: context does not interpret the names; the provider does.
+PromptAddendaProvider = Callable[[frozenset[str]], PromptAddenda]
+
+
 # ---------------------------------------------------------------------------
 # Title generation (PR-402 / S7.5 lane L4)
 #
@@ -2399,6 +2423,17 @@ class McpServerStatus:
     tool_count: int = 0
     tool_names: tuple[str, ...] = ()
     error: str = ""
+    # Who provides the server (tail-appended). ``""`` = the user's own
+    # (persisted, editable); otherwise e.g. ``"extension:<name>"`` -- a
+    # contributed server: never persisted, read-only except enable/disable.
+    source: str = ""
+
+
+class McpServerReadOnlyError(ValueError):
+    """An edit / remove of a contributed (e.g. extension-provided) MCP server.
+
+    Raised by the registry; such a server can only be enabled or disabled.
+    """
 
 
 @runtime_checkable
@@ -2888,6 +2923,9 @@ __all__ = [
     "SystemPromptBuilderPort",
     "SystemPromptRequest",
     "SystemPromptResult",
+    "PromptAddenda",
+    "PromptAddendaProvider",
+    "McpServerReadOnlyError",
     # PR-402 — title generation
     "TitleGeneratorPort",
     "TitleGenerationRequest",
