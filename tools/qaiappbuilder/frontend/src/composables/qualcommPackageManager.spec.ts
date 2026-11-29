@@ -64,9 +64,27 @@ describe("Qualcomm Package Manager quick-start panel", () => {
       expect(text).toContain(needle);
     }
     expect(wrapper.find('a[href^="https://api-docs.qualcomm.com/"]').exists()).toBe(true);
-    expect(wrapper.get("a").attributes("rel")).toContain("noopener");
     expect(examples(wrapper).length).toBeGreaterThanOrEqual(6);
     expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("links Qualcomm Software Center and the official steps, to open outside the app", async () => {
+    const { wrapper } = panel();
+    await flushPromises();
+    const links = wrapper.findAll("a");
+    const byHref = Object.fromEntries(links.map((a: any) => [a.attributes("href"), a]));
+    expect(Object.keys(byHref).sort()).toEqual([
+      "https://api-docs.qualcomm.com/qualcomm-software-center/getting-started",
+      "https://softwarecenter.qualcomm.com",
+    ]);
+    expect(byHref["https://softwarecenter.qualcomm.com"].text()).toBe("Qualcomm Software Center");
+    for (const a of links) {
+      // a new window, never the app's own page; no opener handle for the site
+      expect(a.attributes("target")).toBe("_blank");
+      expect(a.attributes("rel")).toContain("noopener");
+      expect(a.attributes("rel")).toContain("noreferrer");
+      expect(a.attributes("href")).toMatch(/^https:\/\//);
+    }
   });
 
   it("clicking an example sends its prompt and closes the dialog", async () => {

@@ -11,6 +11,7 @@ export function activate(api) {
   const tr = (zh, en) => (isEnglish.value ? en : zh);
   const message = (error) => (error instanceof Error ? error.message : String(error));
 
+  const QSC_URL = "https://softwarecenter.qualcomm.com";
   const GUIDE_URL = "https://api-docs.qualcomm.com/qualcomm-software-center/getting-started";
 
   // What it can do. Each `ask` is sent as the user's message when the example is clicked.
@@ -120,6 +121,10 @@ export function activate(api) {
     fontWeight: "bold",
   };
   const muted = { opacity: 0.75, fontSize: "0.9em" };
+  // A link opens in the system browser: the desktop shell sends every non-app http(s)
+  // link there (and a browser tab does it by itself), so a plain <a target=_blank> is enough.
+  const link = (href, text, style) =>
+    h("a", { href, target: "_blank", rel: "noopener noreferrer", style }, text);
 
   api.panel({
     title: { en: "Get started", "zh-CN": "快速上手", "zh-TW": "快速上手" },
@@ -184,7 +189,11 @@ export function activate(api) {
             h("div", [
               h("div", { style: { fontWeight: "bold" } }, tr("获取 QSC API key（只需一次）", "Get your QSC API key (once)")),
               h("ol", { style: { margin: "6px 0", paddingLeft: "20px" } }, [
-                h("li", tr("用高通账号登录 Qualcomm Software Center 网站。", "Log in to the Qualcomm Software Center site with your Qualcomm account.")),
+                h("li", [
+                  tr("用高通账号登录 ", "Log in to "),
+                  link(QSC_URL, "Qualcomm Software Center", { fontWeight: "bold" }),
+                  tr(" 网站（会在浏览器中打开）。", " with your Qualcomm account (opens in your browser)."),
+                ]),
                 h("li", tr("点右上角的用户名，选 Settings，打开 API Keys 标签。", "Click your username in the top menu, choose Settings, open the API Keys tab.")),
                 h("li", tr("点 Generate，再点 key 旁边的复制图标。", "Click Generate, then the copy icon next to the key.")),
               ]),
@@ -196,7 +205,7 @@ export function activate(api) {
                   "A new key replaces the old one; a key expires after 6 months. Official steps: ",
                 ),
               ),
-              h("a", { href: GUIDE_URL, target: "_blank", rel: "noopener noreferrer", style: muted }, GUIDE_URL),
+              link(GUIDE_URL, GUIDE_URL, muted),
             ]),
           ]);
 
