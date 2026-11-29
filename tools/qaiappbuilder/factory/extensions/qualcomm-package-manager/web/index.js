@@ -402,11 +402,11 @@ export function activate(api) {
         }
 
         const field = (key, label, hint, opts = {}) =>
-          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)", minWidth: 0 } }, [
+          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)", minWidth: 0, flex: "1 1 0" } }, [
             h("span", { style: labelStyle }, label),
             h(opts.multiline ? "textarea" : "input", {
               value: form[key],
-              rows: opts.multiline ? 3 : undefined,
+              rows: opts.multiline ? 2 : undefined,
               placeholder: hint,
               // the copy of the form that is not on screen can be neither typed into nor tabbed to
               disabled: busy.value || opts.shown === false,
@@ -443,6 +443,21 @@ export function activate(api) {
             ),
           );
 
+        // Stays at the bottom edge of the dialog while the form scrolls, so Check / Confirm are
+        // always in reach (the dialog scrolls, not this bar).
+        const actionBar = {
+          position: "sticky",
+          bottom: "calc(-1 * var(--space-4))",
+          zIndex: 1,
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "var(--space-2)",
+          justifyContent: "flex-end",
+          margin: "0 calc(-1 * var(--space-4))",
+          padding: "var(--space-3) var(--space-4)",
+          background: "var(--bg-secondary)",
+          borderTop: "1px solid var(--border)",
+        };
         const column = { display: "flex", flexDirection: "column", gap: "var(--space-3)" };
         // The fields of one tab. `shown` false = laid out but invisible (see formView).
         const fieldsFor = (id, shown) =>
@@ -457,10 +472,10 @@ export function activate(api) {
             [
               id === "add_cr"
                 ? field("sr_id", tr("SR 编号", "SR number"), tr("已有的 Standard Request，例如 12345", "An existing Standard Request, e.g. 12345"), { shown })
-                : field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name"), { shown }),
-              id === "create_sr"
-                ? field("family", tr("产品系列（可选）", "Product family (optional)"), "", { shown })
-                : null,
+                : h("div", { style: { display: "flex", gap: "var(--space-2)" } }, [
+                    field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name"), { shown }),
+                    field("family", tr("产品系列（可选）", "Product family (optional)"), "", { shown }),
+                  ]),
               field(
                 "cr_ids",
                 tr("CR 编号", "CR numbers"),
@@ -537,7 +552,7 @@ export function activate(api) {
             done.value
               ? resultBox(done.value.ok, done.value.ok ? tr("QSC 的回复", "QSC replied") : tr("没有提交成功", "Not submitted"), done.value.message)
               : null,
-            h("div", { style: { display: "flex", flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
+            h("div", { style: actionBar, "data-testid": "qpm-sr-actions" }, [
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
                 : null,

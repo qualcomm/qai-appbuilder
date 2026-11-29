@@ -455,3 +455,35 @@ describe("Qualcomm Package Manager Submit SR keeps one size on both tabs", () =>
     expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
   });
 });
+
+describe("Qualcomm Package Manager Submit SR keeps Check / Confirm in reach", () => {
+  // jsdom has no layout. In a browser (Edge) the buttons were visible without scrolling in 1000x900,
+  // 420x640 and 600x520 windows, also after a 30-line summary appeared; without the sticky bar they
+  // were not. Here the cause is guarded: the action row is sticky at the bottom of the dialog.
+  it("the action row is sticky at the bottom, and holds Check, then Cancel and Confirm", async () => {
+    const { wrapper } = submit({ prepare: READY });
+    await flushPromises();
+    const bar = wrapper.get(tid("qpm-sr-actions"));
+    const style = (bar.element as HTMLElement).style;
+    expect(style.position).toBe("sticky");
+    // (jsdom drops the calc() offset, so `bottom` is only checked in the browser run)
+    expect(bar.find(tid("qpm-sr-check")).exists()).toBe(true);
+    expect(bar.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    const after = wrapper.get(tid("qpm-sr-actions"));
+    expect(after.find(tid("qpm-sr-confirm")).exists()).toBe(true);
+    expect(after.find(tid("qpm-sr-cancel")).exists()).toBe(true);
+    expect((after.element as HTMLElement).style.position).toBe("sticky");
+  });
+
+  it("the Create tab shows product and family side by side", async () => {
+    const { wrapper } = submit();
+    await flushPromises();
+    const sp = wrapper.get(tid("qpm-form-create_sr")).find("input");
+    const row = sp.element.closest("label")!.parentElement as HTMLElement;
+    expect(row.style.display).toBe("flex");
+    expect(row.querySelectorAll("input").length).toBe(2); // product + family
+  });
+});
