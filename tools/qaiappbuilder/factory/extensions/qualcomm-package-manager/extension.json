@@ -33,7 +33,7 @@
       "key": "qsc_api_key",
       "type": "secret",
       "label": "QSC API key",
-      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. You can also use the Set up button under the chat box.",
+      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. The Get started button under the chat box walks you through it.",
       "required": true
     },
     {
@@ -60,101 +60,6 @@
     "icon": "📦",
     "actions": [
       {
-        "id": "guide",
-        "label": {
-          "en": "Get started",
-          "zh-CN": "快速上手",
-          "zh-TW": "快速上手"
-        },
-        "description": {
-          "en": "Step by step: get a QSC API key, save it, and try a first question.",
-          "zh-CN": "分步说明：获取 QSC API key、保存、再问第一个问题。",
-          "zh-TW": "分步說明：取得 QSC API key、儲存、再問第一個問題。"
-        }
-      },
-      {
-        "id": "setup",
-        "label": {
-          "en": "Set up",
-          "zh-CN": "设置",
-          "zh-TW": "設定"
-        },
-        "description": {
-          "en": "Save your QSC API key (stored encrypted, never shown again). Not sure how to get one? Click \"Get started\" first.",
-          "zh-CN": "保存你的 QSC API key（加密保存，之后不再显示）。不知道怎么获取？先点“快速上手”。",
-          "zh-TW": "儲存你的 QSC API key（加密儲存，之後不再顯示）。不知道如何取得？請先按「快速上手」。"
-        },
-        "fields": [
-          {
-            "key": "api_key",
-            "type": "secret",
-            "label": {
-              "en": "QSC API key",
-              "zh-CN": "QSC API key",
-              "zh-TW": "QSC API key"
-            },
-            "description": {
-              "en": "On the QSC site: your username > Settings > API Keys > Generate, then copy it. It replaces the saved key. Keys expire after 6 months.",
-              "zh-CN": "在 QSC 网站：点用户名 > Settings > API Keys > Generate，然后复制。会替换已保存的 key。key 有效期 6 个月。",
-              "zh-TW": "在 QSC 網站：點使用者名稱 > Settings > API Keys > Generate，然後複製。會取代已儲存的 key。key 有效期 6 個月。"
-            },
-            "required": true
-          }
-        ]
-      },
-      {
-        "id": "help",
-        "label": {
-          "en": "What can it do?",
-          "zh-CN": "能做什么",
-          "zh-TW": "能做什麼"
-        },
-        "description": {
-          "en": "Ask the assistant to explain what this extension can do and whether your key is set.",
-          "zh-CN": "让助手介绍这个扩展能做什么，并说明 API key 是否已设置。",
-          "zh-TW": "請助手介紹此擴充功能能做什麼，並說明 API key 是否已設定。"
-        }
-      },
-      {
-        "id": "example_cr",
-        "label": {
-          "en": "Example: look up a CR",
-          "zh-CN": "示例：查 CR",
-          "zh-TW": "範例：查 CR"
-        },
-        "description": {
-          "en": "Start a CR lookup; the assistant asks for the CR number.",
-          "zh-CN": "开始查询 CR，助手会问你 CR 编号。",
-          "zh-TW": "開始查詢 CR，助手會詢問 CR 編號。"
-        }
-      },
-      {
-        "id": "example_build",
-        "label": {
-          "en": "Example: latest build of an ST",
-          "zh-CN": "示例：查 ST 最新构建",
-          "zh-TW": "範例：查 ST 最新建置"
-        },
-        "description": {
-          "en": "Find the latest builds and download links of an ST.",
-          "zh-CN": "查某个 ST 的最新构建和下载链接。",
-          "zh-TW": "查某個 ST 的最新建置與下載連結。"
-        }
-      },
-      {
-        "id": "example_diff",
-        "label": {
-          "en": "Example: Diff between releases",
-          "zh-CN": "示例：查 Diff",
-          "zh-TW": "範例：查 Diff"
-        },
-        "description": {
-          "en": "Check or get the Diff package between two releases.",
-          "zh-CN": "查两个版本之间的 Diff 包。",
-          "zh-TW": "查兩個版本之間的 Diff 套件。"
-        }
-      },
-      {
         "id": "confirm_write",
         "label": {
           "en": "Confirm QSC write",
@@ -172,6 +77,17 @@
         },
         "description": "Drop the write the assistant just prepared in this conversation."
       }
-    ]
-  }
+    ],
+    "module": "web/index.js"
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "status"
+    },
+    {
+      "method": "POST",
+      "path": "key"
+    }
+  ]
 }

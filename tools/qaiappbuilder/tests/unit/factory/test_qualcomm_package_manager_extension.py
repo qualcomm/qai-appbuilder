@@ -29,7 +29,13 @@ from typing import Any
 
 import pytest
 
-from qai.platform.user_extensions import UserExtensionHost, module_name_for, run_action
+from qai.ext import ExtensionError, RouteRequest
+from qai.platform.user_extensions import (
+    UserExtensionHost,
+    call_handler,
+    module_name_for,
+    run_action,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 EXT = ROOT / "factory" / "extensions" / "qualcomm-package-manager"
@@ -216,19 +222,11 @@ def test_there_is_no_tool_that_confirms_a_write(world) -> None:
         assert "confirm_token" not in props
 
 
-def test_the_menu_has_a_name_in_every_language_and_all_the_buttons(world) -> None:
+def test_the_menu_has_a_name_in_every_language_the_two_buttons_and_the_panel(world) -> None:
     entry = next(e for e in world.host.ui_entries() if e["name"] == NAME)
     assert set(entry["labels"]) == {"en", "zh-CN", "zh-TW"}
-    assert [a["id"] for a in entry["actions"]] == [
-        "guide",
-        "setup",
-        "help",
-        "example_cr",
-        "example_build",
-        "example_diff",
-        "confirm_write",
-        "cancel_write",
-    ]
+    assert [a["id"] for a in entry["actions"]] == ["confirm_write", "cancel_write"]
+    assert entry["module"].startswith(f"/api/ext/{NAME}/_ui/")  # the quick-start panel
     for a in entry["actions"]:
         assert set(a["labels"]) == {"en", "zh-CN", "zh-TW"}
 
@@ -485,54 +483,77 @@ def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, mon
         assert secret not in out
 
 
-# ---- onboarding buttons: set up, guide, help, examples -------------------------------------------
+# ---- the quick-start panel's routes: status and key ----------------------------------------------
 
 
-def test_setup_stores_the_key_and_never_logs_or_echoes_it(world, caplog) -> None:
+def route(world, method: str, path: str, body=None):
+    found = world.host.route_handler(NAME, method, path)
+    assert found is not None, f"{method} {path} is not served"
+    handler, params, _decl = found
+    req = RouteRequest(
+        method=method, path=path, params=params, query={}, body=body, headers={}
+    )
+    return asyncio.run(call_handler(handler, req))
+
+
+def test_only_the_two_panel_routes_are_served(world) -> None:
+    assert world.host.route_handler(NAME, "GET", "status") is not None
+    assert world.host.route_handler(NAME, "POST", "key") is not None
+    for method, path in (("GET", "key"), ("POST", "status"), ("DELETE", "key"), ("GET", "dump")):
+        assert world.host.route_handler(NAME, method, path) is None
+
+
+def test_status_says_whether_a_key_is_saved_and_never_returns_it(world) -> None:
+    assert route(world, "GET", "status") == {"api_key_set": False}
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    out = route(world, "GET", "status")
+    assert out == {"api_key_set": True}
+    assert KEY not in repr(out)
+
+
+def test_saving_the_key_stores_it_trimmed_and_never_logs_or_echoes_it(world, caplog) -> None:
     with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
-        result = press(world, "setup", values={"api_key": f"  {KEY}  "})
-    assert result.ok and not result.prompt
+        out = route(world, "POST", "key", {"api_key": f"  {KEY}  "})
+    assert out == {"api_key_set": True}
     assert world.store.get(f"ext.{NAME}", "qsc_api_key") == KEY  # trimmed
     assert pkg(world, "config").read_api_key() == KEY  # the tools see it at once
-    assert KEY not in result.message
+    assert KEY not in repr(out)
     assert KEY not in "\n".join(r.getMessage() for r in caplog.records)
 
 
-def test_setup_without_a_key_changes_nothing(world) -> None:
+@pytest.mark.parametrize("body", [None, {}, {"api_key": ""}, {"api_key": "   "}, "text", [1]])
+def test_saving_without_a_key_changes_nothing(world, body) -> None:
     world.store.set(f"ext.{NAME}", "qsc_api_key", "old-key-value")
-    result = press(world, "setup", values={"api_key": "   "})
-    assert not result.ok
+    with pytest.raises(ExtensionError):
+        route(world, "POST", "key", body)
     assert world.store.get(f"ext.{NAME}", "qsc_api_key") == "old-key-value"
 
 
-def test_the_setup_field_is_a_required_secret(world) -> None:
-    decl = next(a for a in world.host.manifest(NAME).ui.actions if a.id == "setup")
-    (field,) = decl.fields
-    assert field.type == "secret" and field.required
+def test_a_store_failure_is_reported_without_the_key(world, monkeypatch, caplog) -> None:
+    def broken(*_a, **_k):
+        raise RuntimeError(f"keyring exploded while saving {KEY}")
+
+    monkeypatch.setattr(world.store, "set", broken)
+    with (
+        caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"),
+        pytest.raises(ExtensionError) as err,
+    ):
+        route(world, "POST", "key", {"api_key": KEY})
+    assert KEY not in str(err.value) and KEY not in repr(err.value.__cause__)
+    assert KEY not in "\n".join(r.getMessage() for r in caplog.records)
 
 
-def test_guide_and_help_say_whether_a_key_is_saved(world) -> None:
-    for action, needle in (("guide", "NO API key"), ("help", "NOT set")):
-        assert needle in press(world, action).prompt
-    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
-    assert "already saved" in press(world, "guide").prompt
-    assert "is set" in press(world, "help").prompt
-    for action in ("guide", "help"):
-        assert KEY not in press(world, action).prompt  # the state, never the secret
+# ---- the front-end panel itself ---------------------------------------------------------------
 
 
-def test_guide_has_the_official_steps_and_the_flow(world) -> None:
-    prompt = press(world, "guide").prompt
-    for needle in ("Settings", "API Keys", "Generate", "6 months", "Set up", "Confirm QSC write"):
-        assert needle in prompt
-    assert "->" in prompt  # the flow diagram
-    assert "api-docs.qualcomm.com/qualcomm-software-center/getting-started" in prompt
-
-
-def test_the_example_buttons_send_a_prompt_and_call_no_qsc(world) -> None:
-    for action in ("example_cr", "example_build", "example_diff"):
-        result = press(world, action)
-        assert result.ok and result.prompt
+def test_the_panel_module_is_shipped_and_keeps_the_key_out_of_storage() -> None:
+    source = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    assert "export function activate(api)" in source
+    assert "import " not in source.replace("// ", "")  # no imports: the host's Vue only
+    assert "getting-started" in source and "API Keys" in source and "Generate" in source
+    assert "api.closePanel" in source and "api.sendPrompt" in source
+    assert 'type: "password"' in source  # the key field hides what is typed
+    assert "localStorage" not in source and "sessionStorage" not in source
 
 
 # ---- reload / unload ----------------------------------------------------------------------------

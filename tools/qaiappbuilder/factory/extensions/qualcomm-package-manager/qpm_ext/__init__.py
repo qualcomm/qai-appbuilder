@@ -21,7 +21,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from qai.ext import ActionCall, ActionResult, ExtensionContext, ToolCall
+from qai.ext import (
+    ActionCall,
+    ActionResult,
+    ExtensionContext,
+    ExtensionError,
+    RouteRequest,
+    ToolCall,
+)
 
 from . import async_runner, config, confirm_gate, dispatcher, log
 
@@ -123,108 +130,28 @@ def _download_dir(raw: Any) -> str | None:
     return str(path)
 
 
-_HELP_PROMPT = (
-    "Explain, briefly and in the user's language, what the Qualcomm Package Manager extension "
-    "can do, then offer to start. {state}\n\n"
-    "Cover: (1) look up a CR and its status; (2) the CRs and the latest builds of an ST, with "
-    "download links; (3) my Standard Requests and the per-CR delivery status of one; "
-    "(4) find a CR in a build, compare two builds, known issues of a version (these run in the "
-    "background); (5) check or download a Diff between two releases; (6) find a tool or check "
-    "its license; (7) prepare adding CRs to a request or creating a Standard Request: nothing "
-    "is written until the user clicks the Confirm QSC write button. Also say: it cannot create "
-    "a CR or publish a release. Do not call any tool for this answer."
-)
+def _register_routes(ctx: ExtensionContext) -> None:
+    """The routes behind the front-end quick-start panel (web/index.js)."""
 
-_GUIDE_PROMPT = (
-    "Show the user this quick-start guide. Translate the text into the user's language but keep "
-    "the steps, the menu names (Settings, API Keys, Generate) and the diagram's shape. "
-    "Do not call any tool. {state}\n\n"
-    "Quick start\n\n"
-    "```\n"
-    "[1 Get a key on the QSC site] -> [2 Save it here: Set up button] -> [3 Ask a question]\n"
-    "                                                                          |\n"
-    "                                    +-- read-only lookups: answered at once\n"
-    "                                    +-- changes to QSC: I prepare, you click Confirm\n"
-    "```\n\n"
-    "Step 1. Get your QSC API key (once, about 2 minutes)\n"
-    "  1. Log in to Qualcomm Software Center with your Qualcomm account.\n"
-    "  2. Click your username in the top menu, choose Settings, open the API Keys tab.\n"
-    "  3. Click Generate, then the copy icon next to the key.\n"
-    "  Notes: a new key replaces the old one; a key expires after 6 months. Official steps: "
-    "https://api-docs.qualcomm.com/qualcomm-software-center/getting-started\n\n"
-    "Step 2. Save it here\n"
-    "  Click the Set up button under the chat box and paste the key. It is stored encrypted and "
-    "never shown again. Never paste the key into the chat. Optional: in this extension's card "
-    "under Settings, enter your QSC user ID (only needed to list your own Standard Requests).\n\n"
-    "Step 3. Ask, or click an example button\n"
-    "  Examples: 'Show CR 12345', 'Latest builds of ST 67890', 'Is the Diff between two releases "
-    "ready?'. The What can it do? button lists everything.\n\n"
-    "Changing QSC (adding CRs to a request, creating a Standard Request): I only prepare it and "
-    "show a summary. Nothing is sent until you click Confirm QSC write (valid for 5 minutes); "
-    "Cancel QSC write drops it.\n\n"
-    "If a request fails with 401 or 403: the key is wrong or expired, or the account has no QSC "
-    "API access. Generate a new key and run Set up again."
-)
+    def status(_req: RouteRequest) -> dict[str, Any]:
+        # Whether a key is saved, never the key itself.
+        return {"api_key_set": config.api_key_ok()}
 
-_EXAMPLES: dict[str, str] = {
-    "example_cr": (
-        "I want to look up a change request (CR) in QSC. Ask me for the CR number, then show "
-        "its details and status."
-    ),
-    "example_build": (
-        "I want the latest builds of a service ticket (ST) with their download links. Ask me for "
-        "the ST number, then look it up."
-    ),
-    "example_diff": (
-        "I want the Diff between two releases. Ask me for the software product and the two "
-        "release tags, check whether the Diff is ready, and only download it if I ask."
-    ),
-}
-
-
-def _register_onboarding(ctx: ExtensionContext) -> None:
-    """Buttons that get a new user going: guide, set up the key, help, examples."""
-    # -- buttons: set up the key, explain, and start from an example ---------------
-
-    def setup(call: ActionCall) -> ActionResult:
-        key = str(call.values.get("api_key") or "").strip()
+    def save_key(req: RouteRequest) -> dict[str, Any]:
+        body = req.body if isinstance(req.body, dict) else {}
+        key = str(body.get("api_key") or "").strip()
         if not key:
-            return ActionResult(message="Enter the QSC API key.", ok=False)
+            raise ExtensionError("Enter the QSC API key.")
         try:
             ctx.secrets.set("qsc_api_key", key)
         except Exception:  # noqa: BLE001 - e.g. no secret store; never echo the key
             log.warning("setup: the API key could not be stored")
-            return ActionResult(message="The API key could not be stored.", ok=False)
+            raise ExtensionError("The API key could not be stored.") from None
         log.info("setup: the API key was saved")
-        return ActionResult(message="The QSC API key is saved (stored encrypted).")
+        return {"api_key_set": True}
 
-    def help_(_call: ActionCall) -> ActionResult:
-        state = (
-            "The QSC API key is set."
-            if config.api_key_ok()
-            else "The QSC API key is NOT set yet: tell the user to click the Set up button."
-        )
-        return ActionResult(prompt=_HELP_PROMPT.format(state=state))
-
-    def example(prompt: str):
-        def handler(_call: ActionCall) -> ActionResult:
-            return ActionResult(prompt=prompt)
-
-        return handler
-
-    def guide(_call: ActionCall) -> ActionResult:
-        state = (
-            "Status: an API key is already saved, so the user can start at Step 3."
-            if config.api_key_ok()
-            else "Status: NO API key is saved yet, so the user must start at Step 1."
-        )
-        return ActionResult(prompt=_GUIDE_PROMPT.format(state=state))
-
-    ctx.register_action("guide", guide)
-    ctx.register_action("setup", setup)
-    ctx.register_action("help", help_)
-    for action_id, prompt in _EXAMPLES.items():
-        ctx.register_action(action_id, example(prompt))
+    ctx.register_route("GET", "status", status)
+    ctx.register_route("POST", "key", save_key)
 
 
 def activate(ctx: ExtensionContext) -> None:
@@ -332,7 +259,7 @@ def activate(ctx: ExtensionContext) -> None:
     ctx.register_action("confirm_write", confirm_write)
     ctx.register_action("cancel_write", cancel_write)
 
-    _register_onboarding(ctx)
+    _register_routes(ctx)
     log.info("activated version=%s", ctx.version)
 
 

@@ -12,24 +12,28 @@ confirmed by a button instead of a typed code, and everything stays in one proce
 
 ## Before you use it
 
-Click **Get started** under the chat box for these steps with a diagram.
+Select the extension and click **Get started** under the chat box: a dialog with these steps, a
+box to save the key, and the things you can ask. Clicking one of those examples closes the dialog
+and sends it to the chat. The text is fixed; the model is not involved.
 
 ```
-[1 Get a key on the QSC site] -> [2 Save it: Set up button] -> [3 Ask a question]
+[1 Get a key on the QSC site] -> [2 Save it in the dialog] -> [3 Click an example or ask]
 ```
 
 1. **Get your own API key** on the Qualcomm Software Center site (official steps:
    <https://api-docs.qualcomm.com/qualcomm-software-center/getting-started>):
    log in with your Qualcomm account, click your username > **Settings** > **API Keys** tab >
    **Generate**, then copy the key. A new key replaces the old one; a key expires after 6 months.
-2. **Save it**: select this extension, click **Set up** and paste the key. It is stored
-   encrypted and is never shown again (the same field is on the extension card's Settings).
-   Optionally set **QSC user ID** there (needed only to list your own Standard Requests).
-3. **Ask**, or click an example button.
+2. **Save it**: paste the key into the dialog's box and click **Save**. It is stored encrypted
+   and is never shown again (the same field is on the extension card's Settings). Optionally set
+   **QSC user ID** on the card's Settings (needed only to list your own Standard Requests).
+3. **Ask**, or click an example in the dialog.
 
-Buttons under the chat box: **Get started**, **Set up**, **What can it do?**, three example
-questions, and **Confirm QSC write** / **Cancel QSC write** (only meaningful after the assistant
-prepared a write).
+Buttons under the chat box: **Get started**, and **Confirm QSC write** / **Cancel QSC write**
+(only meaningful after the assistant prepared a write).
+
+The dialog is `web/index.js`. It talks to two routes of this extension: `GET status` (is a key
+saved? never the key) and `POST key` (save it).
 
 Your account must be entitled to the QSC API. A `401`/`403` is an access problem, not proof that
 an ID is wrong. The extension talks only to `https://api.qualcomm.com`.
@@ -95,7 +99,8 @@ remove the extension with *delete data* ticked.
 ```
 extension.json          manifest: 3 tools, 2 buttons, settings, prompt
 prompts/active.md       rules the model follows in this mode
-qpm_ext/__init__.py     activate(): tools and buttons; which door each intent may use
+web/index.js            the Get started dialog (front end, fixed text)
+qpm_ext/__init__.py     activate(): tools, the two buttons, the two routes; which door each intent may use
 qpm_ext/dispatcher.py   intent -> skill routing, and the four doors (read/download/prepare/confirm)
 qpm_ext/confirm_gate.py the two-stage write gate
 qpm_ext/qsc_client.py   QSC HTTP client (retries, paging)
