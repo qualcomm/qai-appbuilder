@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import textwrap
 import threading
@@ -470,3 +471,55 @@ def test_proxy_and_ssl_defaults(make_ext, new_host) -> None:
     _ext, ctx = _ctx_of(make_ext, new_host)
     assert ctx.proxy_url() is None
     assert ctx.ssl_verify is True
+
+
+# -- ctx.logger prefix -----------------------------------------------------------
+
+
+def _log_texts(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name.startswith("qai.user_extension.")]
+
+
+def test_logger_prefixes_message_with_extension_name(make_ext, new_host, caplog) -> None:
+    _ext, ctx = _ctx_of(make_ext, new_host)
+    with caplog.at_level(logging.DEBUG, logger="qai.user_extension.demo-ext"):
+        ctx.logger.warning("hello %s %d", "world", 3)
+        ctx.logger.error("boom")
+    assert _log_texts(caplog) == ["[demo-ext] hello world 3", "[demo-ext] boom"]
+
+
+def test_logger_prefix_is_idempotent(make_ext, new_host, caplog) -> None:
+    _ext, ctx = _ctx_of(make_ext, new_host)
+    with caplog.at_level(logging.INFO, logger="qai.user_extension.demo-ext"):
+        ctx.logger.info("[demo-ext] already tagged")
+    assert _log_texts(caplog) == ["[demo-ext] already tagged"]
+
+
+def test_logger_prefix_does_not_stack_after_reload_and_is_removed_on_unload(
+    make_ext, new_host, caplog
+) -> None:
+    make_ext("demo-ext", code="def activate(ctx):\n    pass\n")
+    host = new_host()
+    host.load_all()
+    host.load_all()
+    log = logging.getLogger("qai.user_extension.demo-ext")
+    count = lambda: sum(type(f).__name__ == "_PrefixFilter" for f in log.filters)  # noqa: E731
+    assert count() == 1
+    host.unload("demo-ext")
+    assert count() == 0
+    with caplog.at_level(logging.INFO, logger="qai.user_extension.demo-ext"):
+        log.info("after unload")
+    assert _log_texts(caplog) == ["after unload"]
+
+
+def test_logger_prefix_is_per_extension(make_ext, new_host, caplog) -> None:
+    code = "SAVED = {}\ndef activate(ctx):\n    SAVED['ctx'] = ctx\n"
+    make_ext("demo-ext", code=code)
+    make_ext("other-ext", code=code)
+    host = new_host()
+    assert {s.state for s in host.load_all()} == {"loaded"}
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("qai.user_extension.demo-ext").info("a")
+        logging.getLogger("qai.user_extension.other-ext").info("b")
+        logging.getLogger("qai.something.else").info("c")
+    assert _log_texts(caplog) == ["[demo-ext] a", "[other-ext] b"]

@@ -380,7 +380,7 @@ from qai.ext import (
 | `ctx.name` | 扩展名（清单的 `name`） |
 | `ctx.version` | 清单的 `version` |
 | `ctx.root` | 扩展自己的目录（`Path`）。**只读**，不要往里面写 |
-| `ctx.logger` | 标准 `logging.Logger`，名字是 `qai.user_extension.<name>`，写入应用日志 |
+| `ctx.logger` | 标准 `logging.Logger`，名字是 `qai.user_extension.<name>`，写入应用日志；每条消息自动以 `[<name>] ` 开头，不用自己加 |
 | `ctx.proxy_url()` | 应用当前使用的代理地址（可能含用户名密码，**不要打日志**），没有则 `None` |
 | `ctx.ssl_verify` | 应用当前是否校验 TLS 证书；每次请求前读，不要缓存 |
 
@@ -817,7 +817,12 @@ hello-ext.zip
 | 页面只显示 “HTTP 400 returned a non-conforming error body” | 路由错误没有按 §6.6 的格式返回 |
 | 改了代码没生效 | 点该扩展的 **Reload**；前端模块的改动还要刷新页面 |
 
-**日志**：用 `ctx.logger` 写的内容和应用错误一起写进应用日志，日志名是 `qai.user_extension.<扩展名>`。
+**日志**：用 `ctx.logger` 写的内容和应用错误一起写进应用日志（`<数据目录>/logs/backend.log`），日志名是 `qai.user_extension.<扩展名>`。
+
+- 宿主自动在每条消息前加 `[<扩展名>] `，例如 `[demo-ext] forecast failed: ...`。消息已以该前缀开头时不会重复添加；`%s` 参数照常使用。
+- 级别用标准方法：`debug / info / warning / error / exception / critical`。应用日志级别默认是 `INFO`，所以 `debug` 默认不会写出。
+- 只有 `ctx.logger` 本身带前缀；用 `getChild` 或自己 `logging.getLogger(...)` 得到的 logger 不带。
+- 不要把密钥、代理地址、带签名的链接写进日志，宿主不会替你脱敏。
 
 ---
 
