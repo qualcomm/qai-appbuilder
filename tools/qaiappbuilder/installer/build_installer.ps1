@@ -91,6 +91,11 @@ and network access to pypi.org. Details: installer\README.md, desktop\README.md
 if ($Help) { Show-Usage; exit 0 }
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 started from a PowerShell 7 terminal inherits PSModulePath with the pwsh-7 module folders and
+# then autoloads the 7.x Archive module (Expand-Archive fails: no ExtractToDirectory overload). Use the machine default.
+if ($PSVersionTable.PSVersion.Major -le 5) {
+    $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+}
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $Root
 
@@ -213,6 +218,17 @@ $Files = @(
 $ExcludeDirs = @('__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules', 'tests', '.git')
 $ExcludeFiles = @('*.pyc', '*.pyo', '*.log')
 
+# Untracked (and not git-ignored) entries under one staged folder, relative to $Root with backslashes; folders end
+# in '\'. Empty outside a git checkout (an exported source tree ships as it is) - with a warning.
+function Get-UntrackedPaths([string]$Dir) {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Info "git not found: cannot skip untracked files in $Dir"; return @() }
+    # Windows PowerShell 5.1 + ErrorActionPreference Stop turns a native stderr line into a terminating error.
+    try { $out = & git -C $Root ls-files --others --exclude-standard --directory -- $Dir 2>$null; $rc = $LASTEXITCODE }
+    catch { $rc = 1 }
+    if ($rc -ne 0) { $global:LASTEXITCODE = 0; Info "not a git checkout: cannot skip untracked files in $Dir"; return @() }
+    return @($out | Where-Object { $_ } | ForEach-Object { $_ -replace '/', '\' })
+}
+
 function Stage-Arch([string]$a) {
     $stage = Join-Path $Root ".build\installer\stage_$a"
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -222,7 +238,13 @@ function Stage-Arch([string]$a) {
     foreach ($d in $Dirs) {
         $src = Join-Path $Root $d
         if (-not (Test-Path $src)) { Fail "required dir missing: $d" }
-        $null = robocopy $src (Join-Path $stage $d) /E /NFL /NDL /NJH /NJS /NP /XD $ExcludeDirs /XF $ExcludeFiles
+        # Ship only what the repository tracks: a local, untracked folder (e.g. a private skill in skills\ that was
+        # never committed) used to be copied into the installer as well.
+        $untracked = Get-UntrackedPaths $d
+        $xd = @($ExcludeDirs) + @($untracked | Where-Object { $_.EndsWith('\') } | ForEach-Object { (Join-Path $Root $_).TrimEnd('\') })
+        $xf = @($ExcludeFiles) + @($untracked | Where-Object { -not $_.EndsWith('\') } | ForEach-Object { Join-Path $Root $_ })
+        foreach ($u in $untracked) { Info "not shipped (untracked in git): $u" }
+        $null = robocopy $src (Join-Path $stage $d) /E /NFL /NDL /NJH /NJS /NP /XD $xd /XF $xf
         if ($LASTEXITCODE -ge 8) { Fail "robocopy $d failed ($LASTEXITCODE)" }
     }
     $global:LASTEXITCODE = 0
@@ -364,8 +386,16 @@ Info "desktop identifier: $DesktopId"
 
 foreach ($a in $arches) {
     $stage = Stage-Arch $a | Select-Object -Last 1
+    # [InstallDelete] lines for the built-in skills only: skills\ also holds skills the user installed, so the
+    # folder is never removed as a whole on upgrade.
+    $skillInc = Join-Path $Root ".build\installer\installdelete_skills_$a.iss"
+    $skillLines = @(Get-ChildItem (Join-Path $stage 'skills') -Directory | Sort-Object Name | ForEach-Object {
+        'Type: filesandordirs; Name: "{app}\app\skills\' + $_.Name + '"'
+    })
+    [IO.File]::WriteAllLines($skillInc, [string[]]$skillLines, (New-Object Text.UTF8Encoding($false)))
+    Info "built-in skills cleaned on upgrade: $($skillLines.Count)"
     Info "compiling installer ($a) ..."
-    & $IsccPath /Q "/DAppVersion=$Version" "/DArch=$a" "/DQairtTag=$AbTag" "/DStageDir=$stage" "/DOutDir=$OutDir" "/DDesktopIdentifier=$DesktopId" $iss
+    & $IsccPath /Q "/DAppVersion=$Version" "/DArch=$a" "/DQairtTag=$AbTag" "/DStageDir=$stage" "/DOutDir=$OutDir" "/DDesktopIdentifier=$DesktopId" "/DInstallDeleteSkills=$skillInc" $iss
     if ($LASTEXITCODE -ne 0) { Fail "ISCC failed for $a (exit $LASTEXITCODE)" }
     if (-not $KeepStage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }

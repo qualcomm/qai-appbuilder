@@ -27,7 +27,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
-const READY_LIMIT: Duration = Duration::from_secs(90);
+/// After this long the splash says the (first) start is slow; the wait goes on while the backend process is alive.
+const SLOW_AFTER: Duration = Duration::from_secs(90);
+/// Give up only after this long. The first start after an install compiles what the installer could not pre-compile,
+/// runs every migration and seeds data, which on a slow or freshly scanned (Defender) machine took over 90 s.
+const READY_LIMIT: Duration = Duration::from_secs(300);
 
 struct Shell {
     root: PathBuf,
@@ -104,6 +108,7 @@ fn boot(app: AppHandle, sh: Sh) {
     *sh.backend.lock().unwrap() = Some(b);
 
     let t0 = std::time::Instant::now();
+    let mut slow_shown = false;
     loop {
         if sh.quitting.load(Ordering::SeqCst) {
             return;
@@ -121,8 +126,17 @@ fn boot(app: AppHandle, sh: Sh) {
             break;
         }
         if t0.elapsed() > READY_LIMIT {
-            set_splash(&win, tx.splash_failed, tx.err_timeout, true);
+            // Do not leave a backend running behind an error page: the window would never reach it.
+            if let Some(mut b) = sh.backend.lock().unwrap().take() {
+                backend::kill_tree(&mut b);
+            }
+            let hint = format!("{}\n{}", tx.err_timeout, layout::log_dir(&sh.root).join("desktop-backend.log").display());
+            set_splash(&win, tx.splash_failed, &hint, true);
             return;
+        }
+        if !slow_shown && t0.elapsed() > SLOW_AFTER {
+            slow_shown = true;
+            set_splash(&win, tx.app_title, tx.splash_slow, false);
         }
         std::thread::sleep(Duration::from_millis(400));
     }

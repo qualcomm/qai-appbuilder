@@ -60,8 +60,10 @@ UninstallFilesDir={app}\app
 DirExistsWarning=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+; Always a per-user install, no "install for all users" choice: an elevated setup put Python into the elevating
+; account's %APPDATA%\uv, keyring secrets into that account's vault and made {app}\app owned by Administrators, so
+; the normal user's app could not start (and the backend refuses to run elevated anyway).
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutDir}
 OutputBaseFilename=QAIAppBuilder-{#AppVersion}-qairt{#QairtTag}-{#Arch}-setup
 Compression=lzma2/ultra64
@@ -70,7 +72,7 @@ WizardStyle=modern
 ; 20% larger than the default so the environment-setup page has room for its live log box.
 WizardSizePercent=120
 ; _setup_env.bat (without --builder) creates the runtime venv in {app}\app\envs (~0.75 GB, measured) plus download caches
-; (+ ~0.2 GB vendor wheels on ARM64), + Chromium (~0.7 GB unpacked, in {app}\app\envs\ms-playwright) and
+; (+ ~0.2 GB vendor wheels on ARM64), + the Chromium headless shell only (smaller than the ~0.7 GB full browser + shell before, in {app}\app\envs\ms-playwright) and
 ; ast-grep (~0.1 GB). The converter venv (.venv_x64_310) and the QAIRT SDK are NOT installed here.
 ExtraDiskSpaceRequired=3000000000
 UninstallDisplayName={#AppName} ({#Arch})
@@ -90,6 +92,26 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
+
+[InstallDelete]
+; Upgrade / reinstall: [Files] only overwrites, so code a newer version removed or renamed would stay behind and still
+; be loaded (a renumbered migration *.sql left next to the new one stops the database from starting; stale skills,
+; extensions and chat features get discovered). Remove the pure program folders first - never data\, memory\,
+; config\, envs\, vendor\ or models\. skills\ also holds skills the user installed, so only the built-in skills are
+; removed, one by one (list generated from the staged tree by build_installer.ps1).
+Type: filesandordirs; Name: "{app}\app\src"
+Type: filesandordirs; Name: "{app}\app\apps"
+Type: filesandordirs; Name: "{app}\app\factory"
+Type: filesandordirs; Name: "{app}\app\scripts"
+Type: filesandordirs; Name: "{app}\app\interfaces"
+Type: filesandordirs; Name: "{app}\app\tools"
+Type: filesandordirs; Name: "{app}\app\samples"
+Type: filesandordirs; Name: "{app}\app\frontend"
+#ifdef InstallDeleteSkills
+#include InstallDeleteSkills
+#endif
+; Start-menu shortcut that older builds created and this one no longer does (the browser edition is Start.bat now).
+Type: files; Name: "{group}\{#AppName} (Web).lnk"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}\app"; Excludes: "\config\*,\memory\USER.md"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -129,12 +151,14 @@ english.NetDesc=Choose the package source. "Auto" probes the network and picks o
 english.MirrorAuto=Auto-detect (recommended)
 english.MirrorOfficial=Official sources (pypi.org, github.com)
 english.MirrorCn=China mirrors (use if github.com / pypi.org are slow or blocked)
-english.PathWarn=The install path contains spaces or non-ASCII characters, which can break some setup scripts.%n%nContinue anyway?
+english.PathWarn=The install path contains non-ASCII characters, which can break some setup scripts.%n%nContinue anyway?
+english.BadPathChar=The folder%n%1%ncontains the character  %2  which the setup scripts cannot handle.%n%nChoose a folder without ( ) & ^ ! ' or a percent sign.
 english.OldLayout=An older version of QAI Appbuilder is installed in:%n%1%n%nThis version uses a different folder layout and cannot upgrade it. Uninstall the old version first (Settings > Apps, or its Start-menu uninstall shortcut), then run this installer again.
 english.AppDirTaken=The folder%n%1%nalready contains files that were not installed by QAI Appbuilder.%n%nQAI Appbuilder installs into an "app" subfolder of the folder you choose and deletes that subfolder when uninstalled. Choose a different folder.
 english.CancelAsk=Cancel the installation?%n%nEverything installed so far will be removed. Run the installer again if you want to install later.
 english.CancelledTitle=Installation cancelled
 english.CancelledInfo=QAI Appbuilder was NOT installed. The files copied so far were removed.%n%nClick Finish to exit. Run the installer again to install.
+english.FailedTitle=Environment setup did not finish
 english.SettingUp=Setting up the Python environment and the browser (downloads about 1.2 GB, this can take 10-20 minutes)...
 english.StepFmt=Step %1 of 7: %2
 english.ElapsedFmt=Elapsed %1
@@ -145,7 +169,8 @@ english.Step3=Installing Python 3.13 and creating the environment
 english.Step4=Downloading platform components (incl. ast-grep)
 english.Step5=Installing Python dependencies and the Chromium browser (the longest step)
 english.Step6=Initializing application data
-english.Step7=Verifying the installation
+english.Step7=Verifying the installation and optimizing the first start
+english.PycLabel=pre-compiled
 english.StepDone=Finishing
 english.SetupFailed=Environment setup did not finish (exit code %1).%n%nThe files are installed. Check your network, then run "Repair or complete environment setup" from the Start menu. It resumes where it stopped.%n%nLog: %2
 english.RepairName=Repair or complete environment setup
@@ -163,12 +188,14 @@ chinesesimp.NetDesc=选择软件包来源。"自动"会探测网络并自行选�
 chinesesimp.MirrorAuto=自动检测(推荐)
 chinesesimp.MirrorOfficial=官方源(pypi.org、github.com)
 chinesesimp.MirrorCn=国内镜像(github.com / pypi.org 慢或无法访问时选择)
-chinesesimp.PathWarn=安装路径包含空格或非 ASCII 字符,可能导致部分安装脚本出错。%n%n仍要继续吗?
+chinesesimp.PathWarn=安装路径包含非 ASCII 字符,可能导致部分安装脚本出错。%n%n仍要继续吗?
+chinesesimp.BadPathChar=文件夹%n%1%n包含安装脚本无法处理的字符  %2%n%n请选择不含 ( ) & ^ ! ' 或百分号的文件夹。
 chinesesimp.OldLayout=以下位置已安装旧版本的 QAI Appbuilder:%n%1%n%n新版本使用不同的目录结构,无法直接升级。请先卸载旧版本(“设置 > 应用”,或开始菜单中的卸载快捷方式),然后重新运行本安装程序。
 chinesesimp.AppDirTaken=文件夹%n%1%n中已有不是 QAI Appbuilder 安装的文件。%n%nQAI Appbuilder 会安装到你所选文件夹下的 "app" 子文件夹,卸载时会删除该子文件夹。请选择其他文件夹。
 chinesesimp.CancelAsk=要取消安装吗?%n%n已安装的内容将全部删除。需要时请重新运行安装程序。
 chinesesimp.CancelledTitle=安装已取消
 chinesesimp.CancelledInfo=QAI Appbuilder 未安装,已复制的文件已删除。%n%n点击“完成”退出。需要时请重新运行安装程序。
+chinesesimp.FailedTitle=环境配置未完成
 chinesesimp.SettingUp=正在配置 Python 环境和浏览器(需下载约 1.2 GB,可能需要 10-20 分钟)...
 chinesesimp.StepFmt=第 %1 步，共 7 步：%2
 chinesesimp.ElapsedFmt=已用时 %1
@@ -179,7 +206,8 @@ chinesesimp.Step3=安装 Python 3.13 并创建环境
 chinesesimp.Step4=下载平台组件(含 ast-grep)
 chinesesimp.Step5=安装 Python 依赖和 Chromium 浏览器(耗时最长的一步)
 chinesesimp.Step6=初始化应用数据
-chinesesimp.Step7=验证安装
+chinesesimp.Step7=验证安装并优化首次启动速度
+chinesesimp.PycLabel=已编译
 chinesesimp.StepDone=正在收尾
 chinesesimp.SetupFailed=环境配置未完成(退出码 %1)。%n%n文件已安装。请检查网络后,从开始菜单运行"修复或完成环境配置",它会从中断处继续。%n%n日志：%2
 chinesesimp.RepairName=修复或完成环境配置
@@ -233,15 +261,30 @@ begin
   // repair can be run by hand with --proxy http://host:port.
 end;
 
-function HasSpaceOrNonAscii(const S: String): Boolean;
+function HasNonAscii(const S: String): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   for I := 1 to Length(S) do
-    if (S[I] = ' ') or (Ord(S[I]) > 127) then
+    if Ord(S[I]) > 127 then
     begin
       Result := True;
+      Exit;
+    end;
+end;
+
+// A character the batch / PowerShell setup scripts cannot carry in a path: ( ) close an if-block early, & ^ % !
+// are cmd operators / expansion, ' ends a PowerShell string. Returns the first one found, or '' when none.
+function BadPathChar(const S: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+    if Pos(S[I], '()&^%!''') > 0 then
+    begin
+      Result := S[I];
       Exit;
     end;
 end;
@@ -262,6 +305,11 @@ var
   Foreign: Boolean;
 begin
   Result := '';
+  if BadPathChar(Dir) <> '' then
+  begin
+    Result := FmtMessage(CustomMessage('BadPathChar'), [Dir, BadPathChar(Dir)]);
+    Exit;
+  end;
   // An older build installed straight into this folder (it holds that build's uninstaller): not upgradable.
   if FileExists(AddBackslash(Dir) + 'unins000.dat') or
      (FileExists(AddBackslash(Dir) + 'installer\_setup_env.bat') and FileExists(AddBackslash(Dir) + 'Start.bat')) then
@@ -299,7 +347,8 @@ begin
       Result := False;  // on a silent install this aborts Setup
       Exit;
     end;
-    if HasSpaceOrNonAscii(WizardDirValue) then
+    // Spaces are fine (all paths are quoted); non-ASCII still trips some third-party tools (e.g. Python 3.10 .pth files).
+    if HasNonAscii(WizardDirValue) then
       Result := MsgBox(CustomMessage('PathWarn'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
   end;
 end;
@@ -328,9 +377,9 @@ begin
     2: Result := 3;
     3: Result := 10;
     4: Result := 20;
-    5: Result := 50;
+    5: Result := 48;
     6: Result := 5;
-    7: Result := 10;
+    7: Result := 12;  // verify + pre-compile (precompile_pyc.py reports its own %)
   else
     Result := 0;
   end;
@@ -345,7 +394,7 @@ begin
     4: Result := 100;
     5: Result := 240;
     6: Result := 10;
-    7: Result := 15;
+    7: Result := 60;
   else
     Result := 10;
   end;
@@ -379,6 +428,29 @@ begin
         Result := P;
         Exit;
       end;
+    end;
+  end;
+end;
+
+// Percent of the pre-compile run (step 7b): NN from the newest "[PYC] a/b files (NN%)" line, -1 when there is none.
+function PycPercent(const LogFile: String): Integer;
+var
+  Lines: TArrayOfString;
+  I, P, Q: Integer;
+  S: String;
+begin
+  Result := -1;
+  if not LoadStringsFromLockedFile(LogFile, Lines) then Exit;
+  for I := GetArrayLength(Lines) - 1 downto 0 do
+  begin
+    S := Lines[I];
+    if Copy(S, 1, 9) = '-- Step 7' then Exit;  // nothing compiled yet in this step
+    if Copy(S, 1, 6) = '[PYC] ' then
+    begin
+      P := Pos('(', S);
+      Q := Pos('%)', S);
+      if (P > 0) and (Q > P) then Result := StrToIntDef(Copy(S, P + 1, Q - P - 1), -1);
+      Exit;
     end;
   end;
 end;
@@ -541,7 +613,7 @@ end;
 // Must stay quick and must never raise.
 procedure SetupTimerTick(A1, A2, A3, A4: Longword);
 var
-  Step, Pct: Integer;
+  Step, Pct, Pyc: Integer;
   Now: DWORD;
 begin
   if not SetupRunning then Exit;
@@ -561,9 +633,17 @@ begin
     end;
     if Step = 0 then Pct := 0
     else Pct := BarPercent(Step, (Now - StepStartTick) div 1000);
+    // Step 7 ends with pre-compiling, which reports its own percent: let the bar follow it.
+    Pyc := -1;
+    if Step = 7 then Pyc := PycPercent(SetupLog);
+    if Pyc >= 0 then Pct := 100 - StepWeight(7) + (StepWeight(7) * Pyc) div 100;
+    if Pct > 99 then Pct := 99;
     WizardForm.ProgressGauge.Position := Pct;
     if Step = 0 then
       DetailLabel.Caption := CustomMessage('StepDone')
+    else if Pyc >= 0 then
+      DetailLabel.Caption := FmtMessage(CustomMessage('StepFmt'), [IntToStr(Step), StepName(Step)]) +
+        ' - ' + CustomMessage('PycLabel') + ' ' + IntToStr(Pyc) + '%'
     else
       DetailLabel.Caption := FmtMessage(CustomMessage('StepFmt'), [IntToStr(Step), StepName(Step)]);
     // The last line now lives in the log box below; keep this label empty instead of repeating it.
@@ -586,7 +666,8 @@ begin
   if MsgBox(CustomMessage('CancelAsk'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
   SetupCancelled := True;
   WizardForm.CancelButton.Enabled := False;
-  Exec(ExpandConstant('{cmd}'), '/c powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ''cmd.exe'' -and $_.CommandLine -like ''*_run_setup_env.bat*'' -and $_.CommandLine -notlike ''*Get-CimInstance*'' } | ForEach-Object { taskkill /F /T /PID $_.ProcessId }"',
+  // set "PSModulePath=": a setup started from a PowerShell 7 terminal passes pwsh-7 module folders to this 5.1.
+  Exec(ExpandConstant('{cmd}'), '/c set "PSModulePath=" & powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ''cmd.exe'' -and $_.CommandLine -like ''*_run_setup_env.bat*'' -and $_.CommandLine -notlike ''*Get-CimInstance*'' } | ForEach-Object { taskkill /F /T /PID $_.ProcessId }"',
        '', SW_HIDE, ewWaitUntilTerminated, Rc);
 end;
 
@@ -657,7 +738,22 @@ begin
   begin
     WizardForm.FinishedHeadingLabel.Caption := CustomMessage('CancelledTitle');
     WizardForm.FinishedLabel.Caption := CustomMessage('CancelledInfo');
+  end
+  else if (CurPageID = wpFinished) and (SetupExit <> 0) then
+  begin
+    // The program files are in place but the environment is not: do not say "finished installing".
+    WizardForm.FinishedHeadingLabel.Caption := CustomMessage('FailedTitle');
+    WizardForm.FinishedLabel.Caption := FmtMessage(CustomMessage('SetupFailed'), [IntToStr(SetupExit), SetupLog]);
   end;
+end;
+
+// Silent / scripted installs get no message box: report a failed environment setup through the exit code.
+function GetCustomSetupExitCode: Integer;
+begin
+  if (SetupExit <> 0) and (not SetupCancelled) then
+    Result := 8
+  else
+    Result := 0;
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
@@ -737,7 +833,9 @@ var
   Script: String;
 begin
   if Dir = '' then Exit;
-  Script := '$d=''' + RemoveBackslashUnlessRoot(Dir) + '''; ' +
+  // The machine module path: a setup started from a PowerShell 7 terminal passes pwsh-7 module folders to this 5.1.
+  Script := '$env:PSModulePath=[Environment]::GetEnvironmentVariable(''PSModulePath'',''Machine''); ' +
+    '$d=''' + RemoveBackslashUnlessRoot(Dir) + '''; ' +
     'Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ' +
     '(($_.ExecutablePath -and $_.ExecutablePath.StartsWith($d + ''\'', ''OrdinalIgnoreCase'')) -or ' +
     '($_.CommandLine -and $_.CommandLine.IndexOf($d + ''\'', [StringComparison]::OrdinalIgnoreCase) -ge 0)) -and ' +
@@ -919,8 +1017,32 @@ begin
   end;
 end;
 
+// The product name changed only in case ("QAI AppBuilder" -> "QAI Appbuilder"). Windows paths are case-insensitive,
+// so an upgrade kept writing into the existing Start-menu folder under its OLD spelling. Rename it in place (via a
+// temporary name - a case-only rename is a no-op otherwise). The folder may be shared with other tools (QAI Launcher
+// puts its shortcut there too), so it is renamed, never deleted.
+procedure FixGroupFolderCase;
+var
+  Group, Parent, Tmp: String;
+  FR: TFindRec;
+begin
+  Group := ExpandConstant('{group}');
+  Parent := ExtractFileDir(Group);
+  if not FindFirst(Group, FR) then Exit;
+  try
+    if FR.Name = ExtractFileName(Group) then Exit;  // already spelled right
+  finally
+    FindClose(FR);
+  end;
+  Tmp := AddBackslash(Parent) + ExtractFileName(Group) + '.case-tmp';
+  if RenameFile(Group, Tmp) then
+    if not RenameFile(Tmp, Group) then
+      RenameFile(Tmp, AddBackslash(Parent) + FR.Name);  // put it back as it was
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then FixGroupFolderCase;
   if CurStep = ssPostInstall then
   begin
     RunEnvironmentSetup;

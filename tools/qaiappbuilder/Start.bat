@@ -146,12 +146,12 @@ if exist "%PORTABLE_GIT_DIR%\cmd\git.exe" (
 
 REM -- 2. Determine Python interpreter ----------------------------------------
 if exist "%PYTHON%" (
-    echo [INFO] Using venv Python: %PYTHON%
+    echo [INFO] Using venv Python: "%PYTHON%"
     goto :set_env
 )
 
 REM System Python fallback
-echo [INFO] Venv not found at %VENV%, trying system Python...
+echo [INFO] Venv not found at "%VENV%", trying system Python...
 where python >nul 2>&1
 if not errorlevel 1 (
     set "PYTHON=python"
@@ -173,7 +173,7 @@ exit /b 1
 REM -- Set PYTHONPATH for src layout ------------------------------------------
 set "PYTHONPATH=src;."
 cd /d "%ROOT_DIR%"
-echo [INFO] Application source root: %ROOT_DIR%
+echo [INFO] Application source root: "%ROOT_DIR%"
 "%PYTHON%" -c "import qai; print('[INFO] Application qai source: ' + qai.__file__)"
 
 REM -- Resolve backend port(s) from the single source of truth ---------------
