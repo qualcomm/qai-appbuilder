@@ -12,10 +12,24 @@ confirmed by a button instead of a typed code, and everything stays in one proce
 
 ## Before you use it
 
-1. Generate your own API key at <https://api-docs.qualcomm.com/> (sign in first).
-2. Open **Settings > Extensions > Qualcomm Package Manager** and enter it as **QSC API key**.
-   It is stored encrypted and is never shown again. Optionally set **QSC user ID** (needed only
-   to list your own Standard Requests).
+Click **Get started** under the chat box for these steps with a diagram.
+
+```
+[1 Get a key on the QSC site] -> [2 Save it: Set up button] -> [3 Ask a question]
+```
+
+1. **Get your own API key** on the Qualcomm Software Center site (official steps:
+   <https://api-docs.qualcomm.com/qualcomm-software-center/getting-started>):
+   log in with your Qualcomm account, click your username > **Settings** > **API Keys** tab >
+   **Generate**, then copy the key. A new key replaces the old one; a key expires after 6 months.
+2. **Save it**: select this extension, click **Set up** and paste the key. It is stored
+   encrypted and is never shown again (the same field is on the extension card's Settings).
+   Optionally set **QSC user ID** there (needed only to list your own Standard Requests).
+3. **Ask**, or click an example button.
+
+Buttons under the chat box: **Get started**, **Set up**, **What can it do?**, three example
+questions, and **Confirm QSC write** / **Cancel QSC write** (only meaningful after the assistant
+prepared a write).
 
 Your account must be entitled to the QSC API. A `401`/`403` is an access problem, not proof that
 an ID is wrong. The extension talks only to `https://api.qualcomm.com`.

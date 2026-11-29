@@ -125,9 +125,11 @@ def call(world, tool: str, conversation: str = "c1", **arguments):
     return asyncio.run(world.sink.tools[tool][0](req))
 
 
-def press(world, action: str, conversation: str = "c1"):
+def press(world, action: str, conversation: str = "c1", values: dict | None = None):
     decl, handler = world.host.action_handler(NAME, action)
-    return asyncio.run(run_action(decl, handler, {}, conversation_id=conversation, tab_id="t"))
+    return asyncio.run(
+        run_action(decl, handler, values or {}, conversation_id=conversation, tab_id="t")
+    )
 
 
 # ---- a fake QSC, so no test goes near the network ----------------------------------------
@@ -214,10 +216,19 @@ def test_there_is_no_tool_that_confirms_a_write(world) -> None:
         assert "confirm_token" not in props
 
 
-def test_the_menu_has_a_name_in_every_language_and_the_two_buttons(world) -> None:
+def test_the_menu_has_a_name_in_every_language_and_all_the_buttons(world) -> None:
     entry = next(e for e in world.host.ui_entries() if e["name"] == NAME)
     assert set(entry["labels"]) == {"en", "zh-CN", "zh-TW"}
-    assert {a["id"] for a in entry["actions"]} == {"confirm_write", "cancel_write"}
+    assert [a["id"] for a in entry["actions"]] == [
+        "guide",
+        "setup",
+        "help",
+        "example_cr",
+        "example_build",
+        "example_diff",
+        "confirm_write",
+        "cancel_write",
+    ]
     for a in entry["actions"]:
         assert set(a["labels"]) == {"en", "zh-CN", "zh-TW"}
 
@@ -472,6 +483,56 @@ def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, mon
     for secret in (KEY, "proxy-pass", PROXY):
         assert secret not in text
         assert secret not in out
+
+
+# ---- onboarding buttons: set up, guide, help, examples -------------------------------------------
+
+
+def test_setup_stores_the_key_and_never_logs_or_echoes_it(world, caplog) -> None:
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        result = press(world, "setup", values={"api_key": f"  {KEY}  "})
+    assert result.ok and not result.prompt
+    assert world.store.get(f"ext.{NAME}", "qsc_api_key") == KEY  # trimmed
+    assert pkg(world, "config").read_api_key() == KEY  # the tools see it at once
+    assert KEY not in result.message
+    assert KEY not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_setup_without_a_key_changes_nothing(world) -> None:
+    world.store.set(f"ext.{NAME}", "qsc_api_key", "old-key-value")
+    result = press(world, "setup", values={"api_key": "   "})
+    assert not result.ok
+    assert world.store.get(f"ext.{NAME}", "qsc_api_key") == "old-key-value"
+
+
+def test_the_setup_field_is_a_required_secret(world) -> None:
+    decl = next(a for a in world.host.manifest(NAME).ui.actions if a.id == "setup")
+    (field,) = decl.fields
+    assert field.type == "secret" and field.required
+
+
+def test_guide_and_help_say_whether_a_key_is_saved(world) -> None:
+    for action, needle in (("guide", "NO API key"), ("help", "NOT set")):
+        assert needle in press(world, action).prompt
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    assert "already saved" in press(world, "guide").prompt
+    assert "is set" in press(world, "help").prompt
+    for action in ("guide", "help"):
+        assert KEY not in press(world, action).prompt  # the state, never the secret
+
+
+def test_guide_has_the_official_steps_and_the_flow(world) -> None:
+    prompt = press(world, "guide").prompt
+    for needle in ("Settings", "API Keys", "Generate", "6 months", "Set up", "Confirm QSC write"):
+        assert needle in prompt
+    assert "->" in prompt  # the flow diagram
+    assert "api-docs.qualcomm.com/qualcomm-software-center/getting-started" in prompt
+
+
+def test_the_example_buttons_send_a_prompt_and_call_no_qsc(world) -> None:
+    for action in ("example_cr", "example_build", "example_diff"):
+        result = press(world, action)
+        assert result.ok and result.prompt
 
 
 # ---- reload / unload ----------------------------------------------------------------------------
