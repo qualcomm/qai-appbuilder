@@ -397,8 +397,10 @@ class ExtensionContext:
         self._active = True
         #: The extension's own credential space (:class:`ExtensionSecrets`).
         self.secrets = ExtensionSecrets(secret_store, manifest.name)
-        #: Logger ``qai.user_extension.<name>``; records go to the app log.
+        #: Logger ``qai.user_extension.<name>``; records go to the app log,
+        #: each message starting with ``[<name>] ``.
         self.logger = logging.getLogger(f"qai.user_extension.{manifest.name}")
+        self._log_filter = _attach_prefix_filter(self.logger, manifest.name)
         #: Host-side notes for the extension's status; not part of the extension API.
         self._warnings: list[str] = []
 
@@ -638,6 +640,7 @@ class ExtensionContext:
 
     def _run_unload(self) -> None:
         self._active = False
+        self.logger.removeFilter(self._log_filter)
         self._pending.clear()
         self._actions.clear()
         self._routes.clear()
@@ -652,6 +655,33 @@ class ExtensionContext:
                 logger.warning(
                     "user_extensions.unload_callback_failed extension=%s", self.name, exc_info=True
                 )
+
+
+class _PrefixFilter(logging.Filter):
+    """Start every record's message with ``[<extension name>] `` (once).
+
+    Only ``msg`` is rewritten; ``args`` stay, so ``%s`` formatting is
+    untouched. A message that already starts with the tag is left alone.
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self._tag = f"[{name}] "
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.msg if isinstance(record.msg, str) else str(record.msg)
+        if not msg.startswith(self._tag):
+            record.msg = self._tag + msg
+        return True
+
+
+def _attach_prefix_filter(log: logging.Logger, name: str) -> _PrefixFilter:
+    """Attach a fresh prefix filter, dropping any left by an earlier load."""
+    for old in [f for f in log.filters if isinstance(f, _PrefixFilter)]:
+        log.removeFilter(old)
+    new = _PrefixFilter(name)
+    log.addFilter(new)
+    return new
 
 
 class UnknownExtensionError(LookupError):
