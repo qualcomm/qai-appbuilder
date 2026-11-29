@@ -266,6 +266,56 @@ describe("ComposerExtensionMenu", () => {
     expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
   });
 
+  it("each panel gets its own button and dialog; only one is open; closePanel closes it", async () => {
+    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
+      export function activate(api) {
+        const { h, defineComponent } = api.vue;
+        const make = (label) => defineComponent({
+          render: () => h("div", { "data-testid": "body-" + label }, [
+            label,
+            h("button", { "data-testid": "close-" + label, onClick: () => api.closePanel() }, "x"),
+          ]),
+        });
+        api.panel({ id: "guide", title: "Guide", component: make("guide") });
+        api.panel({ id: "submit", title: "Submit", component: make("submit") });
+      }`)}`;
+    apiJson.mockImplementation((method: string, path: string) =>
+      method === "GET" && path === "/api/extensions/ui"
+        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
+        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
+    );
+    const w = mountMenu();
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
+    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(2));
+    expect(
+      w.findAll("[data-panel-id]").map((b) => [b.attributes("data-panel-id"), b.text()]),
+    ).toEqual([
+      ["guide", "Guide"],
+      ["submit", "Submit"],
+    ]);
+    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+
+    await w.get('[data-panel-id="submit"]').trigger("click");
+    expect(document.querySelectorAll('[data-testid="ext-panel"]').length).toBe(1);
+    expect(document.querySelector('[data-testid="body-submit"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="body-guide"]')).toBeNull();
+
+    (document.querySelector('[data-testid="close-submit"]') as HTMLButtonElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+
+    await w.get('[data-panel-id="guide"]').trigger("click");
+    expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="body-submit"]')).toBeNull();
+    // the dialog is teleported to <body>, so look there (not inside the component)
+    (document.querySelector('[data-testid="ext-panel-close"]') as HTMLButtonElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+  });
+
   it("action dialog posts the values and sends the returned prompt", async () => {
     const w = mountMenu();
     await flushPromises();

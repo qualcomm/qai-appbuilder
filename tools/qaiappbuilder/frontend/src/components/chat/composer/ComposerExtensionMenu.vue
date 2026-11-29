@@ -56,12 +56,17 @@ const current = computed(() => modes.selectedFor(props.tabId));
 
 // Route A: the selected extension's own front-end panel (if its module made one).
 const frontend = useExtensionFrontend();
-const panel = computed(() => (current.value ? frontend.panelOf(current.value.name) : null));
+// One button and one dialog per panel (`api.panel({ id, ... })`), in registration order.
+const panels = computed(() => (current.value ? frontend.panelsOf(current.value.name) : []));
 const panelError = computed(() => (current.value ? frontend.errorOf(current.value.name) : ""));
 const ui = useUiStore();
-const panelTitle = computed(() =>
-  panel.value ? resolveLocalizedText(panel.value.title, ui.locale) : "",
-);
+const openPanelId = ref<string | null>(null);
+/** The panel whose dialog is open (`null` when none). */
+const panel = computed(() => panels.value.find((p) => p.id === openPanelId.value) ?? null);
+function panelLabel(p: { title: unknown }): string {
+  return resolveLocalizedText(p.title as Parameters<typeof resolveLocalizedText>[0], ui.locale);
+}
+const panelTitle = computed(() => (panel.value ? panelLabel(panel.value) : ""));
 /** The name to show: the text for the UI language when the manifest gave one per
  *  language, else the plain `label`. */
 function shown(item: { label: string; labels?: Record<string, string> }): string {
@@ -70,9 +75,14 @@ function shown(item: { label: string; labels?: Record<string, string> }): string
     ? resolveLocalizedText(labels, ui.locale) || item.label
     : item.label;
 }
-const panelOpen = ref(false);
+const panelOpen = computed({
+  get: () => panel.value !== null,
+  set: (value: boolean) => {
+    if (!value) openPanelId.value = null;
+  },
+});
 watch(current, () => {
-  panelOpen.value = false;
+  openPanelId.value = null;
 });
 
 async function toggleMenu(): Promise<void> {
@@ -103,9 +113,9 @@ onMounted(() => {
   if (!modes.loaded.value) void modes.refreshEntries();
   // `api.sendPrompt(text)` of an extension's front-end module sends a chat message.
   setExtensionPromptSender((text) => emit("send-prompt", text));
-  // `api.closePanel()` closes the open panel dialog.
+  // `api.closePanel()` closes the open panel dialog (whichever panel is open).
   setExtensionPanelCloser(() => {
-    panelOpen.value = false;
+    openPanelId.value = null;
   });
 });
 onBeforeUnmount(() => {
@@ -216,14 +226,16 @@ async function run(a: ExtensionUiAction): Promise<void> {
         <span>{{ shown(a) }}</span>
       </button>
       <button
-        v-if="panel"
+        v-for="(p, i) in panels"
+        :key="p.id"
         type="button"
         class="rit-btn"
-        :title="panelTitle"
-        data-testid="ext-panel-btn"
-        @click="panelOpen = true"
+        :title="panelLabel(p)"
+        :data-testid="i === 0 ? 'ext-panel-btn' : `ext-panel-btn-${p.id}`"
+        :data-panel-id="p.id"
+        @click="openPanelId = p.id"
       >
-        <span>{{ panelTitle }}</span>
+        <span>{{ panelLabel(p) }}</span>
       </button>
       <span
         v-if="panelError"
@@ -292,7 +304,8 @@ async function run(a: ExtensionUiAction): Promise<void> {
 
     <Teleport to="body">
       <div
-        v-if="panelOpen && panel"
+        v-if="panel"
+        :key="panel.id"
         class="ext-modal-overlay"
         @click.self="panelOpen = false"
       >
