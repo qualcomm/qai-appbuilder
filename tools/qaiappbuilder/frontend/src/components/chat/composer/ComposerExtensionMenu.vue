@@ -306,31 +306,33 @@ async function run(a: ExtensionUiAction): Promise<void> {
       <div
         v-if="panel"
         :key="panel.id"
-        class="ext-modal-overlay"
+        class="rename-dialog-overlay ext-panel-overlay"
         @click.self="panelOpen = false"
       >
+        <!-- Same shell as the SSH dialog: title bar with a close X, then the body. -->
         <div
-          class="ext-modal ext-modal--panel"
+          class="rename-dialog ext-panel-dialog"
           role="dialog"
           aria-modal="true"
+          :aria-label="panelTitle"
           data-testid="ext-panel"
           @keydown.esc="panelOpen = false"
         >
-          <h3 class="ext-modal__title">
-            {{ panelTitle }}
-          </h3>
-          <!-- The extension's component, built with the host's Vue. -->
-          <component :is="panel.component" />
-          <div class="ext-modal__buttons">
+          <div class="rename-dialog-title ext-panel-header">
+            <span>{{ panelTitle }}</span>
             <button
               type="button"
-              class="btn btn-ghost btn-sm"
+              class="ext-panel-close"
+              :title="t('extensions.mode.close')"
+              :aria-label="t('extensions.mode.close')"
               data-testid="ext-panel-close"
               @click="panelOpen = false"
             >
-              {{ t("extensions.mode.close") }}
+              ✕
             </button>
           </div>
+          <!-- The extension's component, built with the host's Vue. -->
+          <component :is="panel.component" />
         </div>
       </div>
       <div
@@ -440,7 +442,22 @@ async function run(a: ExtensionUiAction): Promise<void> {
 .ext-mode > .rit-left { display: contents; }
 /* The shared .rit-mode-badge and .rit-close rules also style built-in modes. */
 .ext-mode__err { color: var(--error); font-size: var(--text-xs); }
-.ext-modal--panel { width: min(760px, 94vw); }
+/* An extension panel: the SSH dialog's look (bottom-anchored over the composer). */
+.ext-panel-overlay { align-items: flex-end; padding-bottom: 72px; }
+.ext-panel-dialog {
+  width: min(520px, 94vw); max-height: 76vh; overflow-y: auto;
+  padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3);
+}
+.ext-panel-header {
+  display: flex; align-items: center; gap: var(--space-2); margin-bottom: 0;
+  padding-bottom: var(--space-3); border-bottom: 1px solid var(--border);
+}
+.ext-panel-close {
+  margin-left: auto; background: none; border: none; cursor: pointer;
+  color: var(--text-muted); font-size: var(--text-base); padding: 2px var(--space-1);
+  border-radius: var(--radius-xs, 4px);
+}
+.ext-panel-close:hover { background: var(--bg-hover); color: var(--text-primary); }
 .ext-mode__menu {
   position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 50; min-width: 220px;
   padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px);

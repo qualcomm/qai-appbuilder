@@ -120,4 +120,44 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     expect(document.querySelector('[data-testid="qpm-key-input"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="qpm-tab-add_cr"]')).toBeNull();
   });
+
+  it("the dialog has the SSH dialog's shell: a title bar with an X, and the app's own input style", async () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: "en",
+      messages: { en: { extensions: enExtensions, common: { cancel: "Cancel" } } },
+    });
+    const w = mount(ComposerExtensionMenu, {
+      props: { tabId: "tab-1", conversationId: "conv-1" },
+      slots: { default: "<span />" },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    });
+    mounted.push(w);
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
+    await flushPromises();
+    await w.get(`[data-testid="ext-menu-item-${NAME}"]`).trigger("click");
+    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(2));
+    await w.get('[data-panel-id="submit"]').trigger("click");
+
+    const overlay = document.querySelector(".rename-dialog-overlay");
+    const dialog = document.querySelector('[data-testid="ext-panel"]') as HTMLElement;
+    expect(overlay).not.toBeNull();
+    expect(dialog.classList.contains("rename-dialog")).toBe(true);
+    // the title is in a header with the close X (not a button row at the bottom)
+    const header = dialog.querySelector(".rename-dialog-title") as HTMLElement;
+    expect(header.textContent).toContain("Submit SR");
+    const close = header.querySelector('[data-testid="ext-panel-close"]') as HTMLButtonElement;
+    expect(close).not.toBeNull();
+    expect(dialog.querySelector(".ext-modal__buttons")).toBeNull();
+    // the form uses the app's input style, like the SSH dialog
+    const inputs = dialog.querySelectorAll("input, textarea");
+    expect(inputs.length).toBeGreaterThanOrEqual(3);
+    for (const el of inputs) expect(el.classList.contains("config-input")).toBe(true);
+
+    close.click();
+    await flushPromises();
+    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+  });
 });

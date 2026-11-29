@@ -92,8 +92,9 @@ export function activate(api) {
   const box = {
     border: "1px solid var(--el-border-color, #ccc)",
     borderRadius: "8px",
-    padding: "12px",
-    marginBottom: "12px",
+    padding: "var(--space-3)",
+    marginBottom: "var(--space-3)",
+    background: "var(--bg-tertiary)",
   };
   const stepBox = { ...box, display: "flex", gap: "12px", alignItems: "flex-start" };
   const num = {
@@ -108,6 +109,9 @@ export function activate(api) {
     fontWeight: "bold",
   };
   const muted = { opacity: 0.75, fontSize: "0.9em" };
+  // The SSH dialog's form look: small secondary labels over the app's own `config-input`.
+  const labelStyle = { fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontWeight: 500 };
+  const btnStyle = { flex: "0 0 auto", padding: "var(--space-2) var(--space-4)" };
   // A link opens in the system browser: the desktop shell sends every non-app http(s)
   // link there (and a browser tab does it by itself), so a plain <a target=_blank> is enough.
   const link = (href, text, style) =>
@@ -210,6 +214,7 @@ export function activate(api) {
               ),
               h("div", { style: { display: "flex", gap: "8px", marginTop: "6px" } }, [
                 h("input", {
+                  class: "config-input",
                   type: "password",
                   autocomplete: "off",
                   value: key.value,
@@ -227,7 +232,8 @@ export function activate(api) {
                   "button",
                   {
                     type: "button",
-                    class: "btn btn-primary btn-sm",
+                    class: "rename-dialog-btn rename-dialog-btn--confirm",
+                    style: btnStyle,
                     disabled: saving.value || key.value.trim() === "",
                     "data-testid": "qpm-key-save",
                     onClick: save,
@@ -392,15 +398,16 @@ export function activate(api) {
         }
 
         const field = (key, label, hint, opts = {}) =>
-          h("label", { style: { display: "block", marginBottom: "10px" } }, [
-            h("div", { style: { fontWeight: "bold", marginBottom: "2px" } }, label),
+          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
+            h("span", { style: labelStyle }, label),
             h(opts.multiline ? "textarea" : "input", {
               value: form[key],
               rows: opts.multiline ? 3 : undefined,
               placeholder: hint,
               disabled: busy.value,
+              class: "config-input",
               "data-testid": `qpm-sr-${key}`,
-              style: { width: "100%", boxSizing: "border-box" },
+              style: opts.multiline ? { resize: "vertical" } : undefined,
               onInput: (e) => {
                 form[key] = e.target.value;
                 edited();
@@ -411,7 +418,7 @@ export function activate(api) {
         const tabs = () =>
           h(
             "div",
-            { style: { display: "flex", gap: "8px", marginBottom: "12px" }, role: "tablist" },
+            { style: { display: "flex", gap: "var(--space-2)" }, role: "tablist" },
             KINDS.map((k) =>
               h(
                 "button",
@@ -419,7 +426,8 @@ export function activate(api) {
                   type: "button",
                   role: "tab",
                   "aria-selected": String(kind.value === k.id),
-                  class: kind.value === k.id ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm",
+                  class: kind.value === k.id ? "rename-dialog-btn rename-dialog-btn--confirm" : "rename-dialog-btn rename-dialog-btn--cancel",
+                  style: { flex: "1 1 0", padding: "var(--space-2) var(--space-3)" },
                   disabled: busy.value,
                   "data-testid": `qpm-tab-${k.id}`,
                   onClick: () => pick(k.id),
@@ -430,7 +438,7 @@ export function activate(api) {
           );
 
         const formView = () =>
-          h("div", [
+          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
             kind.value === "add_cr"
               ? field("sr_id", tr("SR 编号", "SR number"), tr("已有的 Standard Request，例如 12345", "An existing Standard Request, e.g. 12345"))
               : field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name")),
@@ -501,13 +509,13 @@ export function activate(api) {
             done.value
               ? resultBox(done.value.ok, done.value.ok ? tr("QSC 的回复", "QSC replied") : tr("没有提交成功", "Not submitted"), done.value.message)
               : null,
-            h("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end" } }, [
+            h("div", { style: { display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
               checked.value
-                ? h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
+                ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
                 : null,
               checked.value
-                ? h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: busy.value, "data-testid": "qpm-sr-confirm", onClick: confirm }, tr("确认提交到 QSC", "Confirm and submit to QSC"))
-                : h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
+                ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-confirm", onClick: confirm }, tr("确认提交到 QSC", "Confirm and submit to QSC"))
+                : h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
             ]),
           ]);
       },
