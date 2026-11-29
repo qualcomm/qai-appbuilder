@@ -29,6 +29,7 @@ import {
 } from "@/composables/useExtensionModes";
 import {
   resolveLocalizedText,
+  setExtensionPanelCloser,
   setExtensionPromptSender,
   useExtensionFrontend,
 } from "@/composables/useExtensionFrontend";
@@ -102,10 +103,15 @@ onMounted(() => {
   if (!modes.loaded.value) void modes.refreshEntries();
   // `api.sendPrompt(text)` of an extension's front-end module sends a chat message.
   setExtensionPromptSender((text) => emit("send-prompt", text));
+  // `api.closePanel()` closes the open panel dialog.
+  setExtensionPanelCloser(() => {
+    panelOpen.value = false;
+  });
 });
 onBeforeUnmount(() => {
   document.removeEventListener("mousedown", onDocClick);
   setExtensionPromptSender(null);
+  setExtensionPanelCloser(null);
 });
 
 // ── Action dialog ─────────────────────────────────────────────────────────

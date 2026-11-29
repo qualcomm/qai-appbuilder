@@ -19,6 +19,7 @@ import {
   __resetExtensionFrontendForTests,
   loadExtensionFrontend,
   resolveLocalizedText,
+  setExtensionPanelCloser,
   setExtensionPromptSender,
   syncExtensionFrontends,
   unloadExtensionFrontend,
@@ -197,6 +198,15 @@ describe("the api handed to the module", () => {
     });
     const a = await api<{ settings: { get: () => Promise<Record<string, unknown>> } }>("");
     expect(await a.settings.get()).toEqual({ endpoint: "https://a" });
+  });
+
+  it("closePanel() calls the host's closer, and is harmless with none registered", async () => {
+    const a = await api<{ closePanel: () => void }>("");
+    expect(() => a.closePanel()).not.toThrow();
+    const close = vi.fn();
+    setExtensionPanelCloser(close);
+    a.closePanel();
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("exposes the active locale, toast, sendPrompt and the frozen host vue", async () => {

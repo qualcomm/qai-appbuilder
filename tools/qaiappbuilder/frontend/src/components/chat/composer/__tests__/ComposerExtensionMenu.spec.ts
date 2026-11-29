@@ -233,6 +233,39 @@ describe("ComposerExtensionMenu", () => {
     expect(w.get('[data-testid="ext-panel-btn"]').text()).toBe("Settings");
   });
 
+  it("a panel can send a prompt and close its own dialog", async () => {
+    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
+      export function activate(api) {
+        const { h, defineComponent } = api.vue;
+        api.panel({
+          title: "Go",
+          component: defineComponent({
+            render: () => h("button", {
+              "data-testid": "panel-go",
+              onClick: () => { api.sendPrompt("hello from panel"); api.closePanel(); },
+            }, "go"),
+          }),
+        });
+      }`)}`;
+    apiJson.mockImplementation((method: string, path: string) =>
+      method === "GET" && path === "/api/extensions/ui"
+        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
+        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
+    );
+    const w = mountMenu();
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
+    await vi.waitFor(() => expect(w.find('[data-testid="ext-panel-btn"]').exists()).toBe(true));
+    await w.get('[data-testid="ext-panel-btn"]').trigger("click");
+    expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull();
+    (document.querySelector('[data-testid="panel-go"]') as HTMLButtonElement).click();
+    await flushPromises();
+    expect(w.emitted("send-prompt")).toEqual([["hello from panel"]]);
+    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+  });
+
   it("action dialog posts the values and sends the returned prompt", async () => {
     const w = mountMenu();
     await flushPromises();

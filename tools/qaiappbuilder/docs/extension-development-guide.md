@@ -761,7 +761,8 @@ ctx.register_route("GET", "status", lambda req: {"items": ["alpha", "beta"]})
 | `api.settings.get()` | 读取用户设置的**非密码**值 |
 | `api.panel({title, component})` | 注册面板：选中扩展后，标签右边出现一个以 `title` 命名的按钮，点开是弹窗，里面渲染 `component`。`title` 可以是字符串，也可以是 `{ en, "zh-CN", "zh-TW" }` |
 | `api.toast.success(text)` / `.error(text)` | 提示条 |
-| `api.sendPrompt(text)` | 把 `text` 作为用户的下一条聊天消息发出 |
+| `api.sendPrompt(text)` | 把 `text` 作为用户的下一条聊天消息发出。**不会关闭面板弹窗**，需要时接着调 `api.closePanel()` |
+| `api.closePanel()` | 关闭本扩展的面板弹窗 |
 | `api.onDispose(fn)` | 扩展被卸载或重载时运行 `fn` |
 
 **关于按钮名**：扩展名已经显示在左下角的标签上了，按钮表达“用途”即可，**建议叫“设置 / Settings”**，不要重复写扩展名。
