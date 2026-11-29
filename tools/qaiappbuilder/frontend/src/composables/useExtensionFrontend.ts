@@ -182,7 +182,7 @@ export function unloadExtensionFrontend(name: string): void {
     try {
       fn();
     } catch (err) {
-      console.warn(`[extension ${name}] dispose failed`, err);
+      console.warn('[extension %s] dispose failed', name, err);
     }
   }
 }
