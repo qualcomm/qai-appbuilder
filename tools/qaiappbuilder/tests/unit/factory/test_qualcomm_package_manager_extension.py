@@ -706,6 +706,29 @@ def test_listing_my_requests_uses_the_saved_user_id_in_the_filter(world, qsc) ->
     assert other.startswith("ERROR") and len(seen) == 1
 
 
+def test_a_user_id_saved_in_settings_is_seen_by_the_very_next_call_in_the_same_chat(
+    world, qsc
+) -> None:
+    """The assistant must not keep answering "no user ID" from an earlier error."""
+    qsc.get_all_pages = lambda *_a, **_k: []
+    pkg(world, "skills.sr_skills").get_client = lambda: qsc
+    first = call(world, "qpm_query", conversation="chat-1", intent="list_my_srs", params={})
+    assert first.startswith("ERROR") and "Settings" in first  # nothing saved yet
+    route(world, "POST", "user", {"user_id": "jingweif"})
+    again = call(world, "qpm_query", conversation="chat-1", intent="list_my_srs", params={})
+    assert not again.startswith("ERROR")  # same conversation, no reload, no new chat
+    assert "No Standard Request was found for user jingweif" in again
+    route(world, "POST", "user", {"user_id": ""})  # and clearing it is seen at once too
+    gone = call(world, "qpm_query", conversation="chat-1", intent="list_my_srs", params={})
+    assert gone.startswith("ERROR") and "Settings" in gone
+
+
+def test_the_prompt_tells_the_assistant_to_call_again_after_settings_change() -> None:
+    text = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
+    assert "call the tool again" in text and "earlier error" in text
+    assert "An empty result is a result" in text
+
+
 # ---- the front-end panel itself ---------------------------------------------------------------
 
 
