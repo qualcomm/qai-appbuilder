@@ -385,3 +385,26 @@ describe("Qualcomm Package Manager Submit SR dialog", () => {
     expect(wrapper.get(tid("qpm-sr-check")).text()).toBe("Check");
   });
 });
+
+// jsdom has no layout, so the real width is checked in a browser; this guards what causes the bug:
+// a root wider than the dialog (a min-width in px/vw) makes the dialog scroll sideways and cuts it off.
+describe("Qualcomm Package Manager dialogs fit the dialog they are shown in", () => {
+  it.each([
+    ["guide", () => panel().wrapper],
+    ["submit", () => submit().wrapper],
+  ])("the %s panel never asks for a width of its own", async (_name, make) => {
+    const wrapper = make();
+    await flushPromises();
+    const root = wrapper.element as HTMLElement;
+    expect(root.style.minWidth).toMatch(/^0(px)?$/); // it may shrink; the dialog decides the width
+    expect(root.style.maxWidth).toBe("100%");
+    expect(root.style.overflowWrap).toBe("anywhere"); // a long URL wraps instead of widening it
+    const all = [root, ...root.querySelectorAll<HTMLElement>("*")];
+    // no element may demand a minimum width (a small fixed badge may have a width, but it
+    // cannot widen the dialog)
+    for (const el of all) {
+      expect(el.style.minWidth, el.outerHTML.slice(0, 60)).not.toMatch(/\d(px|vw|rem|em)$/);
+    }
+    expect(root.style.width).toBe(""); // the root has no width of its own either
+  });
+});

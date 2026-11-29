@@ -90,6 +90,8 @@ export function activate(api) {
   ];
 
   const box = {
+    boxSizing: "border-box",
+    minWidth: 0,
     border: "1px solid var(--el-border-color, #ccc)",
     borderRadius: "8px",
     padding: "var(--space-3)",
@@ -109,6 +111,8 @@ export function activate(api) {
     fontWeight: "bold",
   };
   const muted = { opacity: 0.75, fontSize: "0.9em" };
+  // The dialog decides the width; text wraps (long URLs too) instead of being cut off.
+  const root = { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" };
   // The SSH dialog's form look: small secondary labels over the app's own `config-input`.
   const labelStyle = { fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontWeight: 500 };
   const btnStyle = { flex: "0 0 auto", padding: "var(--space-2) var(--space-4)" };
@@ -165,7 +169,7 @@ export function activate(api) {
         const flow = () =>
           h(
             "div",
-            { style: { ...box, textAlign: "center", fontWeight: "bold" }, "data-testid": "qpm-flow" },
+            { style: { ...box, fontWeight: "bold", lineHeight: 1.6 }, "data-testid": "qpm-flow" },
             [
               tr("1 在 QSC 网站获取 key", "1 Get a key on the QSC site"),
               " → ",
@@ -178,7 +182,7 @@ export function activate(api) {
         const step1 = () =>
           h("div", { style: stepBox }, [
             h("div", { style: num }, "1"),
-            h("div", [
+            h("div", { style: { flex: "1 1 0", minWidth: 0 } }, [
               h("div", { style: { fontWeight: "bold" } }, tr("获取 QSC API key（只需一次）", "Get your QSC API key (once)")),
               h("ol", { style: { margin: "6px 0", paddingLeft: "20px" } }, [
                 h("li", [
@@ -204,7 +208,7 @@ export function activate(api) {
         const step2 = () =>
           h("div", { style: stepBox }, [
             h("div", { style: num }, "2"),
-            h("div", { style: { flex: "1 1 auto" } }, [
+            h("div", { style: { flex: "1 1 0", minWidth: 0 } }, [
               h(
                 "div",
                 { style: { fontWeight: "bold" } },
@@ -220,7 +224,7 @@ export function activate(api) {
                   value: key.value,
                   placeholder: tr("粘贴 API key", "Paste the API key"),
                   "data-testid": "qpm-key-input",
-                  style: { flex: "1 1 auto", minWidth: "0" },
+                  style: { flex: "1 1 0", minWidth: 0 },
                   onInput: (e) => {
                     key.value = e.target.value;
                   },
@@ -284,7 +288,7 @@ export function activate(api) {
             ),
           ]);
 
-        return () => h("div", { style: { minWidth: "min(560px, 80vw)" } }, [flow(), step1(), step2(), step3()]);
+        return () => h("div", { style: root }, [flow(), step1(), step2(), step3()]);
       },
     },
   });
@@ -398,7 +402,7 @@ export function activate(api) {
         }
 
         const field = (key, label, hint, opts = {}) =>
-          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
+          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)", minWidth: 0 } }, [
             h("span", { style: labelStyle }, label),
             h(opts.multiline ? "textarea" : "input", {
               value: form[key],
@@ -427,7 +431,7 @@ export function activate(api) {
                   role: "tab",
                   "aria-selected": String(kind.value === k.id),
                   class: kind.value === k.id ? "rename-dialog-btn rename-dialog-btn--confirm" : "rename-dialog-btn rename-dialog-btn--cancel",
-                  style: { flex: "1 1 0", padding: "var(--space-2) var(--space-3)" },
+                  style: { flex: "1 1 0", minWidth: 0, padding: "var(--space-2) var(--space-3)" },
                   disabled: busy.value,
                   "data-testid": `qpm-tab-${k.id}`,
                   onClick: () => pick(k.id),
@@ -493,7 +497,7 @@ export function activate(api) {
           ]);
 
         return () =>
-          h("div", { style: { minWidth: "min(560px, 80vw)" } }, [
+          h("div", { style: root }, [
             keySet.value === false
               ? h(
                   "div",
@@ -509,7 +513,7 @@ export function activate(api) {
             done.value
               ? resultBox(done.value.ok, done.value.ok ? tr("QSC 的回复", "QSC replied") : tr("没有提交成功", "Not submitted"), done.value.message)
               : null,
-            h("div", { style: { display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
+            h("div", { style: { display: "flex", flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
                 : null,
