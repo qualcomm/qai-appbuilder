@@ -2,7 +2,7 @@
 
 ## Overview
 
-**FaceAttribNet** detects 6 face attributes from a face image, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**FaceAttribNet** detects 6 face attributes from a face image, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Face Attribute Detection
 - **Input**: Face image (128×128)

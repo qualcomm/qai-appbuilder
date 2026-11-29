@@ -2,7 +2,7 @@
 
 ## Overview
 
-**ResNet-3D** classifies human actions from video clips using 3D spatiotemporal convolutions, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**ResNet-3D** classifies human actions from video clips using 3D spatiotemporal convolutions, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Video Action Classification (Kinetics-400, 400 classes)
 - **Input**: MP4 video clip

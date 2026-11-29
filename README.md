@@ -1,7 +1,7 @@
 <br>
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/qualcomm/qai-appbuilder/main/docs/images/qai_banner.svg" alt="QAI AppBuilder" width="900" height="150">
+  <img src="https://raw.githubusercontent.com/qualcomm/qai-appbuilder/main/docs/images/qai_banner.svg" alt="QAI Appbuilder" width="900" height="150">
 </div>
 
 <br>
@@ -20,9 +20,9 @@
 
 ---
 
-### Get Started with QAI AppBuilder
+### Get Started with QAI Appbuilder
 
-> **QAI AppBuilder** is the natural-language Agent platform where the App Builder,
+> **QAI Appbuilder** is the natural-language Agent platform where the App Builder,
 > Model Builder, and AI Hub Model Run capabilities all live. Grab the installer or code package
 > below and you'll have a running, on-device AI app builder in minutes. Here is the full
 > introduction — [docs/Introduction.md](docs/Introduction.md).
@@ -34,13 +34,13 @@
 > `bash setup.sh` (one-time environment setup) followed by `bash start.sh` to launch the WebUI.
 
 <div align="center">
-  <a href="https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/%E2%AC%87%20Download-QAI%20AppBuilder%20v3.2.0-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download QAI AppBuilder v3.2.0" width="630" height="56"></a>
+  <a href="https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/%E2%AC%87%20Download-QAI%20AppBuilder%20v3.2.0-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download QAI Appbuilder v3.2.0" width="630" height="56"></a>
 </div>
 
 <br>
 
 > ## 🎁 Sign in and get **10 million free tokens**
 >
-> **Just sign in with your Qualcomm account to unlock a free allocation of 10 million tokens and start using QAI AppBuilder.** No separate API key is required to try the built-in cloud AI experience. 🚀
+> **Just sign in with your Qualcomm account to unlock a free allocation of 10 million tokens and start using QAI Appbuilder.** No separate API key is required to try the built-in cloud AI experience. 🚀
 >
 > ✨ **One account. 10M tokens. Start building.**

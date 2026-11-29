@@ -1,6 +1,6 @@
 # Build & Run — Quick Guide
 
-> A concise guide to install, build, run, and package QAI AppBuilder.
+> A concise guide to install, build, run, and package QAI Appbuilder.
 >
 > 中文版：[`QUICK-START.zh-CN.md`](QUICK-START.zh-CN.md).
 

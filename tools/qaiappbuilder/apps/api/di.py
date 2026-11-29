@@ -183,7 +183,7 @@ class Container:
     user_prefs: UserPrefsServices = field(init=False)
     dependency_approval: DependencyApprovalServices = field(init=False)
     command_policy: CommandPolicyServices = field(init=False)
-    # Tail-appended: SSH-based remote QAI AppBuilder deployment.
+    # Tail-appended: SSH-based remote QAI Appbuilder deployment.
     # Manages SSH connections, remote install/start, and instance lifecycle.
     # AGENTS.md §3.1 permits tail-append.
     remote_deploy: RemoteDeployServices = field(init=False)

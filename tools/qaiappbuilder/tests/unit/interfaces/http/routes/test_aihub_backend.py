@@ -175,7 +175,9 @@ def test_hub_cli_receives_token_only_through_temporary_private_ini(tmp_path, mon
     assert "token-value" not in captured["command"]
     assert "token-value" not in captured["env"].values()
     assert "token-value" in captured["content"]
-    assert captured["mode"] == 0o600
+    # POSIX permission bits: on Windows chmod() only toggles read-only and st_mode always reads 0o666.
+    if sys.platform != "win32":
+        assert captured["mode"] == 0o600
     assert not captured["ini"].exists()
 
 

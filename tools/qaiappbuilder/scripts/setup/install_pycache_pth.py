@@ -80,16 +80,22 @@ def _pth_content(repo_root: Path) -> str:
     baked = repo_root.as_posix()
     # One physical line. ``exec`` of a tiny program lets us use a real
     # try/except without embedding a newline in the .pth line itself.
+    # The path goes in as a repr() literal (a quote in it cannot break the
+    # program) and the whole program as an ascii() literal, so the .pth file
+    # is pure ASCII: Python 3.10's site.py decodes .pth files with the locale
+    # code page and died at start-up ("init_import_site") on UTF-8 bytes from
+    # a non-ASCII (e.g. Chinese) user name in the path. The \uXXXX escapes
+    # turn back into the real characters when the line is executed.
     prog = (
         "import os,sys\n"
         "try:\n"
-        "    _r=os.environ.get('QAI_REPO_ROOT') or r'" + baked + "'\n"
+        "    _r=os.environ.get('QAI_REPO_ROOT') or " + repr(baked) + "\n"
         "    if not os.environ.get('PYTHONPYCACHEPREFIX'):\n"
         "        sys.pycache_prefix=os.path.join(_r,'data','caches','pycache')\n"
         "except Exception:\n"
         "    pass\n"
     )
-    line = "import sys; exec(compile(" + repr(prog) + ", '<qai-pycache-pth>', 'exec'))"
+    line = "import sys; exec(compile(" + ascii(prog) + ", '<qai-pycache-pth>', 'exec'))"
     return line + "\n"
 
 

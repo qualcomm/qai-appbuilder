@@ -1025,3 +1025,20 @@ def test_owner_marker_write_failure_is_not_fatal(ibe, ctx, tmp_path, monkeypatch
     ibe.step_sdk(ctx)  # must not raise
     assert ctx.marker.exists() and not ibe.sdk_owned_by_us(ctx)
     assert any("could not write" in e.get("line", "") for e in events(ctx) if e["event"] == "log")
+
+
+def test_download_resumes_when_aria2_control_file_is_left(ibe, ctx, tmp_path, monkeypatch):
+    """A full-size zip with a valid end record is still unfinished while <file>.aria2 exists."""
+    dest = tmp_path / "a.zip"
+    make_sdk_zip(dest)
+    (tmp_path / "a.zip.aria2").write_bytes(b"ctl")
+    monkeypatch.setattr(ibe.shutil, "which", lambda n: None)
+    calls = []
+
+    def fetch(c, url, d, meter):
+        calls.append(d)
+        make_sdk_zip(d)
+
+    monkeypatch.setattr(ibe, "_download_urllib", fetch)
+    ibe.download(ctx, "https://example.invalid/a.zip", dest, min_size=10, zip_test=True, total=None, sleep=lambda s: None)
+    assert calls == [dest]

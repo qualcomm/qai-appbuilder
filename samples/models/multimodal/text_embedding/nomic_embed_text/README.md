@@ -2,7 +2,7 @@
 
 ## Overview
 
-**NomicEmbedText** converts text into dense 768-dimensional embedding vectors for semantic search and RAG (Retrieval-Augmented Generation), running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**NomicEmbedText** converts text into dense 768-dimensional embedding vectors for semantic search and RAG (Retrieval-Augmented Generation), running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Text Embedding
 - **Input**: UTF-8 text string

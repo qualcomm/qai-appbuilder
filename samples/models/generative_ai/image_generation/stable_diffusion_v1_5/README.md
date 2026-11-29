@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Stable Diffusion v1.5** generates 512×512 images from text prompts, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**Stable Diffusion v1.5** generates 512×512 images from text prompts, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Text-to-Image Generation
 - **Output**: 512×512 RGB image

@@ -125,7 +125,7 @@ def test_cloud_prompt_names_the_user_without_memory_files() -> None:
     prompt = _cloud_prompt({"latest_user_message": "hi", KEY: "Jingwei Fan"})
     assert "## User" in prompt
     assert '"Jingwei Fan"' in prompt
-    assert "QAI AppBuilder" in prompt  # default identity, no IDENTITY.md override
+    assert "QAI Appbuilder" in prompt  # default identity, no IDENTITY.md override
 
 
 def test_cloud_prompt_without_a_name_has_no_user_section() -> None:
@@ -147,14 +147,14 @@ def _local_prompt(extra: dict[str, Any]) -> str:
 def test_local_prompt_identity_and_name() -> None:
     prompt = _local_prompt({KEY: "Jingwei Fan"})
     assert prompt.startswith("agent=main")  # GenieAPIService agent marker stays first
-    assert "You are QAI AppBuilder" in prompt
+    assert "You are QAI Appbuilder" in prompt
     assert prompt.index("## User") < prompt.index("## Language")
     assert '"Jingwei Fan"' in prompt
 
 
 def test_local_prompt_without_a_name() -> None:
     prompt = _local_prompt({})
-    assert "You are QAI AppBuilder" in prompt
+    assert "You are QAI Appbuilder" in prompt
     assert "## User" not in prompt
 
 

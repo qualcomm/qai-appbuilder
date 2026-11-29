@@ -11,7 +11,7 @@ cross-imports — that boundary is enforced by CI).
 ## Implementation status
 
 `runner.py` is a **production-ready** end-to-end streaming runner ported
-from the QAI AppBuilder reference sample
+from the QAI Appbuilder reference sample
 (`samples/python/zipformer/zipformer.py`). It implements the full
 chunked encoder + cache-state pipeline that the QNN context binaries
 were exported for:
@@ -54,7 +54,7 @@ around the inference loop when the qai_appbuilder build supports it.
 ### Auto-download (first-run convenience)
 
 When `models/zipformer-zh/` is missing one or more of the 3 `.bin`
-files, the runner mirrors the QAI AppBuilder reference sample
+files, the runner mirrors the QAI Appbuilder reference sample
 (`samples/python/zipformer/zipformer.py · ensure_model_files`):
 
 1. Detects the Snapdragon SoC family via WMI (`Win32_Processor.Name`).
