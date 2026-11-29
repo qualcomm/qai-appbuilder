@@ -408,9 +408,11 @@ export function activate(api) {
               value: form[key],
               rows: opts.multiline ? 3 : undefined,
               placeholder: hint,
-              disabled: busy.value,
+              // the copy of the form that is not on screen can be neither typed into nor tabbed to
+              disabled: busy.value || opts.shown === false,
+              tabindex: opts.shown === false ? -1 : undefined,
               class: "config-input",
-              "data-testid": `qpm-sr-${key}`,
+              "data-testid": opts.shown === false ? undefined : `qpm-sr-${key}`,
               style: opts.multiline ? { resize: "vertical" } : undefined,
               onInput: (e) => {
                 form[key] = e.target.value;
@@ -441,39 +443,61 @@ export function activate(api) {
             ),
           );
 
-        const formView = () =>
-          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
-            kind.value === "add_cr"
-              ? field("sr_id", tr("SR 编号", "SR number"), tr("已有的 Standard Request，例如 12345", "An existing Standard Request, e.g. 12345"))
-              : field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name")),
-            kind.value === "create_sr"
-              ? field("family", tr("产品系列（可选）", "Product family (optional)"), "")
-              : null,
-            field(
-              "cr_ids",
-              tr("CR 编号", "CR numbers"),
-              tr(
-                `用逗号、空格或换行分隔，最多 ${kind.value === "add_cr" ? 30 : 20} 个`,
-                `Separated by commas, spaces or new lines, at most ${kind.value === "add_cr" ? 30 : 20}`,
+        const column = { display: "flex", flexDirection: "column", gap: "var(--space-3)" };
+        // The fields of one tab. `shown` false = laid out but invisible (see formView).
+        const fieldsFor = (id, shown) =>
+          h(
+            "div",
+            {
+              key: id,
+              style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" },
+              "aria-hidden": shown ? undefined : "true",
+              "data-testid": `qpm-form-${id}`,
+            },
+            [
+              id === "add_cr"
+                ? field("sr_id", tr("SR 编号", "SR number"), tr("已有的 Standard Request，例如 12345", "An existing Standard Request, e.g. 12345"), { shown })
+                : field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name"), { shown }),
+              id === "create_sr"
+                ? field("family", tr("产品系列（可选）", "Product family (optional)"), "", { shown })
+                : null,
+              field(
+                "cr_ids",
+                tr("CR 编号", "CR numbers"),
+                tr(
+                  `用逗号、空格或换行分隔，最多 ${id === "add_cr" ? 30 : 20} 个`,
+                  `Separated by commas, spaces or new lines, at most ${id === "add_cr" ? 30 : 20}`,
+                ),
+                { multiline: true, shown },
               ),
-              { multiline: true },
-            ),
-            field(
-              "base_build",
-              tr("基线构建", "Baseline build"),
-              tr("你当前使用的构建号，用来确认这些 CR 还没有被修复", "The build you run now; used to confirm the CRs are not fixed yet"),
-            ),
-            kind.value === "create_sr"
-              ? field("comments", tr("备注（可选）", "Comments (optional)"), "", { multiline: true })
-              : null,
-          ]);
+              field(
+                "base_build",
+                tr("基线构建", "Baseline build"),
+                tr("你当前使用的构建号，用来确认这些 CR 还没有被修复", "The build you run now; used to confirm the CRs are not fixed yet"),
+                { shown },
+              ),
+              id === "create_sr"
+                ? field("comments", tr("备注（可选）", "Comments (optional)"), "", { multiline: true, shown })
+                : null,
+            ],
+          );
+
+        // Both tabs' forms sit in the same grid cell, so the form is always as tall as the taller
+        // one and the dialog keeps one size whichever tab is open. Only the open one is visible,
+        // clickable and reachable by keyboard.
+        const formView = () =>
+          h(
+            "div",
+            { style: { display: "grid" } },
+            KINDS.map((k) => fieldsFor(k.id, kind.value === k.id)),
+          );
 
         const resultBox = (ok, title, text) =>
           h(
             "div",
             {
               role: ok ? "status" : "alert",
-              style: { ...box, borderColor: ok ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
+              style: { ...box, marginBottom: 0, borderColor: ok ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
               "data-testid": "qpm-sr-result",
             },
             [
@@ -483,7 +507,7 @@ export function activate(api) {
           );
 
         const checkedView = () =>
-          h("div", { style: box, "data-testid": "qpm-sr-summary" }, [
+          h("div", { style: { ...box, marginBottom: 0 }, "data-testid": "qpm-sr-summary" }, [
             h("div", { style: { fontWeight: "bold", marginBottom: "4px" } }, checked.value.operation),
             h("pre", { style: { whiteSpace: "pre-wrap", margin: 0, font: "inherit" } }, checked.value.summary),
             h(
@@ -497,17 +521,17 @@ export function activate(api) {
           ]);
 
         return () =>
-          h("div", { style: root }, [
+          h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
             keySet.value === false
               ? h(
                   "div",
-                  { style: { ...box, borderColor: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-sr-nokey" },
+                  { style: { ...box, marginBottom: 0, borderColor: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-sr-nokey" },
                   tr("还没有保存 QSC API key。请先打开“快速上手”保存。", "No QSC API key is saved yet. Open \"Get started\" and save it first."),
                 )
               : null,
             tabs(),
             formView(),
-            error.value ? h("div", { style: { color: "var(--danger, #d33)", marginBottom: "8px" }, role: "alert", "data-testid": "qpm-sr-error" }, error.value) : null,
+            error.value ? h("div", { style: { color: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-sr-error" }, error.value) : null,
             notice.value ? resultBox(true, tr("无需提交", "Nothing to submit"), notice.value) : null,
             checked.value ? checkedView() : null,
             done.value

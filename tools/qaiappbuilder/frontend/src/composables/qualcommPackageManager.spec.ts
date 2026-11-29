@@ -408,3 +408,50 @@ describe("Qualcomm Package Manager dialogs fit the dialog they are shown in", ()
     expect(root.style.width).toBe(""); // the root has no width of its own either
   });
 });
+
+describe("Qualcomm Package Manager Submit SR keeps one size on both tabs", () => {
+  // jsdom has no layout. The real heights were measured in a browser (603 px on both tabs; the
+  // old code gave 393 and 579). What can be guarded here is the cause: both tabs' forms are laid
+  // out in the same grid cell, and the one that is not open is hidden, not removed.
+  it("lays both forms out in one grid cell and only shows the open one", async () => {
+    const { wrapper } = submit();
+    await flushPromises();
+    const add = wrapper.get(tid("qpm-form-add_cr"));
+    const create = wrapper.get(tid("qpm-form-create_sr"));
+    expect(add.element.parentElement).toBe(create.element.parentElement);
+    expect((add.element.parentElement as HTMLElement).style.display).toBe("grid");
+    for (const f of [add, create]) expect((f.element as HTMLElement).style.gridArea).toBe("1 / 1");
+    expect((add.element as HTMLElement).style.visibility).toBe("visible");
+    expect((create.element as HTMLElement).style.visibility).toBe("hidden");
+    await wrapper.get(tid("qpm-tab-create_sr")).trigger("click");
+    expect((add.element as HTMLElement).style.visibility).toBe("hidden");
+    expect((create.element as HTMLElement).style.visibility).toBe("visible");
+  });
+
+  it("the form that is not shown cannot be typed into or tabbed to, and has no test id twice", async () => {
+    const { wrapper } = submit();
+    await flushPromises();
+    const hidden = wrapper.get(tid("qpm-form-create_sr"));
+    for (const el of hidden.findAll("input, textarea")) {
+      expect(el.attributes("disabled")).toBeDefined();
+      expect(el.attributes("tabindex")).toBe("-1");
+      expect(el.attributes("data-testid")).toBeUndefined();
+    }
+    expect(hidden.attributes("aria-hidden")).toBe("true");
+    // one field per name on screen: a test (or a user) never finds two of the same
+    expect(wrapper.findAll(tid("qpm-sr-cr_ids")).length).toBe(1);
+    expect(wrapper.findAll(tid("qpm-sr-base_build")).length).toBe(1);
+  });
+
+  it("what is typed on one tab is kept when the other tab is looked at, but the check is withdrawn", async () => {
+    const { wrapper } = submit({ prepare: READY });
+    await flushPromises();
+    await fill(wrapper);
+    await wrapper.get(tid("qpm-sr-check")).trigger("click");
+    await flushPromises();
+    await wrapper.get(tid("qpm-tab-create_sr")).trigger("click");
+    await wrapper.get(tid("qpm-tab-add_cr")).trigger("click");
+    expect((wrapper.get(tid("qpm-sr-cr_ids")).element as HTMLTextAreaElement).value).toBe("11, 22");
+    expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(false);
+  });
+});
