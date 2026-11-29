@@ -3,12 +3,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Logging that can be told apart in the app's shared log file.
+"""Thin wrappers over the host-provided ``ctx.logger``.
 
-The app writes every extension's records to ``<data dir>/logs/backend.log`` but
-renders neither the logger name nor the extension name, so a bare message cannot
-be traced back to its extension. Every message here therefore starts with
-``[qualcomm-package-manager]``: filter the log for that tag.
+The host starts every message of ``ctx.logger`` with ``[qualcomm-package-manager] ``
+by itself, so nothing here adds a prefix: filter the shared log file
+(``<data dir>/logs/backend.log``) for that tag.
 
 Never pass an API key, a proxy URL (it may embed credentials), a request header
 or a pre-signed download URL (it is a temporary credential) to these functions.
@@ -19,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-#: The extension's manifest name; also the filter tag in the shared log file.
+#: The extension's manifest name; the host logger is ``qai.user_extension.<name>``.
 TAG = "qualcomm-package-manager"
 
 _logger: logging.Logger = logging.getLogger(f"qai.user_extension.{TAG}")
@@ -31,21 +30,17 @@ def use(logger: logging.Logger) -> None:
     _logger = logger
 
 
-def _fmt(message: str) -> str:
-    return f"[{TAG}] {message}"
-
-
 def debug(message: str, *args: Any) -> None:
-    _logger.debug(_fmt(message), *args)
+    _logger.debug(message, *args)
 
 
 def info(message: str, *args: Any) -> None:
-    _logger.info(_fmt(message), *args)
+    _logger.info(message, *args)
 
 
 def warning(message: str, *args: Any) -> None:
-    _logger.warning(_fmt(message), *args)
+    _logger.warning(message, *args)
 
 
 def error(message: str, *args: Any, exc_info: bool = False) -> None:
-    _logger.error(_fmt(message), *args, exc_info=exc_info)
+    _logger.error(message, *args, exc_info=exc_info)

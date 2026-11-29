@@ -66,7 +66,7 @@ reads QSC back; a CR that does not appear yet is reported as *not yet verified*,
 ## Logs
 
 Records go to the app log (`<data dir>/logs/backend.log`) like every extension's. The app's log
-format does not print the logger name, so **every message starts with `[qualcomm-package-manager]`**:
+format does not print the logger name, so the host starts **every message with `[qualcomm-package-manager]`**:
 filter for that text. Only the method, the path and the status code are logged. The API key, the
 proxy URL, request bodies, response bodies and pre-signed download links are never logged.
 
