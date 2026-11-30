@@ -38,7 +38,8 @@ _PREPARE = frozenset({"prepare"})  # reachable only from the Submit SR dialog's 
 
 _QUERY_DESCRIPTION = (
     "Read-only lookups in Qualcomm Software Center (QSC). Pick an `intent` and pass its "
-    "`params`. Intents: list_st_crs(st_id); get_cr_detail(cr_ids); get_st_build(st_id); "
+    "`params`. Intents: list_st_crs(st_id); get_cr_detail(cr_ids) = CR descriptions and "
+    "subsystem details, not a workflow status lookup; get_st_build(st_id); "
     "get_download_link(st_id, build_id); list_my_srs(status, sp); get_sr_crs(sr_id); "
     "find_tool(tool_name, platform, version); check_license(feature_id, tool_name); "
     "search_cr(cr_ids, build_id) = is each CR already fixed in this build; "
@@ -46,9 +47,15 @@ _QUERY_DESCRIPTION = (
     "known_issues(st_id) or known_issues(sp_name, release_tag); "
     "check_released(st_id, cr_ids); diff_status(base_build, target_build); "
     "release_diff(st_id, base_build, cr_ids); ledger_summary(); ledger_query(cr_id, build_id). "
-    "search_cr, build_delta and known_issues run in the background and return a job_id: call "
-    "check_job(job_id) later instead of resubmitting. Use only IDs and build strings the user "
-    "gave you or QSC returned. Returns text; report it faithfully and never guess a missing value."
+    "search_cr waits within this single tool call, polling QSC internally at intervals of at "
+    "least 30 seconds, and returns only the final result or a failure/timeout/stop error "
+    "(30-minute cooperative budget). Never poll search_cr with check_job or resubmit it. "
+    "build_delta and known_issues still return a background job_id: call check_job(job_id) "
+    "later instead of resubmitting. Use only IDs and build strings the user "
+    "gave you or QSC returned. Returns text; report it faithfully and never guess a missing value. "
+    "Display CR field values verbatim in their original language: do not translate, summarize "
+    "or replace repeated descriptions with 'same as above'. Do not append an unsolicited "
+    "explanation about missing status after a successful CR-detail lookup."
 )
 
 _DOWNLOAD_DESCRIPTION = (
@@ -79,7 +86,7 @@ _DOWNLOAD_SCHEMA = _obj(
     save_dir={"type": "string", "description": "Folder the user named. Omit to only list files."},
 )
 _DOWNLOAD_SCHEMA["required"] = ["st_id", "base_build"]
-_BLOCKING = ("wait",)  # would hold the chat for up to ten minutes
+_BLOCKING = ("wait",)  # model-controlled blocking is forbidden except for search_cr
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -95,6 +102,9 @@ def _text(result: Any) -> str:
 def _run(intent: str, params: dict[str, Any], groups: frozenset[str], conversation_id: str) -> str:
     for key in _BLOCKING:
         params.pop(key, None)
+    if dispatcher.resolve_intent(intent) == "search_cr":
+        # The tool owns polling, not the model; aliases and explicit false cannot bypass it.
+        params["wait"] = True
     result = dispatcher.dispatch(
         intent, allowed_groups=groups, conversation_id=conversation_id, **params
     )
@@ -161,11 +171,17 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     kind = str(body.get("kind") or "")
     base_build = _line(body, "base_build", "the baseline build")
     if kind == "add_cr":
-        sr_id = _line(body, "sr_id", "the SR number", 12)
-        if not _NUMBER_RE.fullmatch(sr_id):
-            raise ExtensionError("The SR number must be digits only.")
+        if (
+            "st_id" in body
+            and "sr_id" in body
+            and str(body["st_id"]).strip() != str(body["sr_id"]).strip()
+        ):
+            raise ExtensionError("Conflicting st_id and legacy sr_id.")
+        st_id = _line(body, "st_id" if "st_id" in body else "sr_id", "the ST number", 12)
+        if not _NUMBER_RE.fullmatch(st_id):
+            raise ExtensionError("The ST number must be digits only (not a Standard Request ID).")
         return "prepare_add_cr", {
-            "sr_id": int(sr_id),
+            "st_id": int(st_id),
             "cr_ids": _cr_numbers(body.get("cr_ids"), _ADD_CR_MAX),
             "base_build": base_build,
         }

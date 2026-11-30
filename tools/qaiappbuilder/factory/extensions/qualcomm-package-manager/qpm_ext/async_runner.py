@@ -13,7 +13,8 @@ QSC has three async endpoints (delta / knownIssues / search) that share one patt
   2. GET status -> poll until Complete / Failed
   3. GET results -> fetch the final result
 
-The service asks for >= 30 s between polls and a job takes minutes. A chat cannot wait for it.
+The service asks for >= 30 s between polls and a job takes minutes.
+Search chat calls wait for the final result; delta / knownIssues remain non-blocking.
 
 Design
 ------
@@ -127,9 +128,11 @@ def restart() -> None:
 # How long a finished job is kept in memory (seconds)
 _JOB_TTL = 3600  # 1 hour
 
-# Global deadline: no single async job may run longer
+# Cooperative deadline: checked around calls; in-flight network I/O may exceed it
 # Convention: "retry with back-off -> per-endpoint fallback -> stop and report after 30 minutes"
 GLOBAL_DEADLINE_S = 1800  # 30 minutes
+_MAX_RESULT_ITEMS = 5000
+_MAX_RESULT_PAGES = 100
 
 # Per-endpoint fallback advice (kept in line with qsc_client._ENDPOINT_FALLBACK)
 _ASYNC_FALLBACK: dict[str, str] = {
@@ -268,7 +271,7 @@ def submit_async_job(
 # ------------------------------------------------------------------------------
 # Poller dedicated to QSC async jobs
 # ------------------------------------------------------------------------------
-def poll_qsc_async(
+def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
     client,
     submit_fn: Callable[[], dict],
     status_path_fn: Callable[[str], str],
@@ -302,7 +305,9 @@ def poll_qsc_async(
     # The wait of one job is capped at the global deadline
     effective_max_wait = min(max_wait, GLOBAL_DEADLINE_S)
 
-    def _worker(job: AsyncJob):
+    def _worker(job: AsyncJob):  # noqa: PLR0912, PLR0915 - terminal and pagination states
+        # Include submission time; network calls cannot guarantee a hard wall-clock cutoff.
+        deadline = time.monotonic() + effective_max_wait
         # Step 1: submit (the job object is passed in by submit_async_job: no race)
         try:
             submit_resp = submit_fn()
@@ -318,9 +323,8 @@ def poll_qsc_async(
         # Step 2: poll
         status_path = status_path_fn(request_id)
         result_path = result_path_fn(request_id)
-        deadline = time.time() + effective_max_wait
 
-        while time.time() < deadline and not _stop.is_set():
+        while time.monotonic() < deadline and not _stop.is_set():
             try:
                 status_resp = client.get(status_path)
             except Exception as e:
@@ -330,6 +334,8 @@ def poll_qsc_async(
             with _lock:
                 job.poll_count += 1
 
+            if time.monotonic() >= deadline:
+                break
             status = (status_resp.get("status") or status_resp.get("searchStatus") or "").lower()
 
             if status in ("complete", "completed"):
@@ -338,7 +344,50 @@ def poll_qsc_async(
                     params = {"pageSize": 500, "pageNumber": 0}
                     if result_params:
                         params.update(result_params)
-                    result_resp = client.get(result_path, params)
+                    if status_path == result_path:
+                        result_resp = dict(status_resp)  # no documented search pagination
+                        rows = result_resp.get("data") or result_resp.get("changeRequests") or []
+                        total = result_resp.get("total", len(rows))
+                        if len(rows) < total:
+                            result_resp["truncated"] = True
+                            result_resp["incomplete"] = True
+                            result_resp["truncation_reason"] = (
+                                f"Incomplete search response: fetched {len(rows)} of {total} rows; "
+                                "search pagination is not documented."
+                            )
+                    else:
+                        result_resp = dict(client.get(result_path, params))
+                        rows = list(result_resp.get("data") or [])
+                        total = result_resp.get("total", len(rows))
+                        pages = 1
+                        while rows and len(rows) < total and len(rows) < _MAX_RESULT_ITEMS:
+                            if (
+                                pages >= _MAX_RESULT_PAGES
+                                or time.monotonic() >= deadline
+                                or _stop.is_set()
+                            ):
+                                break
+                            params["pageNumber"] += 1
+                            page = client.get(result_path, params)
+                            items = page.get("data") or []
+                            pages += 1
+                            if not items:
+                                break
+                            rows.extend(items)
+                            if time.monotonic() >= deadline or _stop.is_set():
+                                break
+                        result_resp["data"] = rows[:_MAX_RESULT_ITEMS]
+                        if (
+                            len(result_resp["data"]) < total
+                            or time.monotonic() >= deadline
+                            or _stop.is_set()
+                        ):
+                            result_resp["truncated"] = True
+                            result_resp["incomplete"] = True
+                            result_resp["truncation_reason"] = (
+                                "Safety cap, deadline or incomplete pagination; "
+                                f"fetched {len(result_resp['data'])} of {total} rows."
+                            )
                     return SkillResult(
                         ok=True,
                         data={
@@ -346,7 +395,12 @@ def poll_qsc_async(
                             "submitResp": submit_resp,
                             "result": result_resp,
                         },
-                        message=f"The async job finished (requestId: {request_id}).",
+                        message=f"The async job finished (requestId: {request_id})."
+                        + (
+                            f" [truncated] {result_resp.get('truncation_reason')}"
+                            if result_resp.get("truncated")
+                            else ""
+                        ),
                     )
                 except Exception as e:
                     return SkillResult(ok=False, message=f"Fetching the result failed: {e}")
@@ -358,7 +412,7 @@ def poll_qsc_async(
                 )
 
             # InProgress -> wait
-            remaining = deadline - time.time()
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             if _stop.wait(min(poll_interval, remaining)):
@@ -390,19 +444,29 @@ def poll_qsc_async(
 
 
 # ------------------------------------------------------------------------------
-# Synchronous wait (tests / small scripts)
+# Synchronous wait (search tool / tests / small scripts)
 # ------------------------------------------------------------------------------
 def wait_for_job(job_id: str, timeout: float = 700) -> Any:
     """
     Block until the job finishes and return its SkillResult; None on timeout.
-    For tests and small scripts only: never use it in a chat (it blocks).
+    Search uses this inside one tool call. Unload and worker failures return errors.
+    The caller's finite monotonic budget bounds waiting even during network overruns.
     """
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    from .skills.st_skills import SkillResult
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         with _lock:
             job = _jobs.get(job_id)
         if job and job.state in (STATE_DONE, STATE_FAILED):
-            return job.result if job.state == STATE_DONE else None
-        if _stop.wait(2):
-            break
+            return (
+                job.result
+                if job.state == STATE_DONE
+                else SkillResult(ok=False, message=f"The async job failed: {job.error}")
+            )
+        if _stop.wait(min(2, max(0.0, deadline - time.monotonic()))):
+            return SkillResult(
+                ok=False,
+                message="The job was stopped because the extension was reloaded or disabled.",
+            )
     return None

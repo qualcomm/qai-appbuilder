@@ -158,11 +158,17 @@ class FakeQsc:
             return {"spBuildCrDetails": [{"productBuild": "B", "changeRequestDetails": built}]}
         return {}
 
-    def post(self, path, body=None, params=None):
+    def post(self, path, body=None, params=None, *, retry=True):
         self.requests.append(("POST", path))
         if path.endswith("/changeRequests") and isinstance(body, dict):
+            assert retry is False
             self.added.append(list(body["changeRequestIds"]))
-            return {}
+            return {
+                "changeRequests": [
+                    {"changeRequestId": cid, "message": "add in progress", "error": None}
+                    for cid in body["changeRequestIds"]
+                ]
+            }
         if path.endswith("/changeRequests/details"):
             return {"crDetails": [{"problemDescription": "a title"}]}
         return {}
@@ -289,6 +295,165 @@ def test_blocking_wait_is_not_passed_through_to_a_lookup(world, monkeypatch) -> 
     assert "wait" not in seen
 
 
+@pytest.mark.parametrize("intent", ["search_cr", "cr_in_build"])
+@pytest.mark.parametrize("wait", [None, False, "false", True])
+def test_search_tool_forces_wait_in_dispatcher_even_for_alias_false(
+    world, monkeypatch, intent, wait,
+):
+    disp = pkg(world, "dispatcher")
+    seen = []
+
+    def spy(name, **kw):
+        seen.append((disp.resolve_intent(name), kw))
+        return SimpleNamespace(ok=True, message="final result")
+
+    monkeypatch.setattr(disp, "dispatch", spy)
+    params = {"cr_ids": [11], "build_id": "B"}
+    if wait is not None:
+        params["wait"] = wait
+    assert call(world, "qpm_query", intent=intent, params=params) == "final result"
+    assert seen[0][0] == "search_cr"
+    assert seen[0][1]["wait"] is True
+    assert params.get("wait") is wait  # the caller's original arguments are not changed
+
+
+@pytest.mark.parametrize("intent", ["build_delta", "delta", "known_issues"])
+def test_other_async_tools_still_strip_model_wait(world, monkeypatch, intent):
+    disp = pkg(world, "dispatcher")
+    seen = {}
+
+    def spy(name, **kw):
+        seen.update(kw)
+        return SimpleNamespace(ok=True, message="background job")
+
+    monkeypatch.setattr(disp, "dispatch", spy)
+    assert call(world, "qpm_query", intent=intent, params={"wait": True}) == "background job"
+    assert "wait" not in seen
+
+
+def test_search_worker_and_wait_share_search_only_budget(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    runner = pkg(world, "async_runner")
+    seen = {}
+
+    def submit(**kw):
+        seen.update(kw)
+        return "j"
+
+    def wait(job_id, timeout):
+        seen["timeout"] = timeout
+        return SimpleNamespace(ok=False, message="simulated failure")
+
+    monkeypatch.setattr(cr, "poll_qsc_async", submit)
+    monkeypatch.setattr(cr, "wait_for_job", wait)
+    monkeypatch.setattr(cr, "ASYNC_POLL_INTERVAL", 1)
+    result = cr.search_cr_in_build([11], "B", wait=True, client=object())
+    assert result.message == "simulated failure"
+    assert seen["max_wait"] == runner.GLOBAL_DEADLINE_S == 1800
+    assert seen["timeout"] == 1830
+    assert seen["poll_interval"] >= 30
+    assert cr.ASYNC_MAX_WAIT == 600
+
+
+@pytest.mark.parametrize("outcome", ["complete", "failed", "timeout", "unload"])
+def test_search_single_tool_call_real_worker_pending_to_terminal(world, monkeypatch, outcome):
+    cr = pkg(world, "skills.cr_skills")
+    runner = pkg(world, "async_runner")
+    requests, intervals, outputs, errors = [], [], [], []
+    pending, release, returned = threading.Event(), threading.Event(), threading.Event()
+    real_stop = runner._stop
+
+    class ControlledStop:
+        # Only the QSC poll delay is simulated. Worker, registry, dispatcher and host are real.
+        def is_set(self):
+            return real_stop.is_set()
+
+        def set(self):
+            real_stop.set()
+            release.set()
+
+        def wait(self, seconds):
+            if seconds >= 30:
+                intervals.append(seconds)
+                assert release.wait(5)
+                return real_stop.is_set()
+            return real_stop.wait(min(seconds, 0.01))
+
+    class Client:
+        def post(self, path, body=None):
+            requests.append(("POST", path))
+            return {"id": "request-1"}
+
+        def get(self, path, params=None):
+            requests.append(("GET", path))
+            if len(requests) == 2 or outcome == "timeout":
+                pending.set()
+                return {"searchStatus": "Pending"}
+            return {
+                "searchStatus": "Complete" if outcome == "complete" else "Failed",
+                "data": [{"changeRequestId": 11, "crStatus": "Fixed"}],
+            }
+
+    monkeypatch.setattr(runner, "_stop", ControlledStop())
+    monkeypatch.setattr(cr, "get_client", Client)
+    if outcome == "timeout":
+        monkeypatch.setattr(cr, "SEARCH_MAX_WAIT_S", 0.1)
+
+    def invoke():
+        try:
+            outputs.append(
+                call(world, "qpm_query", intent="cr_in_build", params={
+                    "cr_ids": [11], "build_id": "B", "wait": False,
+                })
+            )
+        except Exception as exc:  # noqa: BLE001 - capture tool-thread failures for assertion
+            errors.append(exc)
+        finally:
+            returned.set()
+
+    tool_thread = threading.Thread(target=invoke)
+    tool_thread.start()
+    try:
+        assert pending.wait(5)
+        if outcome != "timeout":
+            assert not returned.wait(0.05)  # no intermediate job id escapes pending
+        if outcome == "unload":
+            world.host.unload_all()
+        else:
+            release.set()
+        assert returned.wait(5)
+        assert not errors
+        assert len(outputs) == 1
+        assert "job ID:" not in outputs[0] and "job_id:" not in outputs[0]
+        assert sum(method == "POST" for method, _ in requests) == 1
+        assert all(path == "/chipSoftware/changeRequests/search/request-1"
+                   for method, path in requests if method == "GET")
+        if outcome == "complete":
+            assert "CR inclusion check finished" in outputs[0] and "[Fixed]" in outputs[0]
+            assert len(requests) == 3  # one POST, pending GET, complete GET; no results GET
+        else:
+            assert outputs[0].startswith("ERROR:")
+            expected = {"failed": "failed", "timeout": "timed out", "unload": "stopped"}
+            assert expected[outcome] in outputs[0]
+        if outcome != "timeout":
+            assert intervals and all(seconds >= 30 for seconds in intervals)
+    finally:
+        release.set()
+        tool_thread.join(5)
+
+
+def test_search_wait_returns_worker_exception_and_finite_wait_timeout(world):
+    runner = pkg(world, "async_runner")
+
+    def broken(job):
+        raise RuntimeError("simulated worker failure")
+
+    job_id = runner.submit_async_job("broken", broken)
+    result = runner.wait_for_job(job_id, timeout=5)
+    assert not result.ok and "simulated worker failure" in result.message
+    assert runner.wait_for_job("missing", timeout=0.01) is None
+
+
 def test_download_refuses_a_relative_or_a_file_destination(world, tmp_path: Path) -> None:
     out = call(world, "qpm_download_diff", st_id=1, base_build="b", save_dir="relative/dir")
     assert out.startswith("ERROR") and "absolute" in out
@@ -314,7 +479,7 @@ def confirm(world, token):
 def test_checking_changes_nothing_in_qsc_and_returns_what_would_be_sent(world, qsc) -> None:
     out = check(world)
     assert out["ok"] and out["ready"] and out["token"]
-    assert "11" in out["summary"] and "22" in out["summary"] and "SR" in out["operation"]
+    assert "11" in out["summary"] and "22" in out["summary"] and "ST" in out["operation"]
     assert out["expires_in"] > 0
     assert qsc.added == []
     assert not [r for r in qsc.requests if r[0] == "POST" and r[1].endswith("/5/changeRequests")]
@@ -732,16 +897,16 @@ def test_a_retry_that_recovers_returns_the_data_and_no_error(world, monkeypatch)
 
     monkeypatch.setattr(client.net, "open_url", flaky)
     out = get_cr(world)
-    assert len(calls) == 3 and not out.startswith("ERROR") and TRACE not in out
+    assert len(calls) == 3 and "No details were returned" in out and TRACE not in out
 
 
-def test_an_empty_sr_list_says_the_requester_is_an_email(world, qsc) -> None:
+def test_an_empty_sr_list_is_a_normal_result(world, qsc) -> None:
     qsc.get_all_pages = lambda *_a, **_k: []
     pkg(world, "skills.sr_skills").get_client = lambda: qsc
     route(world, "POST", "user", {"user_id": "jingweif"})
     out = call(world, "qpm_query", intent="list_my_srs", params={})
     assert "No Standard Request was found for user jingweif" in out
-    assert "e-mail" in out and "Settings" in out and not out.startswith("ERROR")
+    assert not out.startswith("ERROR") and "e-mail" not in out
 
 
 def test_a_400_does_not_copy_the_raw_answer_back(world, qsc_answers, caplog) -> None:
@@ -822,13 +987,13 @@ def test_a_read_back_failure_after_a_write_shows_the_trace_id(world, qsc_answers
     assert caught is not None and TRACE in str(caught) and TRACE in str(caught)[:300]
 
 
-def test_an_empty_sr_list_tells_the_assistant_to_check_the_saved_id(world, qsc) -> None:
+def test_an_empty_sr_list_does_not_infer_the_saved_id_is_wrong(world, qsc) -> None:
     qsc.get_all_pages = lambda *_a, **_k: []
     pkg(world, "skills.sr_skills").get_client = lambda: qsc
     route(world, "POST", "user", {"user_id": "jingweif"})
     out = call(world, "qpm_query", intent="list_my_srs", params={})
-    assert "the requester is the user's e-mail address" in out
-    assert "ask the user to correct it in Settings" in out and "may simply have none" in out
+    assert out == "No Standard Request was found for user jingweif."
+    assert "Settings" not in out and "correct" not in out
 
 
 def test_the_prompt_forbids_guessing_a_cause_for_a_server_error() -> None:
@@ -1007,7 +1172,7 @@ def test_a_user_id_saved_in_settings_is_seen_by_the_very_next_call_in_the_same_c
 def test_the_prompt_tells_the_assistant_to_call_again_after_settings_change() -> None:
     text = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
     assert "call the tool again" in text and "earlier error" in text
-    assert "An empty result is a result" in text
+    assert "An empty result is a normal result" in text
 
 
 # ---- the front-end panel itself ---------------------------------------------------------------
@@ -1134,3 +1299,627 @@ def test_two_clicks_at_once_run_the_write_only_once(gate) -> None:
     first.join(5)
     assert not second.ok and "already running" in second.message
     assert gate.ran == [1]
+
+
+# ST titles and CR problem descriptions are different fields, not conflicting data.
+def test_st_and_cr_detail_keep_titles_and_descriptions_separate(world):
+    skills = pkg(world, "skills.st_skills")
+    problem = (
+        "If NR response is received with other IEs, return Failure even with proper NR IEs. " * 3
+    )
+    change = "Removed adding status for unknown IE received along with NR IE"
+    row = {
+        "changeRequestId": 3763068,
+        "area": "WConnect",
+        "subSystem": "WLAN Embedded SW",
+        "functionality": "CNSS_FW_OFFLOAD",
+        "problemDescription": problem,
+        "problemScenario": problem,
+        "changeDescription": change,
+    }
+
+    class Client:
+        def get_all_pages(self, *a, **kw):
+            return [
+                {
+                    "productBuild": "BUILD.1",
+                    "changeRequestDetails": [
+                        {**row, "title": "DUT does not send Probe Request for roaming scan"}
+                    ],
+                }
+            ]
+
+        def post(self, *a, **kw):
+            return {"crDetails": [row]}
+
+    client = Client()
+    st = skills.get_st_crs(67890, client=client)
+    detail = skills.get_cr_details([3763068], client=client)
+    assert st.ok and detail.ok
+    assert st.data["crs"][0]["title"].startswith("DUT")
+    assert "title" not in detail.data["crs"][0]  # no fallback to another field
+    assert st.data["crs"][0]["problemDescription"] == detail.data["crs"][0]["problemDescription"]
+    for result in (st, detail):
+        assert problem in result.message and change in result.message  # not truncated
+        assert "Problem description:" in result.message and "Change description:" in result.message
+    assert "Status:" not in detail.message and "not returned" not in detail.message
+
+
+def test_cr_with_only_change_description_still_reports_it(world):
+    skills = pkg(world, "skills.st_skills")
+
+    class Client:
+        def post(self, *a, **kw):
+            return {
+                "crDetails": [
+                    {"changeRequestId": 2026285, "changeDescription": "ST build WF Version"}
+                ]
+            }
+
+    result = skills.get_cr_details([2026285], client=Client())
+    assert "Change description: ST build WF Version" in result.message
+    assert "Problem description:" not in result.message
+    assert "title" not in result.data["crs"][0]
+
+
+@pytest.mark.parametrize(
+    "row, expected",
+    [
+        ({}, "Unknown"),
+        ({"isIncluded": "false"}, "Unknown"),
+        ({"isIncluded": False}, "Not Fixed"),
+        ({"isIncluded": True}, "Fixed"),
+        ({"crStatus": "Queued", "status": "Not Fixed", "isIncluded": False}, "Queued"),
+        ({"crStatus": "Fixed", "status": "Not Fixed"}, "Fixed"),
+    ],
+)
+def test_search_status_has_one_fail_closed_interpretation(world, row, expected):
+    cr = pkg(world, "skills.cr_skills")
+    assert cr.cr_search_status(row) == expected
+    text = cr._interpret_cr_search_result({"data": [{"changeRequestId": 1, **row}]})
+    assert f"[{expected}]" in text
+
+
+@pytest.mark.parametrize(
+    "response, status",
+    [
+        ({}, "unknown"),
+        (
+            {"changeRequests": [{"changeRequestId": 11, "message": "no", "error": "denied"}]},
+            "failed",
+        ),
+        ({"changeRequests": [{"changeRequestId": 11, "message": "ok"}]}, "unknown"),
+        ({"changeRequests": [{"changeRequestId": 99, "message": "ok", "error": None}]}, "unknown"),
+    ],
+)
+def test_add_cr_does_not_claim_success_for_bad_item_response(world, qsc, response, status):
+    ws = pkg(world, "skills.write_skills")
+    qsc.post = lambda *a, **kw: response
+    out = ws._do_add_cr_to_sr(qsc, 5, [11])
+    assert not out.ok
+    assert out.data["submission_status"] == status
+    assert out.data["verification_status"] == "not_attempted"
+
+
+def test_st_id_new_name_and_old_alias_are_service_task_only(world, qsc):
+    out = route(
+        world,
+        "POST",
+        "write/prepare",
+        {
+            "kind": "add_cr",
+            "st_id": "5",
+            "cr_ids": "11",
+            "base_build": "B",
+        },
+    )
+    assert out["ready"] and "ST 5" in out["operation"]
+    assert confirm(world, out["token"])["ok"]
+    assert any(path == "/chipSoftware/serviceRequests/5/changeRequests" for _, path in qsc.requests)
+    assert not any("standardRequests" in path for _, path in qsc.requests)
+    with pytest.raises(ExtensionError, match="Conflicting"):
+        check(world, st_id="6")
+
+
+@pytest.mark.parametrize("answer", [Answer(503, UPSTREAM), Answer(429, UPSTREAM)])
+def test_write_post_has_explicit_no_retry(world, qsc_answers, answer):
+    qsc_answers.queue.append(answer)
+    client = pkg(world, "qsc_client")
+    with pytest.raises(client.QSCError):
+        client.get_client().post(
+            "/chipSoftware/serviceRequests/5/changeRequests", body={}, retry=False
+        )
+    assert len(qsc_answers.seen) == 1
+
+
+@pytest.mark.parametrize("status", ["Complete", "Completed", "Failed", "Deleted"])
+def test_poll_async_handles_search_completion_and_terminal_failure(world, status):
+    mod = pkg(world, "qsc_client")
+    client = mod.QSCClient(api_key="fake-test-key")
+    calls = []
+
+    def get(path):
+        calls.append(path)
+        return {"searchStatus": status, "data": []}
+
+    client.get = get
+    if status in ("Failed", "Deleted"):
+        with pytest.raises(mod.QSCError):
+            client.poll_async("/search/1", "/search/1", poll_interval=0, max_wait=1)
+    else:
+        assert client.poll_async("/search/1", "/search/1")["searchStatus"] == status
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("same_path", [True, False])
+def test_async_search_reuses_completion_and_delta_fetches_all_pages(world, monkeypatch, same_path):
+    runner = pkg(world, "async_runner")
+    calls = []
+
+    class Client:
+        def get(self, path, params=None):
+            calls.append((path, dict(params or {})))
+            if path == "/status":
+                return {"searchStatus": "Complete", "data": [{"changeRequestId": 1}]}
+            return {
+                "total": 3,
+                "data": [{"changeRequestId": params["pageNumber"] + 1}],
+                "extra": "kept",
+            }
+
+    captured = []
+
+    def run(**kw):
+        captured.append(kw["worker_fn"](runner.AsyncJob("j", "test")))
+        return "j"
+
+    monkeypatch.setattr(runner, "submit_async_job", run)
+    runner.poll_qsc_async(
+        Client(),
+        lambda: {"id": "r"},
+        lambda _: "/status",
+        lambda _: "/status" if same_path else "/results",
+        "test",
+    )
+    out = captured[0]
+    assert out.ok
+    if same_path:
+        assert len(calls) == 1
+    else:
+        assert len(out.data["result"]["data"]) == 3
+        assert out.data["result"]["extra"] == "kept"
+        assert [p["pageNumber"] for path, p in calls if path == "/results"] == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "code, body, location, expected",
+    [
+        (201, {}, "", "unknown"),
+        (200, {"standardRequestId": 5}, "", "unknown"),
+        (202, {"standardRequestId": 5}, "", "unknown"),
+        (201, {"standardRequestId": "bad"}, "", "unknown"),
+        (201, {}, "/chipSoftware/standardRequests/5", "created"),
+        (201, {"standardRequestId": 5}, "", "created"),
+    ],
+)
+def test_create_sr_requires_201_and_valid_id_and_marks_missing_cr_unverified(  # noqa: PLR0917
+    world,
+    monkeypatch,
+    code,
+    body,
+    location,
+    expected,
+):
+    ws = pkg(world, "skills.write_skills")
+
+    class Response:
+        status = code
+
+        def __init__(self):
+            self.headers = {"Location": location}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps(body).encode()
+
+    monkeypatch.setattr(ws.net, "open_url", lambda *a, **kw: Response())
+    out = ws._do_create_sr(FakeQsc(), "SP", [11])
+    assert not out.ok
+    assert out.data["submission_status"] == expected
+    assert out.data["verification_status"] in ("unverified", "not_attempted")
+    if expected == "unknown":
+        assert "[created]" not in out.message
+
+
+@pytest.mark.parametrize("ok, available", [(False, True), (True, False), (True, None)])
+def test_diff_download_requires_success_and_explicit_all_available(
+    world, monkeypatch, ok, available
+):
+    mod = pkg(world, "skills.diff_download")
+    monkeypatch.setattr(
+        mod,
+        "release_diff",
+        lambda **kw: SimpleNamespace(
+            ok=ok,
+            data={"target_build": "T", "diff": {"all_available": available}},
+            message="status",
+        ),
+    )
+
+    def forbidden(**kw):
+        pytest.fail("download must not run")
+
+    monkeypatch.setattr(mod, "download_diff", forbidden)
+    assert mod.release_diff_download(5, "B", client=FakeQsc()).message == "status"
+
+
+def test_async_pagination_cap_is_explicit(world, monkeypatch):
+    runner = pkg(world, "async_runner")
+    monkeypatch.setattr(runner, "_MAX_RESULT_ITEMS", 2)
+    captured = []
+
+    def run(**kw):
+        captured.append(kw["worker_fn"](runner.AsyncJob("j", "test")))
+        return "j"
+
+    monkeypatch.setattr(runner, "submit_async_job", run)
+
+    class Client:
+        def get(self, path, params=None):
+            if path == "/status":
+                return {"status": "Complete"}
+            return {"total": 9, "data": [{"changeRequestId": params["pageNumber"]}]}
+
+    runner.poll_qsc_async(
+        Client(), lambda: {"id": "r"}, lambda _: "/status", lambda _: "/results", "test"
+    )
+    out = captured[0]
+    assert out.data["result"]["truncated"] is True
+    assert len(out.data["result"]["data"]) == 2
+    assert "truncated" in out.message
+
+
+def test_unknown_image_status_blocks_even_with_not_fixed_row(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    monkeypatch.setattr(
+        cr,
+        "search_cr_in_build",
+        lambda *a, **kw: SimpleNamespace(
+            ok=True,
+            data={
+                "result": {
+                    "data": [
+                        {"changeRequestId": 11, "crStatus": "Not Fixed"},
+                        {"changeRequestId": 11},
+                    ]
+                }
+            },
+            message="ok",
+        ),
+    )
+    ws = pkg(world, "skills.write_skills")
+    assert ws._search_fixed(FakeQsc(), [11], "B")[0] == {11: "Unknown"}
+
+
+@pytest.mark.parametrize(
+    "row, expected",
+    [
+        ({"crStatus": "Fixed", "status": "Not Fixed"}, "Fixed"),
+        ({}, "Unknown"),
+    ],
+)
+def test_search_display_and_ledger_use_same_status(world, monkeypatch, row, expected):
+    cr = pkg(world, "skills.cr_skills")
+    led = pkg(world, "ledger")
+    monkeypatch.setattr(
+        cr,
+        "get_job_status",
+        lambda _: {
+            "state": "done",
+            "elapsed_s": 1,
+            "description": "search",
+            "kind": "search_cr",
+            "build_id": "B",
+        },
+    )
+    monkeypatch.setattr(
+        cr,
+        "get_job_result",
+        lambda _: SimpleNamespace(
+            ok=True, data={"result": {"data": [{"changeRequestId": 11, **row}]}}
+        ),
+    )
+    batch = []
+    monkeypatch.setattr(led, "upsert_batch", lambda rows, **kw: batch.extend(rows))
+    out = cr.check_async_job("j")
+    assert f"[{expected}]" in out.message
+    assert batch[0]["status"] == expected
+
+
+def test_non_retry_post_network_failure_has_one_attempt(world, monkeypatch):
+    mod = pkg(world, "qsc_client")
+    calls = []
+
+    def fail(*a, **kw):
+        calls.append(1)
+        raise urllib.error.URLError("simulated timeout")
+
+    monkeypatch.setattr(mod.net, "open_url", fail)
+    with pytest.raises(mod.QSCError):
+        mod.QSCClient(api_key="fake-test-key").post("/write", retry=False)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("key", ["data", "changeRequests"])
+def test_partial_search_is_incomplete_without_speculative_paging(world, monkeypatch, key):
+    runner = pkg(world, "async_runner")
+    cr = pkg(world, "skills.cr_skills")
+    ws = pkg(world, "skills.write_skills")
+    captured, calls = [], []
+
+    def run(**kw):
+        captured.append(kw["worker_fn"](runner.AsyncJob("j", "test")))
+        return "j"
+
+    class Client:
+        def get(self, path, params=None):
+            calls.append(path)
+            return {
+                "searchStatus": "Complete",
+                "total": 2,
+                key: [{"changeRequestId": 11, "crStatus": "Not Fixed"}],
+            }
+
+    monkeypatch.setattr(runner, "submit_async_job", run)
+    runner.poll_qsc_async(
+        Client(), lambda: {"id": "r"}, lambda _: "/search/r", lambda _: "/search/r", "search"
+    )
+    out = captured[0]
+    assert calls == ["/search/r"]
+    assert out.data["result"]["truncated"] is True
+    assert out.data["result"]["incomplete"] is True
+    monkeypatch.setattr(cr, "search_cr_in_build", lambda *a, **kw: out)
+    assert ws._search_fixed(Client(), [11], "B")[1]
+    assert cr._search_ledger_batch(out.data["result"], "B")[0]["status"] == "Unknown"
+
+
+@pytest.mark.parametrize(
+    "rows, requested, expected",
+    [
+        ([], None, False),
+        ([("A", "SP_BUILD_DIFF_AVAILABLE")], ["A", "B"], False),
+        ([("A", "SP_BUILD_DIFF_AVAILABLE"), ("A", "SP_BUILD_DIFF_AVAILABLE")], ["A"], False),
+        ([("A", "SP_BUILD_DIFF_AVAILABLE"), ("A", "NOT_AVAILABLE")], ["A"], False),
+        ([("A", "Unknown")], ["A"], False),
+        ([("A", "SP_BUILD_DIFF_AVAILABLE")], ["A"], True),
+        ([("A", "SP_BUILD_DIFF_AVAILABLE")], None, True),
+    ],
+)
+def test_diff_status_requires_unique_requested_evidence(world, rows, requested, expected):
+    cr = pkg(world, "skills.cr_skills")
+
+    class Client:
+        def post(self, *a, **kw):
+            return {"softwareDistroList": [{"distroName": n, "status": s} for n, s in rows]}
+
+    out = cr.get_diff_status("B", "T", requested, client=Client())
+    assert out.data["all_available"] is expected
+    if requested and not expected:
+        assert out.data["availability_issues"]
+        assert "Availability not confirmed" in out.message
+
+
+@pytest.mark.parametrize(
+    "statuses, expected",
+    [
+        (["Unknown", "Not Fixed"], "Unknown"),
+        (["Queued", "Not Fixed"], "Queued"),
+        (["NotApplicable", "Not Fixed"], "NotApplicable"),
+        (["Fixed", "Not Fixed"], "Not Fixed"),
+        (["Fixed", "Fixed"], "Fixed"),
+        (["strange", "Fixed"], "Unknown"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [True, False])
+def test_multi_image_verdict_shared_by_display_ledger_and_write(
+    world, monkeypatch, statuses, expected, reverse
+):
+    cr = pkg(world, "skills.cr_skills")
+    ws = pkg(world, "skills.write_skills")
+    rows = [{"changeRequestId": 11, "crStatus": s} for s in statuses]
+    if reverse:
+        rows.reverse()
+    raw = {"data": rows}
+    assert cr.aggregate_cr_search_statuses(rows) == {11: expected}
+    assert cr._interpret_cr_search_result(raw).count("CR 11") == 1
+    assert f"[{expected}]" in cr._interpret_cr_search_result(raw)
+    assert cr._search_ledger_batch(raw, "B") == [{"cr_id": 11, "build_id": "B", "status": expected}]
+    monkeypatch.setattr(
+        cr,
+        "search_cr_in_build",
+        lambda *a, **kw: SimpleNamespace(ok=True, data={"result": raw}, message="ok"),
+    )
+    assert ws._search_fixed(FakeQsc(), [11], "B") == ({11: expected}, "")
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_create_sr_retains_rejected_readback_without_claiming_delivery(world, monkeypatch, extra):
+    ws = pkg(world, "skills.write_skills")
+    detail = {
+        "status": "Rejected",
+        "changeRequests": [{"changeRequestNumber": 11, "status": "Rejected"}],
+    }
+    if extra:
+        detail["changeRequests"].append({"changeRequestNumber": 12, "status": "Accepted"})
+
+    class Response:
+        status = 201
+
+        def __init__(self):
+            self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"standardRequestId": 5}'
+
+    class Client(FakeQsc):
+        def get(self, *a, **kw):
+            return detail
+
+    monkeypatch.setattr(ws.net, "open_url", lambda *a, **kw: Response())
+    out = ws._do_create_sr(Client(), "SP", [11])
+    assert out.data["submission_status"] == "created"
+    assert out.data["verification_status"] == ("unverified" if extra else "cr_list_matches")
+    assert out.ok is not extra
+    assert out.data["status"] == "Rejected"
+    assert out.data["crs"][0]["status"] == "Rejected"
+    assert out.data["read_back"] == detail
+    assert "does not prove acceptance or delivery" in out.message
+    assert "Rejected CRs do not negate SR creation" in out.message
+
+
+@pytest.mark.parametrize("slow_stage", ["submit", "page"])
+def test_async_deadline_includes_submit_and_checks_after_page(world, monkeypatch, slow_stage):
+    runner = pkg(world, "async_runner")
+    clock, captured, calls = [0.0], [], []
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+
+    def run(**kw):
+        captured.append(kw["worker_fn"](runner.AsyncJob("j", "test")))
+        return "j"
+
+    def submit():
+        if slow_stage == "submit":
+            clock[0] = 2.0
+        return {"id": "r"}
+
+    class Client:
+        def get(self, path, params=None):
+            calls.append((path, dict(params or {})))
+            if path == "/status":
+                return {"status": "Complete"}
+            if params["pageNumber"] == 1:
+                clock[0] = 2.0
+            return {"total": 3, "data": [{"changeRequestId": params["pageNumber"]}]}
+
+    monkeypatch.setattr(runner, "submit_async_job", run)
+    runner.poll_qsc_async(
+        Client(), submit, lambda _: "/status", lambda _: "/results", "test", max_wait=1
+    )
+    if slow_stage == "submit":
+        assert not calls
+        assert not captured[0].ok
+        assert "timed out" in captured[0].message
+    else:
+        assert captured[0].data["result"]["incomplete"] is True
+        assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"changeRequestId": 2}],
+        [{"area": "WLAN"}],
+        [None],
+        [{"changeRequestId": 1}, {"changeRequestId": 1}],
+    ],
+)
+def test_cr_details_reject_wrong_missing_and_duplicate_ids(world, rows):
+    class Client:
+        def post(self, *a, **kw):
+            return {"crDetails": rows}
+
+    result = pkg(world, "skills.st_skills").get_cr_details([1], client=Client())
+    assert not result.ok
+
+
+def test_cr_details_only_show_actual_fields_and_do_not_substitute_area_for_subsystem(world):
+    class Client:
+        def post(self, *a, **kw):
+            return {
+                "crDetails": [
+                    {
+                        "changeRequestId": 1,
+                        "area": "WLAN",
+                        "status": "",
+                        "severity": None,
+                        "problemDescription": "full problem",
+                    }
+                ]
+            }
+
+    result = pkg(world, "skills.st_skills").get_cr_details([1], client=Client())
+    assert result.ok
+    assert result.data["crs"] == [
+        {"changeRequestId": 1, "area": "WLAN", "problemDescription": "full problem"}
+    ]
+    for absent in ("Title:", "Status:", "Severity:", "Subsystem:", "not returned"):
+        assert absent not in result.message
+
+
+def test_cr_details_can_show_an_extra_field_if_it_is_really_returned(world):
+    class Client:
+        def post(self, *a, **kw):
+            return {
+                "crDetails": [{"changeRequestId": 1, "title": "real title", "status": "Accepted"}]
+            }
+
+    result = pkg(world, "skills.st_skills").get_cr_details([1], client=Client())
+    assert (
+        result.ok and "Title: real title" in result.message and "Status: Accepted" in result.message
+    )
+
+
+def test_cr_details_partial_batch_reports_missing_ids_not_missing_optional_fields(world):
+    class Client:
+        def post(self, *a, **kw):
+            return {"crDetails": [{"changeRequestId": 1, "changeDescription": "change"}]}
+
+    result = pkg(world, "skills.st_skills").get_cr_details([1, 2], client=Client())
+    assert not result.ok and result.data["missing_cr_ids"] == [2]
+    assert "CR 1" in result.message and "[2]" in result.message
+    assert "not returned" not in result.message
+
+
+def test_cr_display_instructions_require_original_values_without_extra_status_explanation(world):
+    prompt = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
+    assert "Preserve CR field values verbatim in their original language" in prompt
+    assert "Translate only if the user explicitly requests" in prompt
+    assert 'Do not append an unsolicited "About status"' in prompt
+    description = world.sink.tools["qpm_query"][1]["function"]["description"]
+    assert "verbatim in their original language" in description
+    assert "Do not append an unsolicited" in description
+
+
+def test_cr_detail_preserves_repeated_english_content_exactly(world):
+    original = "If NR response recevied with other IE's then return status as Failure"
+    change = "Removed adding status when unknown IE received along with NR IE"
+
+    class Client:
+        def post(self, *a, **kw):
+            return {
+                "crDetails": [
+                    {
+                        "changeRequestId": 3763068,
+                        "problemDescription": original,
+                        "problemScenario": original,
+                        "changeDescription": change,
+                    }
+                ]
+            }
+
+    result = pkg(world, "skills.st_skills").get_cr_details([3763068], client=Client())
+    assert result.ok
+    assert result.message.count(original) == 2  # never substituted with 'same as above'
+    assert change in result.message
+    assert "Status:" not in result.message and "About status" not in result.message

@@ -13,11 +13,10 @@ Covers:
   S09  CR differences between two builds (POST /changeRequests/delta, async)
   S10  known issues of a version (POST /knownIssues, async)
 
-All three skills are asynchronous:
-  - they return a job_id at once (SkillResult.data["job_id"])
-  - a background thread polls every 30 s
-  - async_runner.get_job_status(job_id) reports the progress
-  - async_runner.get_job_result(job_id) returns the result
+All three skills use a background worker polling every >= 30 s.
+The qpm_query entry point forces search_cr to wait within one tool call and return
+only its final result (or failure/timeout/stop), without model check_job polling.
+Delta / knownIssues still return a job_id at once for later check_job lookups.
 
 How the chat uses it
 --------------------
@@ -39,6 +38,7 @@ from __future__ import annotations
 
 from .. import log
 from ..async_runner import (
+    GLOBAL_DEADLINE_S,
     STATE_DONE,
     STATE_FAILED,
     get_job_result,
@@ -164,7 +164,14 @@ def get_build_delta(
             data=final.data,
             message=(
                 f"Build comparison finished: {old_build} -> {new_build}\n"
-                f"{total} CR difference(s):\n" + _format_cr_list(crs) + diff_note
+                f"{total} CR difference(s):\n"
+                + _format_cr_list(crs)
+                + (
+                    f"\n[truncated] {result_data.get('truncation_reason')}"
+                    if result_data.get("truncated")
+                    else ""
+                )
+                + diff_note
             ),
         )
 
@@ -272,7 +279,13 @@ def get_known_issues(
             data=final.data,
             message=(
                 f"Known-issues lookup finished: {software_product_name}\n"
-                f"{total} known issue(s) ({status_summary}):\n" + _format_cr_list(issues)
+                f"{total} known issue(s) ({status_summary}):\n"
+                + _format_cr_list(issues)
+                + (
+                    f"\n[truncated] {result_data.get('truncation_reason')}"
+                    if result_data.get("truncated")
+                    else ""
+                )
             ),
         )
 
@@ -294,6 +307,8 @@ def get_known_issues(
 # ------------------------------------------------------------------------------
 # S08 - is a CR in a build (search; permission-limited)
 # ------------------------------------------------------------------------------
+SEARCH_MAX_WAIT_S = GLOBAL_DEADLINE_S  # search-only budget; delta/knownIssues remain 600 s
+
 # The four CR inclusion verdicts
 _CR_STATUS_FIXED = "Fixed"  # the fix is already in the target build
 _CR_STATUS_NOT_FIXED = "Not Fixed"  # not included; it may be requested
@@ -313,6 +328,51 @@ _CR_STATUS_ACTIONS = {
         "Without a clear verdict an existing judgment is not overwritten."
     ),
 }
+
+
+def cr_search_status(cr: dict) -> str:
+    """One verdict for display, ledger and write checks; absent evidence is Unknown."""
+    status = cr.get("crStatus") or cr.get("status")
+    if status is None or status == "":
+        included = cr.get("isIncluded")
+        return ("Fixed" if included else "Not Fixed") if type(included) is bool else "Unknown"
+    if status in ("Included", "included"):
+        return "Fixed"
+    if status in ("NotIncluded", "not_included"):
+        return "Not Fixed"
+    return status if isinstance(status, str) else "Unknown"
+
+
+def aggregate_cr_search_statuses(rows: list[dict]) -> dict[int, str]:
+    """Aggregate image evidence per CR, independent of row order, fail closed."""
+    grouped: dict[int, list[str]] = {}
+    for row in rows:
+        cid = row.get("changeRequestId") or row.get("crNumber")
+        if str(cid).isdigit():
+            grouped.setdefault(int(cid), []).append(cr_search_status(row))
+    result = {}
+    for cid, statuses in grouped.items():
+        if any(s not in {"Fixed", "Not Fixed", "Queued", "NotApplicable"} for s in statuses):
+            result[cid] = "Unknown"
+        elif "Queued" in statuses:
+            result[cid] = "Queued"
+        elif "NotApplicable" in statuses:
+            result[cid] = "NotApplicable"
+        else:
+            result[cid] = "Fixed" if all(s == "Fixed" for s in statuses) else "Not Fixed"
+    return result
+
+
+def _search_ledger_batch(result_data: dict, build_id: str) -> list[dict]:
+    """Never persist definitive verdicts from an incomplete image collection."""
+    rows = result_data.get("changeRequests") or result_data.get("data") or []
+    statuses = aggregate_cr_search_statuses(rows)
+    incomplete = result_data.get("truncated") or result_data.get("incomplete")
+    return [
+        {"cr_id": cid, "build_id": build_id, "status": "Unknown" if incomplete else status}
+        for cid, status in statuses.items()
+        if build_id
+    ]
 
 
 def _interpret_cr_search_result(result_data: dict) -> str:
@@ -336,19 +396,10 @@ def _interpret_cr_search_result(result_data: dict) -> str:
         return "  (no result)"
 
     lines = []
-    for cr in crs:
-        cid = cr.get("changeRequestId") or cr.get("crNumber") or "?"
-        # The API may return a status field or isIncluded
+    for cid, verdict in aggregate_cr_search_statuses(crs).items():
         status = (
-            cr.get("crStatus")
-            or cr.get("status")
-            or (_CR_STATUS_FIXED if cr.get("isIncluded") else _CR_STATUS_NOT_FIXED)
+            "Unknown" if result_data.get("truncated") or result_data.get("incomplete") else verdict
         )
-        # Normalise the known aliases
-        if status in ("Included", "included", "true", True):
-            status = _CR_STATUS_FIXED
-        elif status in ("NotIncluded", "not_included", "false", False):
-            status = _CR_STATUS_NOT_FIXED
 
         action = _CR_STATUS_ACTIONS.get(status, f"Status: {status}; please confirm by hand.")
         icon = {
@@ -383,6 +434,8 @@ def search_cr_in_build(
     Arguments:
         cr_ids   : list of CR numbers (at most 20)
         build_id : the target build ID
+        wait     : the extension tool forces True; scripts may opt into background mode.
+                   Cooperative 1800 s worker budget + 30 s wait grace; not an infinite wait.
 
     Shape of data.result when done:
         {
@@ -427,14 +480,14 @@ def search_cr_in_build(
         description=description,
         kind="search_cr",
         build_id=build_id,
-        poll_interval=ASYNC_POLL_INTERVAL,
-        max_wait=ASYNC_MAX_WAIT,
+        poll_interval=max(30, ASYNC_POLL_INTERVAL),
+        max_wait=SEARCH_MAX_WAIT_S,
     )
 
     if wait:
-        final = wait_for_job(job_id, timeout=ASYNC_MAX_WAIT + 30)
+        final = wait_for_job(job_id, timeout=SEARCH_MAX_WAIT_S + 30)
         if final is None:
-            return _err(f"Timed out waiting (job_id: {job_id})")
+            return _err("CR search timed out waiting for its final result. Check QPM by hand.")
         if not final.ok:
             return final
         result_data = final.data.get("result", {})
@@ -444,17 +497,7 @@ def search_cr_in_build(
         try:
             from .. import ledger as _ledger
 
-            cr_entries = result_data.get("changeRequests") or result_data.get("data") or []
-            batch = [
-                {
-                    "cr_id": int(cr.get("changeRequestId", 0)),
-                    "build_id": build_id,
-                    "status": cr.get("status")
-                    or (_ledger.STATUS_FIXED if cr.get("isIncluded") else _ledger.STATUS_NOT_FIXED),
-                }
-                for cr in cr_entries
-                if cr.get("changeRequestId")
-            ]
+            batch = _search_ledger_batch(result_data, build_id)
             if batch:
                 _ledger.upsert_batch(batch, source="search_cr_in_build", job_id=job_id)
         except Exception as exc:  # noqa: BLE001 - a ledger write failure must not affect the main flow
@@ -463,7 +506,12 @@ def search_cr_in_build(
         return SkillResult(
             ok=True,
             data=final.data,
-            message=(f"CR inclusion check finished (target build: {build_id}):\n" + conclusion),
+            message=(f"CR inclusion check finished (target build: {build_id}):\n" + conclusion)
+            + (
+                f"\n[truncated] {result_data.get('truncation_reason')}"
+                if result_data.get("truncated")
+                else ""
+            ),
         )
 
     return SkillResult(
@@ -533,23 +581,8 @@ def check_async_job(job_id: str) -> SkillResult:
             try:
                 from .. import ledger as _ledger
 
-                cr_entries = raw.get("changeRequests") or crs
-                # The build the job asked about is stored on the job itself
-                build_id_hint = job_build_id
-                batch = [
-                    {
-                        "cr_id": int(cr.get("changeRequestId", 0)),
-                        "build_id": cr.get("buildId") or build_id_hint,
-                        "status": cr.get("status")
-                        or (
-                            _ledger.STATUS_FIXED
-                            if cr.get("isIncluded")
-                            else _ledger.STATUS_NOT_FIXED
-                        ),
-                    }
-                    for cr in cr_entries
-                    if cr.get("changeRequestId") and (cr.get("buildId") or build_id_hint)
-                ]
+                # Aggregate all image rows against the requested target, not integrating builds.
+                batch = _search_ledger_batch(raw, job_build_id)
                 if batch:
                     _ledger.upsert_batch(batch, source="check_async_job", job_id=job_id)
             except Exception as exc:  # noqa: BLE001 - a ledger write failure must not affect the main flow
@@ -560,7 +593,13 @@ def check_async_job(job_id: str) -> SkillResult:
             data=result.data,
             message=(
                 f"Job {job_id} finished (took {elapsed}s): {desc}\n"
-                f"{total} result(s):\n" + _format_cr_list(crs)
+                f"{total} result(s):\n"
+                + (
+                    _interpret_cr_search_result(raw)
+                    if job_kind == "search_cr"
+                    else _format_cr_list(crs)
+                )
+                + (f"\n[truncated] {raw.get('truncation_reason')}" if raw.get("truncated") else "")
             ),
         )
 
@@ -604,6 +643,9 @@ def get_diff_status(
 ) -> SkillResult:
     """
     Tell whether the diff package between two builds can be downloaded.
+
+    Legacy diffStatus endpoint/fields: absent from the current Usage Guide and
+    pending verification; this port does not claim official API support.
 
     A required check before downloading: Qualcomm generates diff packages asynchronously,
     and only SP_BUILD_DIFF_AVAILABLE means it can be downloaded.
@@ -658,9 +700,10 @@ def get_diff_status(
         raw_distros = [{"distroName": "default", "status": raw_distros}]
 
     distros = []
-    for d in raw_distros if isinstance(raw_distros, list) else [raw_distros]:
+    for item in raw_distros if isinstance(raw_distros, list) else [raw_distros]:
+        d = item if isinstance(item, dict) else {}
         name = d.get("distroName") or d.get("name") or "unknown"
-        status = d.get("status") or d.get("diffStatus") or _DIFF_NOT_AVAILABLE
+        status = d.get("status") or d.get("diffStatus") or "Unknown"
         distros.append(
             {
                 "distroName": name,
@@ -670,8 +713,8 @@ def get_diff_status(
         )
 
     # If the reply has no distro list at all (the API returned one status string)
-    if not distros:
-        top_status = resp.get("status") or resp.get("diffStatus") or str(resp)
+    if not distros and (resp.get("status") or resp.get("diffStatus")):
+        top_status = resp.get("status") or resp.get("diffStatus")
         distros = [
             {
                 "distroName": "default",
@@ -680,7 +723,20 @@ def get_diff_status(
             }
         ]
 
-    all_available = all(d["available"] for d in distros)
+    availability_issues = []
+    if distro_names:
+        for name in dict.fromkeys(distro_names):
+            matches = [d for d in distros if d["distroName"] == name]
+            if not matches:
+                availability_issues.append(f"{name}: missing from response")
+            elif len(matches) != 1:
+                availability_issues.append(f"{name}: duplicate/ambiguous response")
+            elif not matches[0]["available"]:
+                availability_issues.append(
+                    f"{name}: not explicitly AVAILABLE ({matches[0]['status']})"
+                )
+    all_available = bool(distros) and all(d["available"] for d in distros)
+    all_available = all_available and not availability_issues
 
     # Build the summary
     status_icon = {
@@ -702,6 +758,10 @@ def get_diff_status(
         }.get(d["status"], d["status"])
         lines.append(f"  {icon} {d['distroName']}: {action}")
 
+    if availability_issues:
+        lines.append("\nAvailability not confirmed: " + "; ".join(availability_issues))
+    elif not distros:
+        lines.append("\nAvailability unknown: no distro status returned.")
     if all_available:
         lines.append("\nEvery distro can be downloaded; call get_download_link for the addresses.")
     elif any(d["status"] == _DIFF_IN_PROGRESS for d in distros):
@@ -719,6 +779,7 @@ def get_diff_status(
             "target_build": target_build,
             "distros": distros,
             "all_available": all_available,
+            "availability_issues": availability_issues,
         },
         message="\n".join(lines),
     )

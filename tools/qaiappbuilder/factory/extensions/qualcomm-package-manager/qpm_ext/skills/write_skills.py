@@ -14,7 +14,7 @@ Covers the writes of the QSC Public API:
 
 Every write has two stages:
   1. prepare_xxx() -> returns the confirmation text (SkillResult.data["confirm_token"])
-  2. the user clicks Confirm in the Submit SR dialog -> confirm_gate.execute(token) runs it
+  2. Confirm in the Request CR delivery dialog -> confirm_gate.execute(token)
 
 Verification after the write
 ----------------------------
@@ -29,12 +29,13 @@ from __future__ import annotations
 import json as _json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .. import confirm_gate as cg, net
 from ..config import QSC_BASE_URL
 from ..qsc_client import QSCClient, QSCError, get_client
-from .st_skills import SkillResult, _err, _handle_qsc_error
+from .st_skills import SkillResult, _err
 
 
 # ------------------------------------------------------------------------------
@@ -63,7 +64,7 @@ def _st_cr_ids(resp) -> set[int]:
 
 def _verify_cr_not_in_sr(client: QSCClient, sr_id: int, cr_ids: list[int]) -> list[int]:
     """
-    Check which of the CRs are already in the SR (to avoid adding them twice).
+    Check which of the CRs are already in the ST (to avoid adding them twice).
     A failed lookup raises: "unknown" must never be mistaken for "none of them exist".
     """
     try:
@@ -72,7 +73,7 @@ def _verify_cr_not_in_sr(client: QSCClient, sr_id: int, cr_ids: list[int]) -> li
         return [cid for cid in cr_ids if cid in existing]
     except QSCError as e:
         raise RuntimeError(
-            f"Could not verify the current CR list of SR {sr_id}; the write was stopped: {e}"
+            f"Could not verify the current CR list of ST {sr_id}; the write was stopped: {e}"
         ) from e
 
 
@@ -101,7 +102,7 @@ _ADD_CR_BATCH_SIZE = 30
 
 
 # ------------------------------------------------------------------------------
-# S11 - add CRs to an SR (two stages)
+# S11 - add CRs to an ST (two stages)
 # ------------------------------------------------------------------------------
 def _search_fixed(client, cr_ids, base_build):
     """
@@ -111,7 +112,7 @@ def _search_fixed(client, cr_ids, base_build):
           human review.
     Returns (status_map, error_message); status_map: {cr_id: crStatus}.
     """
-    from .cr_skills import search_cr_in_build
+    from .cr_skills import aggregate_cr_search_statuses, search_cr_in_build
 
     allst = {}
     for i in range(0, len(cr_ids), 20):  # search takes at most 20 CRs per call
@@ -119,35 +120,29 @@ def _search_fixed(client, cr_ids, base_build):
         res = search_cr_in_build(chunk, base_build, wait=True, client=client)
         if not res.ok:
             return {}, f"The CR inclusion check failed: {res.message}"
-        rows = ((res.data or {}).get("result") or {}).get("data") or []
-        for row in rows:
-            cid = row.get("changeRequestId")
-            if cid:
-                allst.setdefault(int(cid), []).append(
-                    row.get("crStatus") or row.get("status") or ""
-                )
-    # One CR can come back as several rows (per image): it is Fixed only when every row is Fixed
-    # (otherwise the first non-Fixed status wins)
-    status = {}
-    for cid, sts in allst.items():
-        status[cid] = (
-            "Fixed" if all(x == "Fixed" for x in sts) else next(x for x in sts if x != "Fixed")
-        )
-    return status, ""
+        result = (res.data or {}).get("result") or {}
+        if result.get("truncated") or result.get("incomplete"):
+            return {}, "The CR inclusion result was truncated; submission stopped."
+        rows = result.get("data") or result.get("changeRequests") or []
+        allst.update(aggregate_cr_search_statuses(rows))
+    return allst, ""
 
 
-def prepare_add_cr_to_sr(
-    sr_id: int,
-    cr_ids: list[int],
+def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
+    sr_id: int | None = None,
+    cr_ids: list[int] | None = None,
     client: QSCClient | None = None,
     base_build: str | None = None,
     conversation_id: str = "",
+    *,
+    st_id: int | None = None,
 ) -> SkillResult:
     """
-    S11 stage one: prepare adding CRs to an SR and return the confirmation text.
+    S11 stage one: prepare adding CRs to an ST and return the confirmation text.
 
     Arguments:
-        sr_id  : Standard Request ID
+        st_id  : Service Request / Service Task ID (not a Standard Request ID)
+        sr_id  : legacy alias for st_id only
         cr_ids : the CR IDs to add
                  at most 30 per batch (a hard QSC API limit);
                  more are split automatically, every batch registers its own confirm_token and is
@@ -158,12 +153,17 @@ def prepare_add_cr_to_sr(
           "confirm_token": "a3b2c1",   # used by confirm_add_cr_to_sr()
           "sr_id": "<SR_ID>",
           "cr_ids": ["<CR_ID>"],
-          "already_in_sr": [],         # CRs already in the SR (skipped)
+          "already_in_sr": [],         # CRs already in the ST (skipped)
           "to_add": ["<CR_ID>"],       # CRs that will really be added
           "batch_index": 0,            # the current batch (0-based)
           "batch_total": 1,            # number of batches
         }
     """
+    if st_id is not None and sr_id is not None and int(st_id) != int(sr_id):
+        return _err("Conflicting st_id and legacy sr_id; use the Service Task ID.")
+    sr_id = st_id if st_id is not None else sr_id
+    if not sr_id:
+        return _err("st_id (Service Request / Task ID) is required, not a Standard Request ID.")
     if not cr_ids:
         return _err("The CR list must not be empty.")
 
@@ -196,14 +196,20 @@ def prepare_add_cr_to_sr(
     if not cr_ids:
         return SkillResult(
             ok=True,
-            data={"sr_id": sr_id, "fixed": fixed_ids, "to_add": [], "status": status_map},
+            data={
+                "st_id": sr_id,
+                "sr_id": sr_id,
+                "fixed": fixed_ids,
+                "to_add": [],
+                "status": status_map,
+            },
             message=(
                 "Every CR is already Fixed in the baseline; nothing to add:\n"
                 + "\n".join(f"  - CR {cid}" for cid in fixed_ids)
             ),
         )
 
-    # Which CRs are already in the SR?
+    # Which CRs are already in the ST?
     try:
         already_in_sr = _verify_cr_not_in_sr(c, sr_id, cr_ids)
     except RuntimeError as e:
@@ -213,9 +219,15 @@ def prepare_add_cr_to_sr(
     if not to_add:
         return SkillResult(
             ok=True,
-            data={"sr_id": sr_id, "cr_ids": cr_ids, "already_in_sr": already_in_sr, "to_add": []},
+            data={
+                "st_id": sr_id,
+                "sr_id": sr_id,
+                "cr_ids": cr_ids,
+                "already_in_sr": already_in_sr,
+                "to_add": [],
+            },
             message=(
-                f"Every CR is already in SR {sr_id}; nothing to add:\n"
+                f"Every CR is already in ST {sr_id}; nothing to add:\n"
                 + "\n".join(f"  - CR {cid}" for cid in already_in_sr)
             ),
         )
@@ -249,7 +261,7 @@ def prepare_add_cr_to_sr(
         )
     if already_in_sr:
         skip_note = (
-            "\n\n> [info] These CRs are already in the SR and will be skipped:\n"
+            "\n\n> [info] These CRs are already in the ST and will be skipped:\n"
             + "\n".join(f">   - CR {cid}" for cid in already_in_sr)
         )
 
@@ -263,7 +275,7 @@ def prepare_add_cr_to_sr(
         )
 
     summary = (
-        f"**Target SR**: `{sr_id}`\n\n"
+        f"**Target ST**: `{sr_id}`\n\n"
         f"**CRs to add** (batch {batch_idx + 1}/{batch_total}, {len(batch)} CR(s)):\n"
         + "\n".join(cr_lines)
         + skip_note
@@ -277,7 +289,7 @@ def prepare_add_cr_to_sr(
 
     ctx = cg.prepare(
         operation=(
-            f"Add CRs to SR {sr_id} (batch {batch_idx + 1}/{batch_total}, {len(batch)} CR(s))"
+            f"Add CRs to ST {sr_id} (batch {batch_idx + 1}/{batch_total}, {len(batch)} CR(s))"
         ),
         summary=summary,
         execute_fn=_execute,
@@ -288,6 +300,7 @@ def prepare_add_cr_to_sr(
         ok=True,
         data={
             "confirm_token": ctx.token,
+            "st_id": sr_id,
             "sr_id": sr_id,
             "cr_ids": cr_ids,
             "already_in_sr": already_in_sr,
@@ -305,7 +318,7 @@ _VERIFY_RETRY_WAIT = 5  # seconds between retries
 _VERIFY_MAX_RETRIES = 3  # maximum number of retries
 
 
-def _do_add_cr_to_sr(
+def _do_add_cr_to_sr(  # noqa: PLR0912 - independent submission and verification outcomes
     client: QSCClient,
     sr_id: int,
     cr_ids: list[int],
@@ -332,9 +345,56 @@ def _do_add_cr_to_sr(
         resp = client.post(
             f"/chipSoftware/serviceRequests/{sr_id}/changeRequests",
             body={"changeRequestIds": cr_ids},
+            retry=False,
         )
     except QSCError as e:
-        return _handle_qsc_error(e, f"adding CRs to SR {sr_id}")
+        return SkillResult(
+            ok=False,
+            data={
+                "st_id": sr_id,
+                "submission_status": "unknown",
+                "verification_status": "not_attempted",
+            },
+            message=f"Adding CRs to ST {sr_id}: {e}. Submission outcome unknown; "
+            "check QSC before resubmitting. No automatic retry was made.",
+        )
+
+    items = resp.get("changeRequests") if isinstance(resp, dict) else None
+    by_id = {}
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                cid = item.get("changeRequestId")
+                if str(cid).isdigit():
+                    by_id.setdefault(int(cid), []).append(item)
+    failed = {}
+    unknown = []
+    for cid in cr_ids:
+        matches = by_id.get(cid, [])
+        errors = [item.get("error") for item in matches if item.get("error") is not None]
+        if errors:
+            failed[cid] = errors
+        elif len(matches) != 1 or "error" not in matches[0] or not matches[0].get("message"):
+            unknown.append(cid)
+    submission_status = "failed" if failed else "unknown" if unknown else "accepted"
+    submission_data = {
+        "st_id": sr_id,
+        "sr_id": sr_id,
+        "cr_ids": cr_ids,
+        "resp": resp,
+        "submission_status": submission_status,
+        "failed": failed,
+        "unknown": unknown,
+        "verification_status": "not_attempted",
+    }
+    if failed or unknown:
+        return SkillResult(
+            ok=False,
+            data=submission_data,
+            message=f"ST {sr_id} submission status: {submission_status}. "
+            f"Explicit item failures: {failed}; unknown/missing items: {unknown}. "
+            "The POST response is not proof of delivery. Check QSC; do not resubmit automatically.",
+        )
 
     # -- Verify after the write: wait + retry, check that the CRs were stored ----
     # First wait: Qualcomm stores asynchronously, so an immediate read-back cannot see it
@@ -363,10 +423,10 @@ def _do_add_cr_to_sr(
     if last_exc and len(missing) == len(cr_ids):
         # Every retry failed on a network error: the verification is inconclusive
         return SkillResult(
-            ok=True,
-            data={"sr_id": sr_id, "cr_ids": cr_ids, "resp": resp},
+            ok=False,
+            data={**submission_data, "verification_status": "unverified"},
             message=(
-                f"[submitted] {len(cr_ids)} CR(s) were submitted to SR {sr_id}.\n"
+                f"[submitted] {len(cr_ids)} CR(s) were submitted to ST {sr_id}.\n"
                 f"[!] The verification read-back through the QSC Public API failed ({last_exc}); "
                 f"the submission is NOT yet verified. Check in QSC later and do not resubmit "
                 f"automatically.\n"
@@ -377,7 +437,7 @@ def _do_add_cr_to_sr(
     if missing:
         return SkillResult(
             ok=False,
-            data={"sr_id": sr_id, "cr_ids": cr_ids, "missing": missing, "resp": resp},
+            data={**submission_data, "missing": missing, "verification_status": "unverified"},
             message=(
                 "[!] The POST was accepted, but the QSC Public API does not yet return these CRs "
                 "in the build list:\n"
@@ -390,7 +450,7 @@ def _do_add_cr_to_sr(
     # -- Everything verified: is there a next batch? ---------------------------
     success_msg = (
         f"[verified] The QSC Public API returned these {len(cr_ids)} CR(s) in the build list of "
-        f"SR {sr_id}:\n" + "\n".join(f"  - CR {cid}" for cid in cr_ids)
+        f"ST {sr_id}:\n" + "\n".join(f"  - CR {cid}" for cid in cr_ids)
     )
 
     all_batches = all_batches or [cr_ids]
@@ -406,9 +466,8 @@ def _do_add_cr_to_sr(
     return SkillResult(
         ok=True,
         data={
-            "sr_id": sr_id,
-            "cr_ids": cr_ids,
-            "resp": resp,
+            **submission_data,
+            "verification_status": "build_list_observed",
             "batch_index": batch_idx,
             "batch_total": len(all_batches),
             "next_batch": all_batches[next_idx] if next_idx < len(all_batches) else [],
@@ -617,38 +676,78 @@ def _do_create_sr(
             ),
         )
 
-    sr_id = data.get("standardRequestId") or (loc.rsplit("/", 1)[-1] if loc else "")
-    # Read back after the write
+    candidate = data.get("standardRequestId") if isinstance(data, dict) else None
+    location_path = urllib.parse.urlparse(loc).path.rstrip("/")
+    sr_id = int(candidate) if type(candidate) in (int, str) and str(candidate).isdigit() else 0
+    if sr_id <= 0 and location_path.startswith("/chipSoftware/standardRequests/"):
+        tail = location_path.removeprefix("/chipSoftware/standardRequests/")
+        sr_id = int(tail) if tail.isdigit() else 0
+    if code != 201 or sr_id <= 0:
+        return SkillResult(
+            ok=False,
+            data={
+                "http_status": code,
+                "resp": data,
+                "submission_status": "unknown",
+                "verification_status": "not_attempted",
+            },
+            message=f"Create SR outcome unknown (HTTP {code}, no validated 201/resource ID). "
+            "Check your Standard Requests before resubmitting; do not retry automatically.",
+        )
+    # Creation confirmed by 201 + ID, CR contents still require read-back.
+    verification_status = "unverified"
     verify = ""
+    read_back = None
+    read_back_status = None
+    read_back_crs = []
     if sr_id:
         try:
             d = client.get(f"/chipSoftware/standardRequests/{sr_id}")
-            got = [
-                x.get("changeRequestNumber") or x.get("changeRequestId")
-                for x in (d.get("changeRequests") or [])
-            ]
-            miss = [c for c in cr_ids if c not in got]
-            verify = f"\nRead-back: status {d.get('status')}, {len(got)} CR(s)" + (
-                f", missing {miss}" if miss else ", matches what was submitted"
+            read_back = d
+            read_back_status = d.get("status")
+            read_back_crs = d.get("changeRequests") or []
+            got = [x.get("changeRequestNumber") or x.get("changeRequestId") for x in read_back_crs]
+            valid_ids = [int(c) for c in got if str(c).isdigit()]
+            miss = sorted(set(cr_ids) - set(valid_ids))
+            extra = sorted(set(valid_ids) - set(cr_ids))
+            matches = not miss and not extra and len(valid_ids) == len(got)
+            verification_status = "cr_list_matches" if matches else "unverified"
+            verify = f"\nRead-back: status {read_back_status}, {len(got)} CR(s)" + (
+                ", CR ID set matches what was submitted"
+                if matches
+                else f", missing {miss}, unexpected {extra} (or invalid CR IDs)"
             )
-        except QSCError as e:
+            verify += "\nCR statuses: " + ", ".join(
+                f"{x.get('changeRequestNumber') or x.get('changeRequestId')}: "
+                f"{x.get('status', 'Unknown')}"
+                for x in read_back_crs
+            )
+        except Exception as e:
             verify = (
                 f"\nRead-back failed: {str(e)[:120]} "
                 "(the SR was created; check it on the QPM web page)"
             )
     return SkillResult(
-        ok=True,
+        ok=verification_status == "cr_list_matches",
         data={
+            "submission_status": "created",
+            "verification_status": verification_status,
             "sr_id": sr_id,
             "http_status": code,
             "software_product": software_product,
             "resp": data,
+            "read_back": read_back,
+            "status": read_back_status,
+            "crs": read_back_crs,
         },
         message=(
             f"[created] Standard Request created (HTTP {code})\nSR ID: **{sr_id}**\nProduct: "
             f"{software_product}\n"
             f"CRs ({len(cr_ids)}): {', '.join(str(c) for c in cr_ids[:8])}"
-            f"{'...' if len(cr_ids) > 8 else ''}" + verify
+            f"{'...' if len(cr_ids) > 8 else ''}"
+            + verify
+            + f"\nVerification: {verification_status} refers only to the read-back CR ID set; "
+            "it does not prove acceptance or delivery. Rejected CRs do not negate SR creation."
         ),
     )
 

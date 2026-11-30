@@ -202,8 +202,9 @@ def release_diff_download(
         st_id=st_id, cr_ids=cr_ids, base_build=base_build, distro_names=distro_names, client=c
     )
     target = (rd.data or {}).get("target_build") if isinstance(rd.data, dict) else None
-    if not target:
-        return rd  # not released yet: nothing to download
+    diff = (rd.data or {}).get("diff") or {}
+    if not rd.ok or not target or diff.get("all_available") is not True:
+        return rd  # fail closed: release AND all diff availability checks must pass
     dd = download_diff(
         st_id=st_id,
         target_build=target,

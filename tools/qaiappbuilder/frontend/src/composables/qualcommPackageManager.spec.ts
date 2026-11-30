@@ -92,7 +92,7 @@ describe("Qualcomm Package Manager quick-start panel", () => {
     const { wrapper, api } = panel();
     await flushPromises();
     expect(wrapper.text()).not.toContain("确认提交到 QSC");
-    expect(wrapper.text()).toContain("提交 SR");
+    expect(wrapper.text()).toContain("申请 CR 交付");
     for (const ex of examples(wrapper)) await ex.trigger("click");
     for (const call of api.sendPrompt.mock.calls) expect(String(call[0])).not.toMatch(/prepare|submit/i);
   });
@@ -276,57 +276,31 @@ describe("Qualcomm Package Manager Settings dialog", () => {
     expect(api.fetch.mock.calls.filter((c: any[]) => c[0] === "key").length).toBe(1);
   });
 
-  it("asks for the e-mail address: label, placeholder and hint", async () => {
+  it("describes the requester identifier without requiring an e-mail", async () => {
     const { wrapper, locale } = settings();
     await flushPromises();
-    const label = wrapper.get('label[for="qpm-set-user"]').text();
-    expect(label).toContain("邮箱");
-    expect(wrapper.get('[data-testid="qpm-set-user"]').attributes("placeholder")).toBe("例如 name@company.com");
-    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("完整邮箱地址");
+    expect(wrapper.get('label[for="qpm-set-user"]').text()).toBe("QSC 用户 ID（可选）");
+    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("用户名或邮箱");
     locale.value = "en";
     await flushPromises();
-    expect(wrapper.get('label[for="qpm-set-user"]').text()).toContain("e-mail address");
-    expect(wrapper.get('[data-testid="qpm-set-user"]').attributes("placeholder")).toBe("e.g. name@company.com");
-    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("full e-mail address");
+    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("user name or an e-mail address");
   });
 
-  it.each(["jingweif", "jing wei@x.com", "a@b", "@x.com", "a@@x.com"])(
-    "warns, without blocking, when %j does not look like an e-mail",
-    async (value) => {
-      const { wrapper, api } = settings();
-      await flushPromises();
-      expect(wrapper.find('[data-testid="qpm-set-user-warn"]').exists()).toBe(false); // empty: no nagging
-      await wrapper.get('[data-testid="qpm-set-user"]').setValue(value);
-      expect(wrapper.get('[data-testid="qpm-set-user-warn"]').text()).toContain("不是邮箱");
-      // only a reminder: the value can still be saved as typed
-      const save = wrapper.get('[data-testid="qpm-set-user-save"]');
-      expect(save.attributes("disabled")).toBeUndefined();
-      await save.trigger("click");
-      await flushPromises();
-      expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: value } });
-    },
-  );
-
-  it.each(["jingweif@qti.qualcomm.com", "  a.b+c@x.co  ", "name@company.com"])(
-    "does not warn for the e-mail %j",
-    async (value) => {
-      const { wrapper } = settings();
-      await flushPromises();
-      await wrapper.get('[data-testid="qpm-set-user"]').setValue(value);
-      expect(wrapper.find('[data-testid="qpm-set-user-warn"]').exists()).toBe(false);
-    },
-  );
-
-  it("Get started also says the user ID is the e-mail address", async () => {
-    const { wrapper } = panel();
+  it.each(["jingweif", "name@company.com"])("accepts %j without an e-mail warning", async (value) => {
+    const { wrapper, api } = settings();
     await flushPromises();
-    expect(wrapper.get('[data-testid="qpm-go-settings"]').text()).toContain("邮箱地址");
+    await wrapper.get('[data-testid="qpm-set-user"]').setValue(value);
+    expect(wrapper.find('[data-testid="qpm-set-user-warn"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
+    await flushPromises();
+    expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: value } });
   });
+
   it("works in English", async () => {
     const { wrapper, locale } = settings();
     locale.value = "en";
     await flushPromises();
-    expect(wrapper.text()).toContain("QSC user ID (your e-mail address, optional)");
+    expect(wrapper.text()).toContain("QSC user ID (optional)");
     expect(wrapper.text()).toContain("Not saved yet");
   });
 });
@@ -344,7 +318,7 @@ const READY = {
 const tid = (id: string) => `[data-testid="${id}"]`;
 
 async function fill(wrapper: any, kind: "add_cr" | "create_sr" = "add_cr") {
-  if (kind === "add_cr") await wrapper.get(tid("qpm-sr-sr_id")).setValue("5");
+  if (kind === "add_cr") await wrapper.get(tid("qpm-sr-st_id")).setValue("5");
   else await wrapper.get(tid("qpm-sr-sp")).setValue("SP.1");
   await wrapper.get(tid("qpm-sr-cr_ids")).setValue("11, 22");
   await wrapper.get(tid("qpm-sr-base_build")).setValue("BASE.1");
@@ -354,10 +328,10 @@ describe("Qualcomm Package Manager Submit SR dialog", () => {
   it("is named Submit SR and has two tabs", async () => {
     const { wrapper, title } = submit();
     await flushPromises();
-    expect(title).toEqual({ en: "Submit SR", "zh-CN": "提交 SR", "zh-TW": "提交 SR" });
-    expect(wrapper.get(tid("qpm-tab-add_cr")).text()).toBe("添加 CR 到已有 SR");
-    expect(wrapper.get(tid("qpm-tab-create_sr")).text()).toBe("创建新 SR");
-    expect(wrapper.find(tid("qpm-sr-sr_id")).exists()).toBe(true);
+    expect(title).toEqual({ en: "Request CR delivery", "zh-CN": "申请 CR 交付", "zh-TW": "申請 CR 交付" });
+    expect(wrapper.get(tid("qpm-tab-add_cr")).text()).toBe("添加 CR 到 ST");
+    expect(wrapper.get(tid("qpm-tab-create_sr")).text()).toBe("创建 SR");
+    expect(wrapper.find(tid("qpm-sr-st_id")).exists()).toBe(true);
     expect(wrapper.find(tid("qpm-sr-sp")).exists()).toBe(false);
   });
 
@@ -366,7 +340,7 @@ describe("Qualcomm Package Manager Submit SR dialog", () => {
     await flushPromises();
     await wrapper.get(tid("qpm-tab-create_sr")).trigger("click");
     expect(wrapper.find(tid("qpm-sr-sp")).exists()).toBe(true);
-    expect(wrapper.find(tid("qpm-sr-sr_id")).exists()).toBe(false);
+    expect(wrapper.find(tid("qpm-sr-st_id")).exists()).toBe(false);
     expect(wrapper.find(tid("qpm-sr-comments")).exists()).toBe(true);
   });
 
@@ -387,7 +361,7 @@ describe("Qualcomm Package Manager Submit SR dialog", () => {
     await flushPromises();
     expect(api.fetch).toHaveBeenCalledWith("write/prepare", {
       method: "POST",
-      body: { kind: "add_cr", base_build: "BASE.1", cr_ids: "11, 22", sr_id: "5" },
+      body: { kind: "add_cr", base_build: "BASE.1", cr_ids: "11, 22", st_id: "5" },
     });
     expect(wrapper.get(tid("qpm-sr-summary")).text()).toContain("CR 11: a title");
     expect(wrapper.find(tid("qpm-sr-confirm")).exists()).toBe(true);
@@ -525,7 +499,7 @@ describe("Qualcomm Package Manager Submit SR dialog", () => {
     const { wrapper, locale } = submit();
     locale.value = "en";
     await flushPromises();
-    expect(wrapper.get(tid("qpm-tab-add_cr")).text()).toBe("Add CRs to an SR");
+    expect(wrapper.get(tid("qpm-tab-add_cr")).text()).toBe("Add CRs to ST");
     expect(wrapper.get(tid("qpm-sr-check")).text()).toBe("Check");
   });
 });

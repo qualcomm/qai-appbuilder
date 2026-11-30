@@ -21,15 +21,13 @@ Design
    "bad parameter" apart, so the layer above can give different advice
    instead of a flat "request failed".
 
-filter syntax (important: the documentation is wrong)
+Filter syntax (pending verification)
 ------------------------------------
-The official Usage Guide shows an equals sign:
-    filter=softwareProduct=<SOFTWARE_PRODUCT>   <- as documented; answers 400 in practice
+The Usage Guide documents repeated filter parameters in field=value format.
+This port retains its previously used colon/comma syntax pending read-only verification
+of this discrepancy; neither syntax is declared universally correct.
 
-The correct syntax uses a colon (from the OpenAPI spec):
-    filter=softwareProduct:<SOFTWARE_PRODUCT>   <- correct
-
-Supported modifiers (from the spec):
+Legacy modifiers retained by this port (not verified here):
     field:value          exact match
     field:value_cnt      contains
     field:value_gt       greater than
@@ -177,7 +175,7 @@ def build_filter(conditions: dict[str, str]) -> str:
     Build the QSC API filter string from a {field: value} dict.
 
     Syntax: field:value, several conditions separated by commas.
-    Note: a colon, not an equals sign (the documentation is wrong; = answers 400).
+    Legacy syntax retained pending verification against documented repeated field=value filters.
 
     Example:
         build_filter({"requester": "<USER_ID>", "softwareProduct": "<SOFTWARE_PRODUCT>"})
@@ -274,6 +272,8 @@ class QSCClient:
         path: str,
         params: dict | None = None,
         body: dict | None = None,
+        *,
+        retry: bool = True,
     ) -> Any:
         """
         Send one HTTP request, retrying with exponential back-off.
@@ -299,7 +299,8 @@ class QSCClient:
         last_exc: QSCError | None = None
         request_start = time.time()  # start of the global deadline clock
 
-        for attempt in range(self._max_retries + 1):
+        max_retries = self._max_retries if retry else 0
+        for attempt in range(max_retries + 1):
             # Deadline check before every attempt
             elapsed = time.time() - request_start
             if elapsed >= _REQUEST_GLOBAL_DEADLINE_S:
@@ -384,7 +385,7 @@ class QSCClient:
                         status_code=status,
                         body=body_text,
                     )
-                    if attempt < self._max_retries:
+                    if attempt < max_retries:
                         time.sleep(wait)
                         continue
                     raise last_exc from e
@@ -403,7 +404,7 @@ class QSCClient:
                         attempt,
                         last_exc.server_text(),
                     )
-                    if attempt < self._max_retries:
+                    if attempt < max_retries:
                         continue
                     raise last_exc from e
 
@@ -425,7 +426,7 @@ class QSCClient:
                     attempt,
                 )
                 last_exc = QSCError(f"Network error: {e.reason}")
-                if attempt < self._max_retries:
+                if attempt < max_retries:
                     continue
                 raise last_exc from e
 
@@ -438,9 +439,16 @@ class QSCClient:
         """Send a GET request."""
         return self._request("GET", path, params=params)
 
-    def post(self, path: str, body: dict | None = None, params: dict | None = None) -> Any:
-        """Send a POST request."""
-        return self._request("POST", path, params=params, body=body or {})
+    def post(
+        self,
+        path: str,
+        body: dict | None = None,
+        params: dict | None = None,
+        *,
+        retry: bool = True,
+    ) -> Any:
+        """Read-only POSTs may retry; writes must explicitly use retry=False."""
+        return self._request("POST", path, params=params, body=body or {}, retry=retry)
 
     # -- paging ----------------------------------------------------------------
 
@@ -521,12 +529,12 @@ class QSCClient:
         deadline = time.time() + max_wait
         while time.time() < deadline:
             status_resp = self.get(status_path)
-            status = (status_resp.get("status") or "").upper()
+            status = (status_resp.get("searchStatus") or status_resp.get("status") or "").upper()
 
-            if status == "COMPLETED":
-                return self.get(result_path)
+            if status in ("COMPLETE", "COMPLETED"):
+                return status_resp if status_path == result_path else self.get(result_path)
 
-            if status == "FAILED":
+            if status in ("FAILED", "DELETED"):
                 raise QSCError(
                     f"The async job failed. Status response: {status_resp}",
                     body=json.dumps(status_resp),

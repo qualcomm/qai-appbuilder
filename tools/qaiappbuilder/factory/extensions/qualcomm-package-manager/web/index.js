@@ -115,7 +115,6 @@ export function activate(api) {
   const root = { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" };
   // The SSH dialog's form look: small secondary labels over the app's own `config-input`.
   const labelStyle = { fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontWeight: 500 };
-  const looksLikeEmail = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(value).trim());
   const btnStyle = { flex: "0 0 auto", padding: "var(--space-2) var(--space-4)" };
   // A link opens in the system browser: the desktop shell sends every non-app http(s)
   // link there (and a browser tab does it by itself), so a plain <a target=_blank> is enough.
@@ -190,8 +189,8 @@ export function activate(api) {
                 "div",
                 { style: { margin: "6px 0" }, "data-testid": "qpm-go-settings" },
                 tr(
-                  "点输入框下面的“设置”按钮，粘贴 key 并保存。需要列出你自己的 Standard Request 时，也在那里填 QSC 用户 ID（填你的邮箱地址）。",
-                  "Click the \"Settings\" button under the chat box, paste the key and save it. To list your own Standard Requests, enter your QSC user ID there too (your e-mail address).",
+                  "点输入框下面的“设置”按钮，粘贴 key 并保存。需要列出你自己的 Standard Request 时，也在那里填 QSC 用户 ID。",
+                  "Click the \"Settings\" button under the chat box, paste the key and save it. To list your own Standard Requests, enter your QSC user ID there too.",
                 ),
               ),
               h(
@@ -233,8 +232,8 @@ export function activate(api) {
               "div",
               { style: muted },
               tr(
-                "它不能创建 CR，也不能发布版本。要把 CR 加到请求或创建 Standard Request，请点输入框下面的“提交 SR”，在弹窗里填写、检查并确认；助手自己不能提交。",
-                "It cannot create a CR or publish a release. To add CRs to a request or create a Standard Request, click \"Submit SR\" under the chat box and fill in, check and confirm there; the assistant cannot submit anything itself.",
+                "它不能创建 CR，也不能发布版本。要把 CR 加到 Service Task 或创建 Standard Request，请点输入框下面的“申请 CR 交付”，在弹窗里填写、检查并确认；助手自己不能提交。",
+                "It cannot create a CR or publish a release. To add CRs to a Service Task or create a Standard Request, click \"Request CR delivery\" under the chat box and fill in, check and confirm there; the assistant cannot submit anything itself.",
               ),
             ),
           ]);
@@ -248,18 +247,18 @@ export function activate(api) {
   // The only way to change QSC. Form -> "Check" (the extension asks QSC; nothing is sent)
   // -> the result and a summary -> "Confirm" sends it. The assistant has no part in this.
   const KINDS = [
-    { id: "add_cr", label: () => tr("添加 CR 到已有 SR", "Add CRs to an SR") },
-    { id: "create_sr", label: () => tr("创建新 SR", "Create an SR") },
+    { id: "add_cr", label: () => tr("添加 CR 到 ST", "Add CRs to ST") },
+    { id: "create_sr", label: () => tr("创建 SR", "Create SR") },
   ];
 
   api.panel({
     id: "submit",
-    title: { en: "Submit SR", "zh-CN": "提交 SR", "zh-TW": "提交 SR" },
+    title: { en: "Request CR delivery", "zh-CN": "申请 CR 交付", "zh-TW": "申請 CR 交付" },
     component: {
       name: "QpmSubmitSr",
       setup() {
         const kind = ref("add_cr");
-        const form = reactive({ sr_id: "", sp: "", family: "", cr_ids: "", base_build: "", comments: "" });
+        const form = reactive({ st_id: "", sp: "", family: "", cr_ids: "", base_build: "", comments: "" });
         const busy = ref(false);
         const error = ref("");
         const checked = ref(null); // the answer of write/prepare while there is something to confirm
@@ -281,7 +280,7 @@ export function activate(api) {
           base_build: form.base_build,
           cr_ids: form.cr_ids,
           ...(kind.value === "add_cr"
-            ? { sr_id: form.sr_id }
+            ? { st_id: form.st_id }
             : { sp: form.sp, family: form.family, comments: form.comments }),
         });
 
@@ -338,7 +337,7 @@ export function activate(api) {
             checked.value = null; // a token runs once, whatever the outcome
             done.value = { ok: Boolean(r.ok), message: r.message };
             if (r.ok) api.toast.success(tr("已提交到 QSC", "Submitted to QSC"));
-            else api.toast.error(tr("提交没有成功，请看结果", "Not submitted; see the result"));
+            else api.toast.error(tr("请检查提交和验证状态", "Check submission and verification status"));
           } catch (err) {
             checked.value = null;
             error.value = message(err);
@@ -422,7 +421,7 @@ export function activate(api) {
             },
             [
               id === "add_cr"
-                ? field("sr_id", tr("SR 编号", "SR number"), tr("已有的 Standard Request，例如 12345", "An existing Standard Request, e.g. 12345"), { shown })
+                ? field("st_id", tr("ST 编号", "ST number"), tr("Service Request / Task 编号，不是 Standard Request ID", "Service Request / Task ID, not a Standard Request ID"), { shown })
                 : h("div", { style: { display: "flex", gap: "var(--space-2)" } }, [
                     field("sp", tr("软件产品", "Software product"), tr("例如 SP 名称", "The software product (SP) name"), { shown }),
                     field("family", tr("产品系列（可选）", "Product family (optional)"), "", { shown }),
@@ -501,7 +500,7 @@ export function activate(api) {
             notice.value ? resultBox(true, tr("无需提交", "Nothing to submit"), notice.value) : null,
             checked.value ? checkedView() : null,
             done.value
-              ? resultBox(done.value.ok, done.value.ok ? tr("QSC 的回复", "QSC replied") : tr("没有提交成功", "Not submitted"), done.value.message)
+              ? resultBox(done.value.ok, done.value.ok ? tr("QSC 的回复", "QSC replied") : tr("提交 / 验证结果需检查", "Check submission / verification outcome"), done.value.message)
               : null,
             h("div", { style: actionBar, "data-testid": "qpm-sr-actions" }, [
               checked.value
@@ -633,7 +632,7 @@ export function activate(api) {
 
         const userBox = () =>
           h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
-            h("label", { style: labelStyle, for: "qpm-set-user" }, tr("QSC 用户 ID（你的邮箱，可选）", "QSC user ID (your e-mail address, optional)")),
+            h("label", { style: labelStyle, for: "qpm-set-user" }, tr("QSC 用户 ID（可选）", "QSC user ID (optional)")),
             row([
               h("input", {
                 id: "qpm-set-user",
@@ -641,7 +640,7 @@ export function activate(api) {
                 type: "text",
                 autocomplete: "off",
                 value: userId.value,
-                placeholder: tr("例如 name@company.com", "e.g. name@company.com"),
+                placeholder: tr("QSC 请求人标识", "QSC requester identifier"),
                 disabled: busyUser.value,
                 "data-testid": "qpm-set-user",
                 style: { flex: "1 1 0", minWidth: 0 },
@@ -669,18 +668,10 @@ export function activate(api) {
               "div",
               { style: muted, "data-testid": "qpm-set-user-hint" },
               tr(
-                "请填写你登录 QSC 的完整邮箱地址（QSC 里的请求人就是邮箱），不要只填用户名。只用来列出你自己的 Standard Request，不会查别人的。留空并保存会清除。",
-                "Enter the full e-mail address you use in QSC (QSC records the requester as an e-mail), not just a user name. Only used to list your own Standard Requests, never anyone else's. Save it empty to clear it.",
+                "填写 QSC 使用的请求人标识，可能是用户名或邮箱。只用来列出你自己的 Standard Request，不会查别人的。留空并保存会清除。",
+                "Enter the requester identifier used by QSC; it may be a user name or an e-mail address. Only used to list your own Standard Requests, never anyone else's. Save it empty to clear it.",
               ),
             ),
-            // A reminder, not a block: the value is still saved as typed.
-            looksLikeEmail(userId.value) || userId.value.trim() === ""
-              ? null
-              : h(
-                  "div",
-                  { style: { color: "var(--warning, #b7791f)" }, role: "status", "data-testid": "qpm-set-user-warn" },
-                  tr("这看起来不是邮箱地址。QSC 里的请求人是邮箱，只填用户名通常查不到你的 SR。", "This does not look like an e-mail address. QSC records the requester as an e-mail, so a bare user name usually finds nothing."),
-                ),
             errorLine(userError.value, "qpm-set-user-error"),
           ]);
 

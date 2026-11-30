@@ -212,6 +212,8 @@ def get_st_crs(
                     cr_map[cid] = {
                         "changeRequestId": cid,
                         "title": cr.get("changeRequestTitle") or cr.get("title", ""),
+                        "problemDescription": cr.get("problemDescription", ""),
+                        "changeDescription": cr.get("changeDescription", ""),
                         "status": cr.get("status", ""),
                         "area": cr.get("subsystem") or cr.get("area", ""),
                         "severity": cr.get("severity", ""),
@@ -230,6 +232,8 @@ def get_st_crs(
                 cr_map[cid] = {
                     "changeRequestId": cid,
                     "title": item.get("changeRequestTitle") or item.get("title", ""),
+                    "problemDescription": item.get("problemDescription", ""),
+                    "changeDescription": item.get("changeDescription", ""),
                     "status": item.get("status", ""),
                     "area": item.get("subsystem") or item.get("area", ""),
                     "severity": item.get("severity", ""),
@@ -262,8 +266,18 @@ def get_st_crs(
     message = (
         f"ST {sid} has {len(crs)} CR(s) ({status_summary}).\n"
         + "\n".join(
-            f"  - CR {cr['changeRequestId']}: {cr['title'][:60]}"
-            f"  [{cr['status']}]"
+            f"  - CR {cr['changeRequestId']}: Title: {cr['title'] or '(not returned)'}"
+            f"  Status: {cr['status'] or '(not returned)'}"
+            + (
+                f"\n    Problem description: {cr['problemDescription']}"
+                if cr["problemDescription"]
+                else ""
+            )
+            + (
+                f"\n    Change description: {cr['changeDescription']}"
+                if cr["changeDescription"]
+                else ""
+            )
             + (
                 f"  in build: {', '.join(b.split('.')[-1] for b in cr['builds'][:3])}"
                 if cr["builds"]
@@ -304,26 +318,11 @@ def get_cr_details(
     Arguments:
         cr_ids : list of CR numbers (at most 20)
 
-    Shape of the returned data:
-        {
-          "crs": [
-            {
-              "changeRequestId": "<CR_ID>",
-              "title": "...",
-              "status": "Accepted",
-              "area": "WLAN",
-              "severity": "Normal",
-              "submitter": "<USER_ID>",
-              "description": "...",
-              "estimatedDeliveryDate": "2026-01-01",
-              "deliveredDate": null
-            },
-            ...
-          ]
-        }
-
-    Note: the API requires each CR to belong to an ST/SR the current account can access;
-    otherwise it answers 400 "Invalid input".
+    The documented fields are changeRequestId, area, subSystem, functionality,
+    problemDescription and changeDescription. Other fields may also be returned.
+    Only fields actually returned with a value are shown; optional omissions are
+    not errors. Descriptions are never used as a substitute for a title.
+    The returned CR IDs must match the requested IDs.
     """
     if not cr_ids:
         return _err("The CR list must not be empty.")
@@ -352,54 +351,86 @@ def get_cr_details(
     except QSCError as e:
         return _handle_qsc_error(e, "looking up CR details")
 
-    # Response shape: {"crDetails": [...]}
+    # Recognise explicit result containers, including an empty crDetails array.
     if isinstance(resp, list):
         raw_crs = resp
     elif isinstance(resp, dict):
-        raw_crs = resp.get("crDetails") or resp.get("data") or resp.get("changeRequests") or [resp]
-    else:
-        raw_crs = []
-
-    crs = []
-    for item in raw_crs:
-        crs.append(
-            {
-                "changeRequestId": item.get("changeRequestId") or item.get("id"),
-                "title": item.get("changeRequestTitle")
-                or item.get("title")
-                or item.get("problemDescription", "")[:80],
-                "status": item.get("status", ""),
-                "area": item.get("area", ""),
-                "subSystem": item.get("subSystem") or item.get("subsystem") or item.get("area", ""),
-                "functionality": item.get("functionality", ""),
-                "severity": item.get("severity", ""),
-                "submitter": item.get("submitter") or item.get("owner", ""),
-                "problemDescription": item.get("problemDescription", ""),
-                "changeDescription": item.get("changeDescription", ""),
-                "estimatedDeliveryDate": item.get("estimatedDeliveryDate"),
-                "deliveredDate": item.get("deliveredDate"),
-            }
+        raw_crs = next(
+            (resp[key] for key in ("crDetails", "data", "changeRequests") if key in resp),
+            [resp] if "changeRequestId" in resp or "id" in resp else None,
         )
+    else:
+        raw_crs = None
+    if not isinstance(raw_crs, list):
+        return _err("QSC returned an unexpected CR detail response.")
+    if not raw_crs:
+        return _err(f"No details were returned for CR {ids}.")
 
-    if not crs:
-        return _err(f"No details were found for CR {ids}; check the CR numbers.")
+    labels = {
+        "title": "Title",
+        "area": "Area",
+        "subSystem": "Subsystem",
+        "functionality": "Functionality",
+        "problemDescription": "Problem description",
+        "changeDescription": "Change description",
+        "problemScenario": "Problem scenario",
+        "changeVerification": "Change verification",
+        "caseNumber": "Related case numbers",
+        "status": "Status",
+        "severity": "Severity",
+        "submitter": "Submitter",
+        "estimatedDeliveryDate": "Expected delivery",
+        "deliveredDate": "Delivered date",
+    }
+    aliases = {
+        "title": ("changeRequestTitle", "title"),
+        "subSystem": ("subSystem", "subsystem"),
+        "submitter": ("submitter", "owner"),
+    }
+    crs = []
+    seen = set()
+    for item in raw_crs:
+        if not isinstance(item, dict):
+            return _err("QSC returned a malformed CR detail row.")
+        raw_id = item.get("changeRequestId", item.get("id"))
+        if isinstance(raw_id, bool) or not str(raw_id).isdigit():
+            return _err("QSC returned a CR detail row without a valid CR ID.")
+        try:
+            cid = int(raw_id)
+        except (TypeError, ValueError):
+            return _err("QSC returned a CR detail row without a valid CR ID.")
+        if cid not in ids or cid in seen:
+            return _err("QSC returned unexpected or duplicate CR IDs; the result was not accepted.")
+        seen.add(cid)
+        cr = {"changeRequestId": cid}
+        for key in labels:
+            value = next(
+                (
+                    item[name]
+                    for name in aliases.get(key, (key,))
+                    if name in item and item[name] not in (None, "", [])
+                ),
+                None,
+            )
+            if value is not None:
+                cr[key] = value
+        crs.append(cr)
 
+    missing = [cid for cid in dict.fromkeys(ids) if cid not in seen]
     lines = []
     for cr in crs:
-        lines.append(
-            f"CR {cr['changeRequestId']}: {cr['title']}\n"
-            f"  Status: {cr['status']}  Area: {cr['area']}  Severity: {cr['severity']}\n"
-            f"  Submitter: {cr['submitter']}"
-            + (
-                f"  Expected delivery: {cr['estimatedDeliveryDate']}"
-                if cr.get("estimatedDeliveryDate")
-                else ""
-            )
-        )
-
+        fields = [f"CR {cr['changeRequestId']}"]
+        for key, label in labels.items():
+            if key in cr:
+                value = cr[key]
+                text = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+                fields.append(f"  {label}: {text}")
+        lines.append("\n".join(fields))
+    if missing:
+        lines.append(f"QSC returned no detail rows for requested CR IDs: {missing}.")
     return SkillResult(
-        ok=True,
-        data={"crs": crs},
+        ok=not missing,
+        data={"crs": crs, "missing_cr_ids": missing},
         message="\n\n".join(lines),
     )
 

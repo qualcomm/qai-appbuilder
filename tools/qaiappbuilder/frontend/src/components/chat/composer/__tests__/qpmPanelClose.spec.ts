@@ -91,7 +91,7 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull(); // and the dialog closes
   });
 
-  it("shows three buttons, Get started, Submit SR and Settings, each opening its own dialog", async () => {
+  it("shows three buttons, Get started, Request CR delivery and Settings, each opening its own dialog", async () => {
     const i18n = createI18n({
       legacy: false,
       locale: "en",
@@ -111,7 +111,7 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(3));
     expect(w.findAll("[data-panel-id]").map((b) => b.text())).toEqual([
       "Get started",
-      "Submit SR",
+      "Request CR delivery",
       "Settings",
     ]);
 
@@ -157,7 +157,7 @@ describe("Qualcomm Package Manager panel in the composer", () => {
     expect(dialog.classList.contains("rename-dialog")).toBe(true);
     // the title is in a header with the close X (not a button row at the bottom)
     const header = dialog.querySelector(".rename-dialog-title") as HTMLElement;
-    expect(header.textContent).toContain("Submit SR");
+    expect(header.textContent).toContain("Request CR delivery");
     const close = header.querySelector('[data-testid="ext-panel-close"]') as HTMLButtonElement;
     expect(close).not.toBeNull();
     expect(dialog.querySelector(".ext-modal__buttons")).toBeNull();

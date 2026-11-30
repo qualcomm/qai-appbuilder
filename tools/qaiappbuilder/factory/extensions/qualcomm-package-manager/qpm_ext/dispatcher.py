@@ -388,11 +388,13 @@ def _handle_diff_status(kwargs: dict) -> SkillResult:
 
 
 def _handle_prepare_add_cr(kwargs: dict) -> SkillResult:
-    """S11 stage one: prepare adding CRs to an SR. Required: sr_id, cr_ids, base_build."""
-    sr_id = kwargs.get("sr_id")
+    """Add CRs to a Service Task; st_id preferred, sr_id is a legacy ST alias."""
+    if kwargs.get("st_id") and kwargs.get("sr_id") and str(kwargs["st_id"]) != str(kwargs["sr_id"]):
+        return _err("Conflicting st_id and legacy sr_id.")
+    sr_id = kwargs.get("st_id") or kwargs.get("sr_id")
     raw = kwargs.get("cr_ids") or kwargs.get("cr_id")
     if not sr_id:
-        return _missing("sr_id", "prepare_add_cr")
+        return _missing("st_id", "prepare_add_cr")
     if not raw:
         return _missing("cr_ids", "prepare_add_cr")
     if str(kwargs.get("skip_check", "false")).lower() == "true":
@@ -402,11 +404,11 @@ def _handle_prepare_add_cr(kwargs: dict) -> SkillResult:
     if dry_run:
         return _dry_run_result(
             "prepare_add_cr",
-            f"Would add {len(cr_ids)} CR(s) to SR {sr_id}: {cr_ids}\n"
+            f"Would add {len(cr_ids)} CR(s) to ST {sr_id}: {cr_ids}\n"
             f"(dry-run: no confirmation is registered and no network request is made)",
         )
     return prepare_add_cr_to_sr(
-        sr_id=int(sr_id),
+        st_id=int(sr_id),
         cr_ids=cr_ids,
         base_build=kwargs.get("base_build") or kwargs.get("baseline"),
         conversation_id=str(kwargs.get("conversation_id") or ""),
