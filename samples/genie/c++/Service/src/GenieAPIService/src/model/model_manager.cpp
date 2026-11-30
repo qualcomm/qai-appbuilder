@@ -3155,6 +3155,8 @@ static void ParsePromptFile(const std::string &prompt_path,
             out_prompt["knowledge_cutoff"] = j.value("knowledge_cutoff", std::string("2024-06"));
         if (j.contains("reasoning_level"))
             out_prompt["reasoning_level"] = j.value("reasoning_level", std::string("medium"));
+        if (j.contains("tool_call_format"))
+            out_prompt["tool_call_format"] = j.value("tool_call_format", std::string(""));
 
         {
             auto sys_str = out_prompt["system"].get<std::string>();

@@ -12,6 +12,7 @@
 #include "../context/context_base.h"
 #include "../model/model_config.h"
 #include "../model/model_instance_config.h"
+#include "../response/response_tools.h"
 #include <set>
 
 class ChatHistory::Impl
@@ -45,7 +46,8 @@ public:
                                      + j.type_name() + "). "
                                      + "Ensure the model directory contains a valid prompt.json file.");
         }
-        messages.push_back(prompt_system);
+        const bool xml_tool_calls = j.value("tool_call_format", "") == "xml";
+        messages.push_back(xml_tool_calls ? ResponseTools::RenderToolCallsAsXml(prompt_system) : prompt_system);
         messages.push_back(prompt_start);
 
         size_t count = history.size();
@@ -66,7 +68,8 @@ public:
         {
             auto &msg = history[i];
 
-            std::string content = msg.content;
+            std::string content = xml_tool_calls && msg.role == "assistant"
+                                  ? ResponseTools::RenderToolCallsAsXml(msg.content) : msg.content;
 
             std::string format_content;
             if (msg.role == "tool")
