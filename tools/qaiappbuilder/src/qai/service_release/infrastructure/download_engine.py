@@ -130,7 +130,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _HF_OFFICIAL = "huggingface.co"
 _HF_MIRROR = "hf-mirror.com"
-_HF_PROBE_TIMEOUT_S = 5.0
+_HF_PROBE_TIMEOUT_S = 15.0
 _HF_PROBE_TTL_S = 600.0
 # (monotonic expiry, chosen host, proxy) - the choice is per-proxy because a
 # proxy change can flip which site is reachable.
