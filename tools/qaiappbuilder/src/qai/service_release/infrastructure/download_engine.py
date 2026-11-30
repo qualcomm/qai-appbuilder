@@ -128,6 +128,91 @@ def _verify_hint(fraction: float) -> str:
 _HF_HOSTS = ("huggingface.co", "hf-mirror.com")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
+_HF_OFFICIAL = "huggingface.co"
+_HF_MIRROR = "hf-mirror.com"
+_HF_PROBE_TIMEOUT_S = 5.0
+_HF_PROBE_TTL_S = 600.0
+# (monotonic expiry, chosen host, proxy) - the choice is per-proxy because a
+# proxy change can flip which site is reachable.
+_hf_host_cache: tuple[float, str, str] | None = None
+
+
+async def _probe_host(
+    client_factory: type[httpx.AsyncClient],
+    host: str,
+    url: str,
+    proxy: str,
+) -> str | None:
+    """HEAD the same /resolve/ path on ``host``; return host if reachable."""
+    probe_url = urlparse(url)._replace(netloc=host).geturl()
+    try:
+        async with client_factory(
+            timeout=httpx.Timeout(_HF_PROBE_TIMEOUT_S, connect=_HF_PROBE_TIMEOUT_S),
+            follow_redirects=False,
+            **({"proxy": proxy} if proxy else {}),
+        ) as client:
+            resp = await client.head(probe_url)
+        # 2xx/3xx = reachable (the file normally answers 302 to its CDN).
+        return host if resp.status_code < 400 else None
+    except Exception:  # noqa: BLE001 - an unreachable host is just a lost race
+        return None
+
+
+async def _select_hf_url(
+    client_factory: type[httpx.AsyncClient],
+    download_url: str,
+    proxy: str = "",
+) -> str:
+    """Pick the faster of huggingface.co / hf-mirror.com for an HF URL.
+
+    The mirror serves the identical path (same ``/resolve/`` route, same
+    ``X-Linked-Etag`` sha256), so only the host is swapped. Both sites are
+    probed concurrently with a HEAD on the real file path (through the
+    configured proxy); the first to answer wins. The result is cached for
+    ``_HF_PROBE_TTL_S``. Any failure keeps the original URL.
+    """
+    global _hf_host_cache
+    try:
+        parsed = urlparse(download_url)
+    except ValueError:
+        return download_url
+    if (parsed.hostname or "").lower() != _HF_OFFICIAL or "/resolve/" not in parsed.path:
+        return download_url
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    cached = _hf_host_cache
+    chosen: str | None = None
+    if cached is not None and cached[0] > now and cached[2] == proxy:
+        chosen = cached[1]
+    else:
+        tasks = [
+            asyncio.ensure_future(_probe_host(client_factory, h, download_url, proxy))
+            for h in (_HF_OFFICIAL, _HF_MIRROR)
+        ]
+        pending = set(tasks)
+        try:
+            while pending and chosen is None:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
+                )
+                for t in done:
+                    if t.result():
+                        chosen = t.result()
+                        break
+        finally:
+            for t in pending:
+                t.cancel()
+        if chosen is None:
+            # Neither answered: keep the original and re-probe next time.
+            return download_url
+        _hf_host_cache = (now + _HF_PROBE_TTL_S, chosen, proxy)
+        logger.info("HF download source: %s", chosen)
+
+    if chosen == _HF_OFFICIAL:
+        return download_url
+    return parsed._replace(netloc=chosen).geturl()
+
 
 async def _resolve_live_checksum(
     client_factory: type[httpx.AsyncClient],
@@ -262,6 +347,9 @@ class HttpxDownloadEngine(DownloadEnginePort):
         save_dir.mkdir(parents=True, exist_ok=True)
         filename = _filename_from_url(download_url)
         save_path = save_dir / filename
+        download_url = await _select_hf_url(
+            self._client_factory, download_url, self._proxy_url()
+        )
         checksum_sha256 = await _resolve_live_checksum(
             self._client_factory, download_url, checksum_sha256, self._proxy_url()
         )
