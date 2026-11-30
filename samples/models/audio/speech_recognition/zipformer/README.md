@@ -3,7 +3,7 @@
 ## Overview
 
 **Zipformer** is a streaming Automatic Speech Recognition (ASR) model that runs on
-the Snapdragon NPU (HTP) via QAI AppBuilder. It transcribes Mandarin Chinese and
+the Snapdragon NPU (HTP) via QAI Appbuilder. It transcribes Mandarin Chinese and
 English (mixed) speech using a 3-stage RNN-T pipeline (encoder → joiner → decoder)
 with chunked streaming inference.
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-**EasyOCR** detects and recognizes text in images (English + Chinese Simplified), running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**EasyOCR** detects and recognizes text in images (English + Chinese Simplified), running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Optical Character Recognition (OCR)
 - **Languages**: English + Chinese Simplified

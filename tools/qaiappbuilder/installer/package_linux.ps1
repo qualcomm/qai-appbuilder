@@ -4,7 +4,7 @@
 # ---------------------------------------------------------------------
 <#
 .SYNOPSIS
-    Build the QAI AppBuilder Linux package (tar.gz) on Windows.
+    Build the QAI Appbuilder Linux package (tar.gz) on Windows.
 
 .DESCRIPTION
     1. (optional) refresh frontend\dist via Build.bat

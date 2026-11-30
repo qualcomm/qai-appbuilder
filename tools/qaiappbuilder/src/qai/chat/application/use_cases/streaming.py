@@ -563,10 +563,10 @@ _LOCAL_MODEL_HINT_PREFIX = "local::"
 _LOCAL_AGENT_MAIN_MARKER = "agent=main"
 
 #: Identity line of the on-device prompt. The cloud prompt opens with the
-#: builder's default identity ("You are QAI AppBuilder ..."); the minimal local
+#: builder's default identity ("You are QAI Appbuilder ..."); the minimal local
 #: prompt had none, so a local model introduced itself as its base model
 #: (e.g. "I am Qwen"). Kept to one short sentence for on-device context budgets.
-_LOCAL_IDENTITY = "You are QAI AppBuilder, an AI assistant running locally on this PC."
+_LOCAL_IDENTITY = "You are QAI Appbuilder, an AI assistant running locally on this PC."
 
 #: Language-follow rule for the on-device (local model) system prompt. The
 #: local path assembles its prompt here and does NOT flow through

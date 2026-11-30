@@ -4,7 +4,7 @@ This document explains how to build the **GenieAPIService** C++ binary on a
 Qualcomm-based ARM64 Linux device (or in any aarch64 Linux environment that
 matches the QAIRT runtime ABI).
 
-> The build environment is **identical to QAI AppBuilder's Linux build
+> The build environment is **identical to QAI Appbuilder's Linux build
 > environment**. If you can already build the `qai_appbuilder` wheel on your
 > machine, you can build GenieAPIService on the same machine with no extra
 > dependencies.

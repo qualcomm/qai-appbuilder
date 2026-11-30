@@ -1,6 +1,6 @@
 ﻿# Computer Vision Models
 
-This directory contains Python inference samples for computer vision AI models running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+This directory contains Python inference samples for computer vision AI models running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 ## Models
 

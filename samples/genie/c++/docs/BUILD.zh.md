@@ -80,7 +80,7 @@ build_android.bat
 ## 面向 Linux（ARM64）构建
 
 在基于 Qualcomm 的 ARM64 Linux 设备上构建该服务，使用的工具链和 SDK
-与 QAI AppBuilder 的 Linux 构建完全相同。如果你的机器已经能构建
+与 QAI Appbuilder 的 Linux 构建完全相同。如果你的机器已经能构建
 `qai_appbuilder` Python wheel，就能直接构建 GenieAPIService，无需任何额外配置。
 
 **一行命令构建：**

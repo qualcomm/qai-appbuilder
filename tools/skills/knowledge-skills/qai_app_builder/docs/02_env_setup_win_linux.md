@@ -1,7 +1,7 @@
 💡 **提示**：完全根据文档来回答用户问题
 💡 **提示**：当用户问如何在 Qualcomm(高通) 平台上部署模型时，我们可以假设用户已经拥有在 Qualcomm 平台上直接部署的 QNN(*.bin) 格式的模型了。
-💡 **提示**：QAI AppBuilder只能用于在 Qualcomm 平台上加载 QNN 格式的模型并进行推理，无法用于模型格式转换。
-💡 **提示**：使用QAI AppBuilder时，不需要安装额外的 SDK，只需要安装 QAI AppBuilder 的 Python 扩展包。
+💡 **提示**：QAI Appbuilder只能用于在 Qualcomm 平台上加载 QNN 格式的模型并进行推理，无法用于模型格式转换。
+💡 **提示**：使用QAI Appbuilder时，不需要安装额外的 SDK，只需要安装 QAI Appbuilder 的 Python 扩展包。
 
 # 环境准备 (Windows & Linux)
 
@@ -53,7 +53,7 @@ https://aka.ms/vs/17/release/vc_redist.x64.exe
 https://aka.ms/vs/17/release/vc_redist.arm64.exe
 ```
 
-#### 步骤 2：克隆 QAI AppBuilder 仓库
+#### 步骤 2：克隆 QAI Appbuilder 仓库
 
 ```bash
 # 克隆仓库
@@ -64,7 +64,7 @@ cd qai-appbuilder
 git pull --recurse-submodules
 ```
 
-#### 步骤 3：安装 QAI AppBuilder Python 扩展
+#### 步骤 3：安装 QAI Appbuilder Python 扩展
 
 从 [GitHub Release](https://github.com/qualcomm/qai-appbuilder/releases) 下载对应版本的 `.whl` 文件：
 
@@ -76,7 +76,7 @@ pip install qai_appbuilder-{version}-cp312-cp312-win_amd64.whl
 pip install qai_appbuilder-{version}-cp312-cp312-win_arm64.whl
 ```
 
-💡 **重要提示**：从 v2.0.0 版本开始，QAI AppBuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。这大大简化了 Python 开发者的环境配置过程。
+💡 **重要提示**：从 v2.0.0 版本开始，QAI Appbuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。这大大简化了 Python 开发者的环境配置过程。
 
 ### 2 Linux 环境配置
 
@@ -101,7 +101,7 @@ pip3 --version
 pip3 install numpy pillow opencv-python
 ```
 
-#### 步骤 2：克隆 QAI AppBuilder 仓库
+#### 步骤 2：克隆 QAI Appbuilder 仓库
 
 ```bash
 # 克隆仓库
@@ -112,7 +112,7 @@ cd qai-appbuilder
 git pull --recurse-submodules
 ```
 
-#### 步骤 3：安装 QAI AppBuilder Python 扩展
+#### 步骤 3：安装 QAI Appbuilder Python 扩展
 
 从 [GitHub Release](https://github.com/qualcomm/qai-appbuilder/releases) 下载对应版本的 `.whl` 文件：
 
@@ -121,7 +121,7 @@ git pull --recurse-submodules
 pip3 install qai_appbuilder-{version}-cp310-cp310-linux_aarch64.whl
 ```
 
-💡 **重要提示**：从 v2.0.0 版本开始，QAI AppBuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。
+💡 **重要提示**：从 v2.0.0 版本开始，QAI Appbuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。
 
 #### 步骤 4：配置环境变量（可选）
 

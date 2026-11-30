@@ -323,6 +323,14 @@ _MASK_WRITE = 1 << 1
 _MASK_EXECUTE = 1 << 2
 _MASK_DELETE = 1 << 3
 
+#: Install-tree folders holding bundled executables, relative to the app root:
+#: Playwright's Chromium (PLAYWRIGHT_BROWSERS_PATH, set by _setup_env.bat) and
+#: the native helpers (ast-grep, guard injector) under vendor\bin\<arch>.
+_BUNDLED_EXEC_RELPATHS: "tuple[tuple[str, ...], ...]" = (
+    ("envs", "ms-playwright"),
+    ("vendor", "bin"),
+)
+
 
 def _expand_env_path(raw: str) -> str:
     """Expand ``%ENV%`` variables in ``raw``; return "" if any var is unset.
@@ -395,13 +403,9 @@ def resolve_file_guard_masked_paths(
         return ()
     cfg_path = root.joinpath(*_FILE_GUARD_PATHS_RELPATH)
     try:
-        text = cfg_path.read_text(encoding="utf-8")
-    except Exception:  # noqa: BLE001 — file absent / unreadable -> no entries
-        return ()
-    try:
-        data = json.loads(text)
-    except Exception:  # noqa: BLE001 — malformed JSON -> no entries
-        return ()
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — absent / unreadable / malformed -> no config entries
+        data = {}
 
     entries = data.get("entries", []) if isinstance(data, dict) else []
     by_key: "dict[str, tuple[str, int, int]]" = {}
@@ -446,6 +450,17 @@ def resolve_file_guard_masked_paths(
             continue  # entry says ASK for everything -> nothing to seed
         key = abs_path.replace("\\", "/").casefold()
         by_key[key] = (abs_path, allow_mask, deny_mask)  # last entry wins
+    # Programs the install tree itself ships (Chromium, ast-grep, ...): READ +
+    # EXECUTE, never WRITE. The default install lives under %USERPROFILE%, whose
+    # rwx entry covers them anyway; installed anywhere else (D:\Program Files\...)
+    # the root is read-only, so running them fell through to an ASK that nobody
+    # answers and the browser / ast_grep tools hung. Merged (OR) into an entry
+    # the config may already have for the same path; its deny bits are kept.
+    for parts in _BUNDLED_EXEC_RELPATHS:
+        abs_path = str(root.joinpath(*parts))
+        key = abs_path.replace("\\", "/").casefold()
+        prev_allow, prev_deny = by_key.get(key, (abs_path, 0, 0))[1:]
+        by_key[key] = (abs_path, prev_allow | _MASK_READ | _MASK_EXECUTE, prev_deny)
     # 2026-08-09 — MOST SPECIFIC (longest) prefix FIRST, ties on the path for
     # determinism. This is now a READABILITY/diagnostics aid, not a correctness
     # requirement: ``check_permission``'s op-mask segments UNION the masks of

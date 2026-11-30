@@ -29,7 +29,7 @@
       "official": false,
       "author": "shengtin",
       "authorGithub": "",
-      "short": "Upscale any image 4× with Real-ESRGAN x4plus, running fully on the Snapdragon NPU (HTP) via QAI AppBuilder.",
+      "short": "Upscale any image 4× with Real-ESRGAN x4plus, running fully on the Snapdragon NPU (HTP) via QAI Appbuilder.",
       "tags": [
         "super-resolution",
         "upscale",

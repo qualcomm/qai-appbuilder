@@ -5,13 +5,13 @@ This software is provided “as is,” without any express or implied warranties
 Note: Contributions are welcome. Please ensure thorough testing before deploying in critical systems.
 
 ## Intruduction: 
-This guide helps developers setup Python environment for using QAI AppBuilder on Windows on Snapdragon (WoS) platforms. <br>
+This guide helps developers setup Python environment for using QAI Appbuilder on Windows on Snapdragon (WoS) platforms. <br>
 Using the Python extensions with ARM64 Python will get better performance for developers to build GUI app for Windows on Snapdragon(WoS) platforms. Python 3.12.6 ARM64 version has support for following modules: PyQt6, OpenCV, Numpy, PyTorch*, Torchvision*, ONNX*, ONNX Runtime*. <br>
 
 **PyTorch, Torchvision, ONNX, ONNX Runtime: need to compile from source code today.* <br>
 **Some other Python extensions also need to compile from source code.* <br>
 
-## Setting Up QAI AppBuilder Python Environment:
+## Setting Up QAI Appbuilder Python Environment:
 
 ### Step 1: Install Dependencies
 Download and install [git](https://github.com/dennisameling/git/releases/download/v2.47.0.windows.2/Git-2.47.0.2-arm64.exe) and [ARM64 Python 3.12.6](https://www.python.org/ftp/python/3.12.6/python-3.12.6-arm64.exe) <br>
@@ -33,7 +33,7 @@ Run below command in Windows terminal:
 pip install requests==2.32.3 py3-wget==1.0.12 tqdm==4.67.1 importlib-metadata==8.5.0 qai-hub==0.30.0
 ```
 
-### Step 3: Download QAI AppBuilder repository:
+### Step 3: Download QAI Appbuilder repository:
 Run below command in Windows terminal:
 ```
 git clone https://github.com/qualcomm/qai-appbuilder.git --recursive
@@ -43,7 +43,7 @@ If you have cloned it before, you can update the code by the following command:
 cd qai-appbuilder
 git pull --recurse-submodules
 ```
-### Step 4: Setup QAI AppBuilder Python Environment:
+### Step 4: Setup QAI Appbuilder Python Environment:
 Run below commands in Windows terminal:
 ```
 cd qai-appbuilder\samples

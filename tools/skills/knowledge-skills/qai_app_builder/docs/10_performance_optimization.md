@@ -182,6 +182,6 @@ del model
 # 下载 ARM64 Python
 https://www.python.org/ftp/python/3.12.8/python-3.12.8-arm64.exe
 
-# 安装 ARM64 版本的 QAI AppBuilder
+# 安装 ARM64 版本的 QAI Appbuilder
 pip install qai_appbuilder-{version}-cp312-cp312-win_arm64.whl
 ```

@@ -83,25 +83,25 @@ const { requestReboot } = useReboot();
 const { toolbarModules, load: loadForgeConfig } = useForgeConfig();
 
 // ─── Brand title (V1 SidebarPanel.js:298-302 `brandTitleKey`) ────────────────
-// The sidebar brand title defaults to "QAI AppBuilder" (`sidebar.titleAppBuilder`)
+// The sidebar brand title defaults to "QAI Appbuilder" (`sidebar.titleAppBuilder`)
 // and only flips to the ModelBuilder brand while the user is actively inside a
 // Model Builder mode (`activeToolMode` ∈ {`model-build`, `pro`}). Any other
 // state — the default landing (`null`), App Builder, Code, Translate, PPT —
-// shows "QAI AppBuilder". Exiting Model Builder mode restores the App Builder
+// shows "QAI Appbuilder". Exiting Model Builder mode restores the App Builder
 // brand. This is purely a reactive label change driven by `activeToolMode`;
 // selecting the i18n key here keeps every locale free to localise (V2 i18n:
 // `sidebar.title` / `sidebar.titleAppBuilder` / `sidebar.titlePro`). Read-only
 // from the ui store.
 //
 // MB Pro (internal-only): when the build ships the MB Pro / 增强 capability,
-// the Model Builder brand becomes "QAI AppBuilder Pro" (`sidebar.titlePro`).
+// the Model Builder brand becomes "QAI Appbuilder Pro" (`sidebar.titlePro`).
 // Detection follows the project's edition-agnostic convention (NO frontend
 // edition flag — see ModelDropdown 查询服务 precedent): we read whether the
 // backend forge-config exposed the ``pro`` toolbar module, which it injects
 // ONLY on internal editions (forge_config.py `_inject_toolbar_defaults`,
 // gated by `settings.is_internal`). On external/Release builds the ``pro``
 // key is absent (the frontend defaults carry no `pro` fallback), so the Model
-// Builder brand stays "QAI AppBuilder".
+// Builder brand stays "QAI Appbuilder".
 const mbProAvailable = computed<boolean>(
   () => toolbarModules.value["pro"]?.enabled === true,
 );
