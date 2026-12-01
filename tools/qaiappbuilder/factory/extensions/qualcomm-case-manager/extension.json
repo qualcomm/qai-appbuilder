@@ -1,0 +1,64 @@
+{
+  "manifest_version": 1,
+  "name": "qualcomm-case-manager",
+  "version": "0.1.0",
+  "description": {
+    "en": "Prepare and file Qualcomm support cases through the Qualcomm Case API: look up projects, problem areas and cases, save a draft, then create the case, add comments and upload attachments. Nothing is sent until you click Confirm in the Review & submit dialog.",
+    "zh-CN": "通过 Qualcomm Case API 整理并向高通提交技术支持 case:查询项目、问题分类和已有 case,保存草稿,再建单、补评论、传附件。只有你在“审阅并提交”弹窗里点确认后才会真正发送。",
+    "zh-TW": "透過 Qualcomm Case API 整理並向高通提交技術支援 case:查詢專案、問題分類與既有 case,儲存草稿,再建單、補評論、傳附件。只有你在「審閱並提交」視窗按下確認後才會真正送出。"
+  },
+  "entry": "case_ext",
+  "tools": [
+    { "name": "case_query", "group": "read" },
+    { "name": "case_save_draft", "group": "edit" }
+  ],
+  "prompts": [
+    { "when": "active", "file": "prompts/active.md" }
+  ],
+  "settings": [
+    {
+      "key": "case_username",
+      "type": "secret",
+      "label": "Case API username",
+      "description": "Your dedicated Qualcomm Case API service account (role QCCASE_API_USER, provisioned through your Qualcomm TAM). Stored encrypted. The Settings button under the chat box saves it too."
+    },
+    {
+      "key": "case_password",
+      "type": "secret",
+      "label": "Case API password",
+      "description": "Password of the service account. Stored encrypted, never shown again."
+    },
+    {
+      "key": "timeout",
+      "type": "number",
+      "label": "Request timeout (s)",
+      "default": 60,
+      "min": 5,
+      "max": 600
+    }
+  ],
+  "ui": {
+    "label": {
+      "en": "Qualcomm Case Manager",
+      "zh-CN": "高通 Case 管理",
+      "zh-TW": "高通 Case 管理"
+    },
+    "icon": "🎫",
+    "module": "web/index.js"
+  },
+  "routes": [
+    { "method": "GET", "path": "status" },
+    { "method": "POST", "path": "credentials" },
+    { "method": "POST", "path": "credentials/test" },
+    { "method": "GET", "path": "drafts" },
+    { "method": "GET", "path": "options" },
+    { "method": "GET", "path": "attachments/limits" },
+    { "method": "POST", "path": "attachments/pick" },
+    { "method": "POST", "path": "drafts/save" },
+    { "method": "POST", "path": "drafts/delete" },
+    { "method": "GET", "path": "drafts/{draft_id}" },
+    { "method": "POST", "path": "write/prepare" },
+    { "method": "POST", "path": "write/confirm" },
+    { "method": "POST", "path": "write/cancel" }
+  ]
+}

@@ -316,6 +316,42 @@ describe("ComposerExtensionMenu", () => {
     expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
   });
 
+  it("a click on the backdrop does not close a panel; the X does", async () => {
+    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
+      export function activate(api) {
+        const { h, defineComponent } = api.vue;
+        api.panel({ id: "form", title: "Form", component: defineComponent({
+          render: () => h("input", { "data-testid": "typed" }),
+        }) });
+      }`)}`;
+    apiJson.mockImplementation((method: string, path: string) =>
+      method === "GET" && path === "/api/extensions/ui"
+        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
+        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
+    );
+    const w = mountMenu();
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
+    await flushPromises();
+    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
+    await vi.waitFor(() => expect(w.find('[data-testid="ext-panel-btn"]').exists()).toBe(true));
+    await w.get('[data-testid="ext-panel-btn"]').trigger("click");
+    expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull();
+
+    // a click on the dark area around the dialog (the overlay itself) must keep it open
+    const overlay = document.querySelector(".ext-panel-overlay") as HTMLElement;
+    overlay.click();
+    overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="typed"]')).not.toBeNull();
+
+    // the X still closes it
+    (document.querySelector('[data-testid="ext-panel-close"]') as HTMLButtonElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+  });
+
   it("action dialog posts the values and sends the returned prompt", async () => {
     const w = mountMenu();
     await flushPromises();

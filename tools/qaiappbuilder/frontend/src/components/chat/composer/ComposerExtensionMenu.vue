@@ -307,8 +307,9 @@ async function run(a: ExtensionUiAction): Promise<void> {
         v-if="panel"
         :key="panel.id"
         class="rename-dialog-overlay ext-panel-overlay"
-        @click.self="panelOpen = false"
       >
+        <!-- A click on the backdrop does NOT close the dialog: a panel can hold a half-filled
+             form, and a stray click outside must not throw it away. Close with the X or Esc. -->
         <!-- Same shell as the SSH dialog: title bar with a close X, then the body. -->
         <div
           class="rename-dialog ext-panel-dialog"
