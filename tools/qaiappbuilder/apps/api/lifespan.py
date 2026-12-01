@@ -2838,8 +2838,8 @@ async def _loop_lag_monitor(
     *,
     dump_path: Path | None = None,
     interval: float = 1.0,
-    warn_after: float = 2.0,
-    dump_after: float = 20.0,
+    warn_after: float = 10.0,
+    dump_after: float = 30.0,
 ) -> None:
     """Detect a blocked event loop; silent while the loop is healthy.
 
