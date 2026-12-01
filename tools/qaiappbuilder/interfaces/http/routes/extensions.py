@@ -33,6 +33,8 @@
   ``{"ok", "message", "prompt"}``. Bad fields -> ``400
   extensions.invalid_action_values``; an exception in the handler -> 200
   with ``ok: false`` (it is the extension's error, not the request's).
+  ``GET .../settings`` also returns ``actions``: the buttons declared with
+  ``ui.actions[].in_settings`` (run them through ``POST .../actions/{id}``)
 * ``PUT  /api/extensions/{name}/settings`` -- ``{"values": {key: value|null}}``;
   ``400 extensions.invalid_settings`` with ``details.field_errors``
 
@@ -100,6 +102,8 @@ class ActionRun(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
     conversation_id: str = Field(default="", max_length=128)
     tab_id: str = Field(default="", max_length=128)
+    #: The UI language, for a message the handler writes itself (empty = not said).
+    lang: str = Field(default="", max_length=16)
 
 
 #: Upload cap; the archive is also capped unpacked (installer.MAX_TOTAL_BYTES).
@@ -201,6 +205,7 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
                 body.values,
                 conversation_id=body.conversation_id,
                 tab_id=body.tab_id,
+                lang=body.lang,
             )
         except ActionValidationError as exc:
             raise ValidationError(
@@ -269,7 +274,10 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
     @router.get("/{name}/settings")
     async def get_settings(name: str) -> dict[str, Any]:
         manager = _manager()
-        return {"settings": await _run(name, manager.settings, name)}
+        return {
+            "settings": await _run(name, manager.settings, name),
+            "actions": await _run(name, manager.settings_actions, name),
+        }
 
     @router.put("/{name}/settings")
     async def put_settings(name: str, body: SettingsUpdate) -> dict[str, Any]:

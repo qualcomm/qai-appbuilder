@@ -166,13 +166,16 @@ class ActionCall:
 
     ``values``: the dialog's fields, validated against the manifest (secret
     fields included -- they are never stored by the host). ``conversation_id``
-    / ``tab_id``: where the user clicked (may be empty).
+    / ``tab_id``: where the user clicked (may be empty). ``lang``: the UI language
+    (``en`` / ``zh-CN`` / ``zh-TW``) for a message the handler writes itself; empty
+    when the caller did not say.
     """
 
     action_id: str
     values: dict[str, Any]
     conversation_id: str
     tab_id: str
+    lang: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1103,8 +1106,10 @@ class UserExtensionHost:
     def ui_entries(self) -> list[dict[str, Any]]:
         """The Extension menu: loaded extensions that declare ``ui`` (by name).
 
-        Only actions with a registered handler are listed. Field values are
-        never included (a dialog always starts from the declared defaults).
+        Only actions with a registered handler are listed, and not the ones that
+        belong to the settings form (``in_settings``: those are listed by
+        :meth:`settings_actions`). Field values are never included (a dialog
+        always starts from the declared defaults).
         """
         out: list[dict[str, Any]] = []
         for status in self.statuses:
@@ -1137,7 +1142,7 @@ class UserExtensionHost:
                             "fields": [_field_wire(f) for f in a.fields],
                         }
                         for a in manifest.ui.actions
-                        if a.id in handled
+                        if a.id in handled and not a.in_settings
                     ],
                 }
             )
@@ -1230,6 +1235,32 @@ class UserExtensionHost:
         if handler is None or decl is None:
             return None
         return decl, handler
+
+    def settings_actions(self, name: str) -> list[dict[str, Any]]:
+        """The buttons of the settings form: the extension's ``in_settings`` actions.
+
+        Only actions whose handler is registered are listed (a click would otherwise
+        find nothing), and only for a loaded extension: a disabled or failed one has no
+        running code to call. Field values are never involved (these actions have no fields).
+        """
+        status = self._statuses.get(name)
+        ctx = self._contexts.get(name)
+        if status is None or status.state != "loaded" or ctx is None:
+            return []
+        ui = ctx._manifest.ui
+        if ui is None:
+            return []
+        return [
+            {
+                "id": a.id,
+                "label": a.label,
+                "labels": dict(a.labels),
+                "description": a.description,
+                "requires_saved": a.requires_saved,
+            }
+            for a in ui.actions
+            if a.in_settings and a.id in ctx._actions
+        ]
 
     # -- MCP servers --------------------------------------------------------
 
@@ -1617,6 +1648,10 @@ def _field_wire(f: Any) -> dict[str, Any]:
         "description": f.description,
         "required": f.required,
     }
+    if f.labels:
+        item["labels"] = dict(f.labels)
+    if f.descriptions:
+        item["descriptions"] = dict(f.descriptions)
     if f.type == "select":
         item["options"] = list(f.options)
     if f.type == "number":
@@ -1633,6 +1668,7 @@ async def run_action(
     *,
     conversation_id: str = "",
     tab_id: str = "",
+    lang: str = "",
 ) -> ActionResult:
     """Validate ``values`` against the action's fields, then call ``handler``.
 
@@ -1656,7 +1692,11 @@ async def run_action(
     if errors:
         raise ActionValidationError(errors)
     call = ActionCall(
-        action_id=decl.id, values=clean, conversation_id=conversation_id, tab_id=tab_id
+        action_id=decl.id,
+        values=clean,
+        conversation_id=conversation_id,
+        tab_id=tab_id,
+        lang=lang,
     )
     is_async = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
         getattr(handler, "__call__", None)  # noqa: B004

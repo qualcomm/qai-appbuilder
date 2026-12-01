@@ -55,12 +55,19 @@ def settings_view(
             "description": s.description,
             "required": s.required,
         }
+        if s.labels:
+            item["labels"] = dict(s.labels)
+        if s.descriptions:
+            item["descriptions"] = dict(s.descriptions)
         if s.type == "select":
             item["options"] = list(s.options)
         if s.type == "number":
             item["min"], item["max"] = s.min, s.max
         if s.type == "secret":
             item["is_set"] = s.key in secret_keys
+            if s.reveal:
+                item["reveal"] = True
+                item["value"] = _reveal(secrets, s.key) if item["is_set"] else ""
         else:
             item["default"] = s.default
             item["value"] = stored.get(s.key, s.default)
@@ -128,6 +135,13 @@ def _will_have_value(
         return decl.key in secret_keys
     current = stored.get(decl.key, decl.default)
     return current not in (None, "")
+
+
+def _reveal(secrets: ExtensionSecrets, key: str) -> str:
+    try:
+        return secrets.get(key) or ""
+    except Exception:  # noqa: BLE001 - no secret store: nothing to show
+        return ""
 
 
 def _secret_keys(secrets: ExtensionSecrets) -> frozenset[str]:

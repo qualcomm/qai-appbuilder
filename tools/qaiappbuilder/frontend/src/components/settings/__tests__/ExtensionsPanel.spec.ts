@@ -4,6 +4,7 @@
 // ---------------------------------------------------------------------
 
 import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -29,6 +30,7 @@ import * as api from "@/api/extensions";
 import enExtensions from "@/locales/en/extensions";
 import zhCnExtensions from "@/locales/zh-CN/extensions";
 import zhTwExtensions from "@/locales/zh-TW/extensions";
+import { useUiStore } from "@/stores/ui";
 import ExtensionsPanel from "../ExtensionsPanel.vue";
 
 const m = vi.mocked(api);
@@ -40,7 +42,10 @@ function ext(over: Partial<ExtensionStatus> = {}): ExtensionStatus {
   };
 }
 
-function mountPanel() {
+function mountPanel(locale = "en") {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useUiStore().locale = locale as never;
   const i18n = createI18n({
     legacy: false,
     locale: "en",
@@ -48,7 +53,7 @@ function mountPanel() {
       en: { extensions: enExtensions, common: { loading: "Loading", cancel: "Cancel", save: "Save" } },
     },
   });
-  return mount(ExtensionsPanel, { global: { plugins: [i18n] }, attachTo: document.body });
+  return mount(ExtensionsPanel, { global: { plugins: [pinia, i18n] }, attachTo: document.body });
 }
 
 beforeEach(() => {
@@ -161,11 +166,92 @@ describe("ExtensionsPanel", () => {
     await flushPromises();
     const secret = document.querySelector('[data-testid="ext-secret-token"]') as HTMLInputElement;
     expect(secret.value).toBe(""); // never filled with the stored value
-    (document.querySelector('[data-testid="ext-settings-dialog"]') as HTMLFormElement).dispatchEvent(
+    (document.querySelector('[data-testid="ext-settings-form"]') as HTMLFormElement).dispatchEvent(
       new Event("submit"),
     );
     await flushPromises();
     expect(m.saveExtensionSettings).toHaveBeenCalledWith("demo-ext", { endpoint: "https://a" });
+  });
+
+  it("settings: a `reveal` secret shows as plain text; Clear sits beside a hidden one", async () => {
+    m.getExtensionSettings.mockResolvedValue([
+      { key: "user", type: "secret", label: "User", description: "", required: false, is_set: true, reveal: true, value: "svc-account" },
+      { key: "pass", type: "secret", label: "Pass", description: "", required: false, is_set: true },
+    ]);
+    m.saveExtensionSettings.mockResolvedValue([]);
+    const w = mountPanel();
+    await flushPromises();
+    await w.get('[data-testid="ext-settings-demo-ext"]').trigger("click");
+    await flushPromises();
+    const user = document.querySelector('[data-testid="ext-secret-user"]') as HTMLInputElement;
+    const pass = document.querySelector('[data-testid="ext-secret-pass"]') as HTMLInputElement;
+    expect(user.type).toBe("text");
+    expect(user.value).toBe("svc-account");
+    expect(document.querySelector('[data-testid="ext-secret-clear-user"]')).toBeNull();
+    expect(pass.type).toBe("password");
+    expect(pass.value).toBe("");
+    expect(pass.placeholder).toBe("********");
+    // the Clear button is in the same row as the input, not below it
+    const clear = document.querySelector('[data-testid="ext-secret-clear-pass"]') as HTMLElement;
+    expect(clear.parentElement).toBe(pass.parentElement);
+    // untouched: nothing is sent; edited: the new value is
+    (document.querySelector('[data-testid="ext-settings-form"]') as HTMLFormElement).dispatchEvent(new Event("submit"));
+    await flushPromises();
+    expect(m.saveExtensionSettings).toHaveBeenLastCalledWith("demo-ext", {});
+  });
+});
+
+describe("extension settings card: language and Clear", () => {
+  it("shows the per-language label / hint, and Clear empties the box and says so", async () => {
+    m.getExtensionSettings.mockResolvedValue([
+      {
+        key: "pass", type: "secret", label: "Password", description: "Stored encrypted", required: false, is_set: true,
+        labels: { en: "Password", "zh-CN": "密码" }, descriptions: { en: "Stored encrypted", "zh-CN": "加密保存" },
+      },
+    ]);
+    m.saveExtensionSettings.mockResolvedValue([]);
+    const w = mountPanel();
+    await flushPromises();
+    await w.get('[data-testid="ext-settings-demo-ext"]').trigger("click");
+    await flushPromises();
+    const dialog = document.querySelector('[data-testid="ext-settings-dialog"]') as HTMLElement;
+    expect(dialog.textContent).toContain("Password");
+    expect(dialog.textContent).not.toContain("密码");
+    const pass = document.querySelector('[data-testid="ext-secret-pass"]') as HTMLInputElement;
+    pass.value = "typed";
+    pass.dispatchEvent(new Event("input"));
+    const clear = document.querySelector('[data-testid="ext-secret-clear-pass"]') as HTMLButtonElement;
+    clear.click();
+    await flushPromises();
+    expect(pass.disabled).toBe(true);
+    expect(pass.value).toBe(""); // typed text is dropped, nothing left to save
+    expect(pass.placeholder).toBe("Will be cleared on save");
+    expect(clear.textContent?.trim()).toBe("Undo");
+    (document.querySelector('[data-testid="ext-settings-form"]') as HTMLFormElement).dispatchEvent(new Event("submit"));
+    await flushPromises();
+    expect(m.saveExtensionSettings).toHaveBeenLastCalledWith("demo-ext", { pass: null });
+  });
+});
+
+describe("extension settings card: Chinese UI", () => {
+  it("shows the zh-CN label and hint, and falls back to the plain text for a field without them", async () => {
+    m.getExtensionSettings.mockResolvedValue([
+      {
+        key: "pass", type: "secret", label: "Password", description: "Stored encrypted", required: false, is_set: true,
+        labels: { en: "Password", "zh-CN": "密码" }, descriptions: { en: "Stored encrypted", "zh-CN": "加密保存" },
+      },
+      { key: "plain", type: "text", label: "Plain label", description: "Plain hint", required: false, value: "", default: null },
+    ]);
+    const w = mountPanel("zh-CN");
+    await flushPromises();
+    await w.get('[data-testid="ext-settings-demo-ext"]').trigger("click");
+    await flushPromises();
+    const text = (document.querySelector('[data-testid="ext-settings-dialog"]') as HTMLElement).textContent ?? "";
+    expect(text).toContain("密码");
+    expect(text).toContain("加密保存");
+    expect(text).not.toContain("Stored encrypted");
+    expect(text).toContain("Plain label");
+    expect(text).toContain("Plain hint");
   });
 });
 

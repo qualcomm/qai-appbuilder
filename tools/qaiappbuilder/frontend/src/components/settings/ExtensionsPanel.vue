@@ -12,9 +12,7 @@
  * permission group, skills, prompts, MCP servers, whether it runs code); the
  * user confirms before any of its code runs.
  *
- * Settings card: field types follow the manifest (`text` / `secret` / `bool`
- * / `number` / `select`); secrets are write-only (the server only says
- * `is_set`; an empty secret field means "keep").
+
  */
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -22,20 +20,18 @@ import { useI18n } from "vue-i18n";
 import {
   confirmExtensionInstall,
   discardExtensionInstall,
-  getExtensionSettings,
   listExtensions,
   reloadAllExtensions,
   reloadExtension,
-  saveExtensionSettings,
   setExtensionEnabled,
   stageExtensionFolderFiles,
   stageExtensionZip,
   uninstallExtension,
-  type ExtensionSetting,
   type ExtensionStatus,
   type InstallSummary,
 } from "@/api/extensions";
 import { ApiError } from "@/api/errors";
+import ExtensionSettingsForm from "@/components/settings/ExtensionSettingsForm.vue";
 import { useToast } from "@/composables/useToast";
 
 const { t } = useI18n();
@@ -164,54 +160,24 @@ async function confirmUninstall(): Promise<void> {
 }
 
 // ── Settings card ────────────────────────────────────────────────────────
+// The form itself (fields, secrets, Clear/Undo, validation, save) is the shared
+// <ExtensionSettingsForm>; this panel only opens it and reports the outcome.
 const configuring = ref<string | null>(null);
-const fields = ref<ExtensionSetting[]>([]);
-const draft = ref<Record<string, unknown>>({});
-const clearSecrets = ref<Set<string>>(new Set());
 
-async function openSettings(ext: ExtensionStatus): Promise<void> {
-  const loaded = await run(ext.name, () => getExtensionSettings(ext.name));
-  if (!loaded) return;
-  fields.value = loaded;
-  draft.value = Object.fromEntries(
-    loaded.map((f) => [f.key, f.type === "secret" ? "" : (f.value ?? (f.type === "bool" ? false : ""))]),
-  );
-  clearSecrets.value = new Set();
+function openSettings(ext: ExtensionStatus): void {
   configuring.value = ext.name;
 }
 
-async function saveSettings(): Promise<void> {
+async function onSettingsSaved(): Promise<void> {
   const name = configuring.value;
-  if (!name) return;
-  const values: Record<string, unknown> = {};
-  for (const f of fields.value) {
-    const v = draft.value[f.key];
-    if (f.type === "secret") {
-      if (clearSecrets.value.has(f.key)) values[f.key] = null;
-      else if (typeof v === "string" && v !== "") values[f.key] = v; // empty = keep
-    } else if (f.type === "number") {
-      values[f.key] = v === "" || v === null || v === undefined ? null : Number(v);
-    } else if (f.type === "text" || f.type === "select") {
-      values[f.key] = v === "" ? null : v;
-    } else {
-      values[f.key] = v;
-    }
-  }
-  const saved = await run(name, () => saveExtensionSettings(name, values));
-  if (saved) {
-    configuring.value = null;
-    toast.success(t("extensions.toast.settingsSaved", { name }));
-    await refresh(); // MCP servers may have started / stopped
-  }
+  configuring.value = null;
+  if (name) toast.success(t("extensions.toast.settingsSaved", { name }));
+  await refresh(); // MCP servers may have started / stopped
 }
 
-function toggleClearSecret(key: string): void {
-  const next = new Set(clearSecrets.value);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  clearSecrets.value = next;
+function onSettingsError(message: string): void {
+  toast.error(message);
 }
-
 // ── Add (stage -> confirm) ───────────────────────────────────────────────
 const fileInput = ref<HTMLInputElement | null>(null);
 const folderInput = ref<HTMLInputElement | null>(null);
@@ -580,109 +546,25 @@ onMounted(refresh);
         class="ext-modal-overlay"
         @click.self="configuring = null"
       >
-        <form
+        <div
           class="ext-modal"
           role="dialog"
           aria-modal="true"
           data-testid="ext-settings-dialog"
-          @submit.prevent="saveSettings"
         >
           <h3 class="ext-modal__title">
             {{ t("extensions.settings.title", { name: configuring }) }}
           </h3>
-          <p
-            v-if="fields.length === 0"
-            class="ext-panel__muted"
-          >
-            {{ t("extensions.settings.none") }}
-          </p>
-          <label
-            v-for="f in fields"
-            :key="f.key"
-            class="ext-field"
-          >
-            <span class="ext-field__label">
-              {{ f.label }}<span
-                v-if="f.required"
-                class="ext-field__req"
-              >*</span>
-            </span>
-            <input
-              v-if="f.type === 'bool'"
-              v-model="draft[f.key]"
-              type="checkbox"
-            />
-            <select
-              v-else-if="f.type === 'select'"
-              v-model="draft[f.key]"
-              class="input"
-            >
-              <option value="">—</option>
-              <option
-                v-for="o in f.options"
-                :key="o"
-                :value="o"
-              >{{ o }}</option>
-            </select>
-            <input
-              v-else-if="f.type === 'number'"
-              v-model="draft[f.key]"
-              type="number"
-              class="input"
-              :min="f.min ?? undefined"
-              :max="f.max ?? undefined"
-            />
-            <template v-else-if="f.type === 'secret'">
-              <input
-                v-model="draft[f.key]"
-                type="password"
-                class="input"
-                autocomplete="new-password"
-                :disabled="clearSecrets.has(f.key)"
-                :placeholder="f.is_set ? t('extensions.settings.secretKeep') : t('extensions.settings.secretUnset')"
-                :data-testid="`ext-secret-${f.key}`"
-              />
-              <button
-                v-if="f.is_set"
-                type="button"
-                class="btn btn-ghost btn-sm"
-                @click="toggleClearSecret(f.key)"
-              >
-                {{ clearSecrets.has(f.key) ? t("extensions.settings.keep") : t("extensions.settings.clear") }}
-              </button>
-            </template>
-            <input
-              v-else
-              v-model="draft[f.key]"
-              type="text"
-              class="input"
-            />
-            <span
-              v-if="f.description"
-              class="ext-field__hint"
-            >{{ f.description }}</span>
-          </label>
-          <div class="ext-modal__buttons">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              @click="configuring = null"
-            >
-              {{ t("common.cancel") }}
-            </button>
-            <button
-              v-if="fields.length"
-              type="submit"
-              class="btn btn-primary btn-sm"
-              :disabled="!!busy"
-              data-testid="ext-settings-save"
-            >
-              {{ t("common.save") }}
-            </button>
-          </div>
-        </form>
+          <ExtensionSettingsForm
+            :key="configuring"
+            :extension="configuring"
+            cancellable
+            @saved="onSettingsSaved"
+            @cancel="configuring = null"
+            @error="onSettingsError"
+          />
+        </div>
       </div>
-
       <!-- Uninstall -->
       <div
         v-if="removing"

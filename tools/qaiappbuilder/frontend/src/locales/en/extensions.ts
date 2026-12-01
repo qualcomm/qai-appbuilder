@@ -69,7 +69,10 @@ const extensions = {
     none: "This extension has no settings.",
     secretKeep: "Stored — leave empty to keep",
     secretUnset: "Not set",
-    keep: "Keep",
+    actionDone: "Done",
+    saveFirst: "Save first, then run it",
+    willClear: "Will be cleared on save",
+    undo: "Undo",
     clear: "Clear",
   },
   uninstall: {

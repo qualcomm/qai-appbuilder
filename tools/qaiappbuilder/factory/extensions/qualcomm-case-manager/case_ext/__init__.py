@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from qai.ext import ExtensionContext, RouteRequest, RouteResponse, ToolCall
+from qai.ext import ActionCall, ActionResult, ExtensionContext, RouteRequest, RouteResponse, ToolCall
 
 from . import config, confirm_gate, drafts, file_dialog, log, messages, ops, payload
 from .errors import CaseError
@@ -146,12 +146,6 @@ def _register_routes(ctx: ExtensionContext) -> None:
         # hint about which parts were given.
         log.info("setup: the stored account was updated")
         return {"credentials_set": config.credentials_ok(), "username": config.read_username()}
-
-    def test_credentials(req: RouteRequest) -> Any:
-        try:
-            return ops.test_connection()
-        except CaseError as exc:
-            return {"ok": False, "message": _text_error(exc, _lang(req)), **ctx_safe(exc)}
 
     def _number(req: RouteRequest, name: str, default: int) -> int:
         try:
@@ -323,7 +317,6 @@ def _register_routes(ctx: ExtensionContext) -> None:
 
     ctx.register_route("GET", "status", status)
     ctx.register_route("POST", "credentials", save_credentials)
-    ctx.register_route("POST", "credentials/test", test_credentials)
     ctx.register_route("GET", "drafts", list_drafts)
     ctx.register_route("GET", "options", form_options)
     ctx.register_route("GET", "attachments/limits", attachment_limits)
@@ -339,6 +332,24 @@ def _register_routes(ctx: ExtensionContext) -> None:
 def ctx_safe(exc: CaseError) -> dict[str, Any]:
     """Extra fields of an error that are safe to show (details are already redacted)."""
     return {"uncertain": exc.uncertain, "details": exc.details}
+
+
+def test_connection(call: ActionCall) -> ActionResult:
+    """The Settings button "Test connection": list the projects with the SAVED account.
+
+    The result is one line (``message``) in the UI language (``call.lang``); a failure is
+    ``ok=False`` with the service's own words, never the credentials.
+    """
+    lang = messages.pick(call.lang)
+    try:
+        result = ops.test_connection()
+    except CaseError as exc:
+        return ActionResult(message=_text_error(exc, lang), ok=False)
+    text = messages.t(lang, "Connected; {projects} project(s) visible.", projects=result["projects"])
+    calls = result.get("remaining_api_calls")
+    if calls is not None:
+        text += " " + messages.t(lang, "Remaining calls: {calls}.", calls=calls)
+    return ActionResult(message=text, ok=True)
 
 
 def activate(ctx: ExtensionContext) -> None:
@@ -393,4 +404,5 @@ def activate(ctx: ExtensionContext) -> None:
         "case_save_draft", case_save_draft, description=_DRAFT_DESCRIPTION, parameters=_DRAFT_SCHEMA
     )
     _register_routes(ctx)
+    ctx.register_action("test_connection", test_connection)
     log.info("activated version=%s", ctx.version)
