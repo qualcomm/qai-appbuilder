@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Built-in extension: Qualcomm Skills.
+"""Built-in extension: Qualcomm Skill Manager.
 
 Imports Qualcomm external-skill deliveries (a ZIP, possibly nesting ZIPs, with a
 README and an MCP wheel) and runs each one's MCP server. The model then finds
@@ -11,11 +11,11 @@ skills through that server (``search_skills`` -> ``get_skill``) instead of every
 skill being loaded into the context.
 
 Everything a package installs lives in this extension's data directory
-(``<data>/extensions-data/qualcomm-skills/packages/<id>/``), so removing a
+(``<data>/extensions-data/qualcomm-skill-manager/packages/<id>/``), so removing a
 package (or purging the extension's data) removes all of it. The app's own
 Python environment is never touched.
 
-HTTP (``/api/ext/qualcomm-skills/...``, behind the app's login + CSRF):
+HTTP (``/api/ext/qualcomm-skill-manager/...``, behind the app's login + CSRF):
 
     GET    packages                list installed packages
     POST   packages/stage          body: the ZIP bytes (?filename=) -> preview
@@ -65,7 +65,7 @@ def activate(ctx: ExtensionContext) -> None:
 
     def stage(req: RouteRequest) -> Any:
         if not req.raw_body:
-            return _problem("qcskills.empty", "no file", 400)
+            return _problem("skill_ext.empty", "no file", 400)
         filename = (req.query.get("filename") or "upload.zip").replace("\\", "/").rsplit("/", 1)[-1]
         try:
             preview = store.stage(req.raw_body, filename)
@@ -87,7 +87,7 @@ def activate(ctx: ExtensionContext) -> None:
             try:
                 meta = store.install(token, allow_network=bool(body.get("allow_network", True)))
             except PackageError as exc:
-                status = {"qcskills.unknown_token": 404, "qcskills.already_installed": 409}.get(
+                status = {"skill_ext.unknown_token": 404, "skill_ext.already_installed": 409}.get(
                     exc.code, 400
                 )
                 return _error(exc, status)
@@ -103,7 +103,7 @@ def activate(ctx: ExtensionContext) -> None:
             except PackageError as exc:
                 return _error(exc, 404)
             except PermissionError as exc:
-                return _problem("qcskills.busy", f"files are in use: {exc}", 409)
+                return _problem("skill_ext.busy", f"files are in use: {exc}", 409)
         return {"removed": req.params["package_id"], "reload": True}
 
     def readme(req: RouteRequest) -> Any:

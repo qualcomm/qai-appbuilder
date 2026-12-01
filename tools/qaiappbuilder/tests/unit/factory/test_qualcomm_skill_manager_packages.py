@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Built-in ``qualcomm-skills``: unpacking nested deliveries, recognising the
+"""Built-in ``qualcomm-skill-manager``: unpacking nested deliveries, recognising the
 MCP wheel, installing into the package's own directory, removing.
 
 Every archive here is synthetic (shaped like a real delivery, no real content);
@@ -25,8 +25,8 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-_PKG = ROOT / "factory" / "extensions" / "qualcomm-skills" / "qcskills" / "packages.py"
-_spec = importlib.util.spec_from_file_location("qcskills_packages_under_test", _PKG)
+_PKG = ROOT / "factory" / "extensions" / "qualcomm-skill-manager" / "skill_ext" / "packages.py"
+_spec = importlib.util.spec_from_file_location("skill_ext_packages_under_test", _PKG)
 assert _spec and _spec.loader
 pk = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = pk
@@ -146,7 +146,7 @@ def test_three_levels_are_unpacked_and_the_wheel_is_found(store) -> None:
 def test_unsafe_members_are_refused(store, member: str, code: str) -> None:
     with pytest.raises(pk.PackageError) as exc:
         store.stage(zipped({member: "x"}))
-    assert exc.value.code == f"qcskills.{code}"
+    assert exc.value.code == f"skill_ext.{code}"
     assert not any(store.staging_dir.iterdir())  # nothing left behind
 
 
@@ -164,14 +164,14 @@ def test_nesting_is_limited(store, monkeypatch) -> None:
     monkeypatch.setattr(pk, "MAX_NESTING", 2)
     with pytest.raises(pk.PackageError) as exc:
         store.stage(delivery())
-    assert exc.value.code == "qcskills.too_deep"
+    assert exc.value.code == "skill_ext.too_deep"
 
 
 def test_size_is_counted_while_unpacking(store, monkeypatch) -> None:
     monkeypatch.setattr(pk, "MAX_TOTAL_BYTES", 1000)
     with pytest.raises(pk.PackageError) as exc:
         store.stage(zipped({"big.bin": b"0" * 5000}))
-    assert exc.value.code == "qcskills.too_large"
+    assert exc.value.code == "skill_ext.too_large"
 
 
 def test_a_fake_zip_inside_is_left_alone(store) -> None:
@@ -188,7 +188,7 @@ def test_a_fake_zip_inside_is_left_alone(store) -> None:
 def test_not_a_zip(store) -> None:
     with pytest.raises(pk.PackageError) as exc:
         store.stage(b"definitely not a zip")
-    assert exc.value.code == "qcskills.bad_archive"
+    assert exc.value.code == "skill_ext.bad_archive"
 
 
 # -- recognising ----------------------------------------------------------------------
@@ -197,7 +197,7 @@ def test_not_a_zip(store) -> None:
 def test_no_wheel_or_no_mcp_server_is_not_a_package(store) -> None:
     with pytest.raises(pk.PackageError) as exc:
         store.stage(zipped({"README.md": "Qualcomm", "skills/a/SKILL.md": "x"}))
-    assert exc.value.code == "qcskills.no_wheel"
+    assert exc.value.code == "skill_ext.no_wheel"
     with pytest.raises(pk.PackageError, match="no MCP server"):
         store.stage(
             zipped(
@@ -215,7 +215,7 @@ def test_a_non_qualcomm_wheel_is_refused(store) -> None:
     )
     with pytest.raises(pk.PackageError) as exc:
         store.stage(data)
-    assert exc.value.code == "qcskills.not_qualcomm" and "Skills page" in str(exc.value)
+    assert exc.value.code == "skill_ext.not_qualcomm" and "Skills page" in str(exc.value)
 
 
 def test_the_newest_of_several_versions_is_used(store) -> None:
@@ -274,7 +274,7 @@ def test_offline_install_and_proxy(tmp_path: Path, monkeypatch) -> None:
     )
     with pytest.raises(pk.PackageError) as exc:
         store.install(store.stage(delivery(version="1.3"))["token"], allow_network=False)
-    assert exc.value.code == "qcskills.dependencies" and pip.calls == []
+    assert exc.value.code == "skill_ext.dependencies" and pip.calls == []
     store.install(store.stage(delivery(version="1.4"))["token"])
     (cmd,) = pip.calls
     assert "--only-binary=:all:" in cmd and cmd[cmd.index("--proxy") + 1] == "http://u:p@proxy:8080"
@@ -294,7 +294,7 @@ def test_pip_failure_leaves_nothing_and_hides_the_proxy(tmp_path: Path, monkeypa
     token = store.stage(delivery())["token"]
     with pytest.raises(pk.PackageError) as exc:
         store.install(token)
-    assert exc.value.code == "qcskills.pip_failed" and "network" in str(exc.value)
+    assert exc.value.code == "skill_ext.pip_failed" and "network" in str(exc.value)
     assert "u:p" not in str(exc.value) and "<proxy>" in str(exc.value)
     assert store.installed() == [] and not list(store.packages_dir.glob(".installing-*"))
 
@@ -307,7 +307,7 @@ def test_same_version_is_refused_in_the_preview_and_at_install(store) -> None:
     assert again["change"] == "same"
     with pytest.raises(pk.PackageError) as exc:
         store.install(again["token"])
-    assert exc.value.code == "qcskills.already_installed" and "already installed" in str(exc.value)
+    assert exc.value.code == "skill_ext.already_installed" and "already installed" in str(exc.value)
     # Nothing changed, the staged upload is kept, no leftovers.
     assert [p["version"] for p in store.installed()] == ["1.2"]
     assert (store.staging_dir / again["token"]).is_dir()
@@ -349,14 +349,14 @@ def test_remove_and_unknown_ids(store) -> None:
     for bad in (meta["id"], "../data", "..", "a/b"):
         with pytest.raises(pk.PackageError) as exc:
             store.remove(bad)
-        assert exc.value.code == "qcskills.unknown_package"
+        assert exc.value.code == "skill_ext.unknown_package"
 
 
 def test_tokens_are_checked(store) -> None:
     for bad in ("nope", "../../x", "0" * 24):
         with pytest.raises(pk.PackageError) as exc:
             store.install(bad)
-        assert exc.value.code == "qcskills.unknown_token"
+        assert exc.value.code == "skill_ext.unknown_token"
 
 
 def test_expired_staging_is_swept(tmp_path: Path) -> None:
@@ -448,7 +448,7 @@ def test_pip_failure_preserves_previous_version(store, monkeypatch):
     monkeypatch.setattr(store, "_runner", failing_runner)
     with pytest.raises(pk.PackageError) as exc:
         store.install(preview["token"])
-    assert exc.value.code == "qcskills.pip_failed"
+    assert exc.value.code == "skill_ext.pip_failed"
     assert store.installed() == [old]
     assert (old_dir / "site" / "demo_board_mcp" / "server.py").read_bytes() == old_server
     assert not (store.packages_dir / preview["id"]).exists()

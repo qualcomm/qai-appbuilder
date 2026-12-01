@@ -1,13 +1,13 @@
-# Qualcomm Skills：使用与开发
+# Qualcomm Skill Manager：使用与开发
 
-`qualcomm-skills` 是随应用发布的内置扩展，源码位于
-`factory/extensions/qualcomm-skills/`，由真实扩展 host/manager 在原目录加载。
+`qualcomm-skill-manager` 是随应用发布的内置扩展，源码位于
+`factory/extensions/qualcomm-skill-manager/`，由真实扩展 host/manager 在原目录加载。
 它将高通外部交付 ZIP 中的 MCP wheel 安装为独立包，并动态贡献 MCP 服务，
 不是把交付目录当作普通 Skills 扫描根。
 
 ## 用户使用
 
-1. 在扩展菜单打开 **Qualcomm Skills** 面板；若没有该入口，在扩展设置中启用此内置扩展。
+1. 在扩展菜单打开 **Qualcomm Skill Manager** 面板；若没有该入口，在扩展设置中启用此内置扩展。
 2. 上传可信来源的非空 ZIP。支持交付 ZIP 中继续嵌套 ZIP，预览展示选中的 wheel、
    名称/版本、嵌套路径、README、文档名称、wheel 内技能数量、Python 要求、
    依赖及缺失依赖、将替换的旧版本。上传只解析与暂存，不执行 wheel、不运行 pip。
@@ -37,7 +37,7 @@
 - wheel 安装使用应用当前 Python、`pip install --no-deps --target <包目录>/site`。
   先检查应用环境中已安装的 distribution 版本及 requirement marker；已满足的依赖直接复用，
   不重新安装，也不修改应用环境。
-- 若有缺失/版本不满足的依赖且未授权联网，安装返回 `qcskills.dependencies`，
+- 若有缺失/版本不满足的依赖且未授权联网，安装返回 `skill_ext.dependencies`，
   不会静默下载。无缺失依赖的离线安装使用 `--no-index`。
 - 授权后仅为缺失的顶层 requirement 单独调用 pip（含 `--only-binary=:all:`），
   依赖及其解析所需的传递依赖安装到该包的独立 `site`，不安装到应用全局环境。
@@ -52,7 +52,7 @@
 数据以实际应用数据根 `<data>` 为准，不写入 `factory/`：
 
 ```text
-<data>/extensions-data/qualcomm-skills/
+<data>/extensions-data/qualcomm-skill-manager/
   staging/<token>/                 # 上传解包、预览及待安装 wheel
   packages/<package-id>/
     site/                         # wheel 及独立补装依赖
@@ -64,27 +64,27 @@
 取消预览删除暂存目录；成功安装清理对应暂存目录；过期暂存会在后续暂存操作中清扫。
 同一 distribution 的新版本成功安装后替换旧版；pip 失败保留已安装旧版。
 删除包移除其全部安装文件和 MCP 注册。内置扩展 **可停用、不可卸载或被用户包替换**：
-`DELETE /api/extensions/qualcomm-skills` 即使带 `purge_data=true` 也会被拒绝，
+`DELETE /api/extensions/qualcomm-skill-manager` 即使带 `purge_data=true` 也会被拒绝，
 不能借此清空数据。停用会停止贡献的服务并隐藏 UI/业务路由，但保留包数据；
 再次启用自动重新注册已有包。删除包应使用面板或包 DELETE API，而不是直接删除正在使用的目录。
 
 ## 开发/API
 
-扩展使用 `qai.ext` SDK；入口 `qcskills.activate(ctx)` 注册 manifest 中声明的路由，
+扩展使用 `qai.ext` SDK；入口 `skill_ext.activate(ctx)` 注册 manifest 中声明的路由，
 并按 `Packages.server_specs()` 的当前安装结果调用 `ctx.register_mcp_server()`。
 manifest 的 `dynamic_mcp_servers: true` 允许这些运行时贡献，最终服务名为
-`qualcomm-skills-<package-server-name>`。贡献配置由扩展持有，不作为用户自建配置写入
+`qualcomm-skill-manager-<package-server-name>`。贡献配置由扩展持有，不作为用户自建配置写入
 `mcp_servers.json`，实际连接由应用 MCP registry 和总开关管理。
 
 管理/UI API：
 
 - `GET /api/extensions`：状态记录中的 `builtin: true`。
 - `GET /api/extensions/ui`：已加载扩展的入口及带版本参数的 JS 模块 URL。
-- `GET /api/ext/qualcomm-skills/_ui/index.js`：扩展前端模块；使用宿主 Vue/扩展 API，
+- `GET /api/ext/qualcomm-skill-manager/_ui/index.js`：扩展前端模块；使用宿主 Vue/扩展 API，
   不引入第二个 Vue 实例。
-- `POST /api/extensions/qualcomm-skills/disable`、`.../enable`：持久化开关。
+- `POST /api/extensions/qualcomm-skill-manager/disable`、`.../enable`：持久化开关。
 
-业务 API 前缀：`/api/ext/qualcomm-skills`。这些都是应用普通 API 路由，正式应用仍应用
+业务 API 前缀：`/api/ext/qualcomm-skill-manager`。这些都是应用普通 API 路由，正式应用仍应用
 登录、CSRF 等中间件；不是独立无鉴权服务。
 
 | 方法与路径 | 请求/返回 |
@@ -103,7 +103,7 @@ stage 没有 `reload_runtime`，预览不会停止 MCP。前端应读取嵌套�
 ### 通用 `reload_runtime`
 
 安装及包删除路由在 `extension.json` 声明 `reload_runtime: true`。
-这是通用扩展路由机制，不是路由层对 `qualcomm-skills` 的名称硬编码：
+这是通用扩展路由机制，不是路由层对 `qualcomm-skill-manager` 的名称硬编码：
 
 1. 路由层保留当前 handler，并串行化该运行时变更。
 2. manager 卸载扩展，然后 `await manager.sync_runtime()`，先让 MCP registry 停止贡献服务。
@@ -119,9 +119,9 @@ stage 没有 `reload_runtime`，预览不会停止 MCP。前端应读取嵌套�
 
 ```powershell
 $env:PYTHONPATH = "$PWD\src;$PWD"
-& .\envs\.venv_arm64_313\Scripts\python.exe -m pytest tests/unit/factory/test_qualcomm_skills_packages.py tests/unit/factory/test_qualcomm_skills_routes.py -q
-& .\envs\.venv_arm64_313\Scripts\python.exe -m ruff check tests/unit/factory/test_qualcomm_skills_routes.py
-& .\envs\.venv_arm64_313\Scripts\python.exe -m ruff format --check tests/unit/factory/test_qualcomm_skills_routes.py
+& .\envs\.venv_arm64_313\Scripts\python.exe -m pytest tests/unit/factory/test_qualcomm_skill_manager_packages.py tests/unit/factory/test_qualcomm_skill_manager_routes.py -q
+& .\envs\.venv_arm64_313\Scripts\python.exe -m ruff check tests/unit/factory/test_qualcomm_skill_manager_routes.py
+& .\envs\.venv_arm64_313\Scripts\python.exe -m ruff format --check tests/unit/factory/test_qualcomm_skill_manager_routes.py
 ```
 
 路由测试复用 package 测试的合成嵌套 ZIP、wheel 和 FakePip，使用真实 `Container`、

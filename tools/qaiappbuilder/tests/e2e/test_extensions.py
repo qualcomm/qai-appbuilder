@@ -107,7 +107,7 @@ def test_the_extension_is_loaded_at_start(be: tuple) -> None:
     body = cl.get("/api/extensions").json()
     assert body["directory"] == str(ob.data_dir / "extensions")
     (ext,) = [e for e in body["extensions"] if not e.get("builtin")]
-    builtin = next(e for e in body["extensions"] if e["name"] == "qualcomm-skills")
+    builtin = next(e for e in body["extensions"] if e["name"] == "qualcomm-skill-manager")
     assert builtin["builtin"] is True and builtin["state"] == "loaded"
     assert (ext["name"], ext["state"], ext["tools"], ext["error"]) == (
         "e2e-ext",

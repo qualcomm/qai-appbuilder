@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiBytes, apiUpload, releaseAuthGate } from "@/api/http";
 
 const source = readFileSync(
-  resolve(process.cwd(), "../factory/extensions/qualcomm-skills/web/index.js"),
+  resolve(process.cwd(), "../factory/extensions/qualcomm-skill-manager/web/index.js"),
   "utf8",
 );
 // A standalone route-A module has no imports; execute it with the host API.
@@ -72,7 +72,7 @@ async function click(wrapper: any, label: string) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("Qualcomm skills route-A panel", () => {
+describe("Qualcomm Skill Manager route-A panel", () => {
   it("stages raw ZIP, previews safe text, confirms install and enables MCP without reload", async () => {
     const { api, wrapper } = panel();
     await flushPromises();
@@ -235,7 +235,7 @@ describe("raw ZIP HTTP helper", () => {
     vi.stubGlobal("fetch", fetchMock);
     const blob = new Blob(["ZIP"]);
     expect(
-      await apiBytes("/api/ext/qualcomm-skills/packages/stage", blob, {
+      await apiBytes("/api/ext/qualcomm-skill-manager/packages/stage", blob, {
         headers: { "Content-Type": "wrong" },
       }),
     ).toEqual({ token: "ok" });
