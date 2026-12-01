@@ -1300,19 +1300,32 @@ def test_host_is_fixed_https_and_redirects_are_not_followed(world) -> None:
 
 
 def test_real_open_url_refuses_non_https(world, monkeypatch) -> None:
-    import urllib.request
-
     net = sys.modules[f"{world.prefix}.net"]
     monkeypatch.undo()  # the real function, not the fake
-    # A plain-HTTP address is the point of the test: open_url must refuse it before any connection
-    # is made (a ValueError), so nothing is ever sent over plain HTTP. The scheme is a variable so
-    # that no insecure URL literal appears in the file (this repo's CI gate ignores inline
-    # `nosemgrep` comments, see .semgrepignore).
-    plain_scheme = "ht" + "tp"
-    insecure = urllib.request.Request(f"{plain_scheme}://example.com/")  # noqa: S310
-    assert insecure.full_url.startswith("http:")
-    with pytest.raises(ValueError):
-        net.open_url(insecure, 5)
+
+    # open_url() reads only ``request.full_url`` before it decides, so a plain object that carries
+    # that attribute is enough. No urllib Request is built for a plain-HTTP address: it would be
+    # an insecure-transport finding for Semgrep, and this repo's CI gate does not honour inline
+    # ``nosemgrep`` comments (see .semgrepignore), and nothing here may touch the network.
+    def asked_for(url: str) -> SimpleNamespace:
+        return SimpleNamespace(full_url=url)
+
+    for refused in ("http://example.com/", "HTTP://example.com/", "ftp://example.com/", "//x/", ""):
+        with pytest.raises(ValueError, match="only https"):
+            net.open_url(asked_for(refused), 5)
+
+    # the control: an https address is not refused for its scheme. The connection is replaced by a
+    # recorder, so the test still sends nothing.
+    seen = []
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            seen.append((request.full_url, timeout))
+            return "response"
+
+    monkeypatch.setattr(net, "build_opener", FakeOpener)
+    assert net.open_url(asked_for("https://example.com/"), 5) == "response"
+    assert seen == [("https://example.com/", 5)]
 
 
 def test_upload_url_must_be_a_signed_s3_url(world) -> None:
