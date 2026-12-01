@@ -30,6 +30,7 @@ import urllib.error
 import urllib.request
 
 from .. import log, net
+from ..config import long_call_timeout
 from ..qsc_client import QSCClient, QSCError, get_client
 from .cr_skills import release_diff
 from .st_skills import SkillResult, _err, _handle_qsc_error, _short
@@ -68,7 +69,7 @@ def _download(url: str, dest: str) -> int:
     """Stream to dest and return the byte count. Written as .part, renamed when complete."""
     part = dest + ".part"
     total = 0
-    with net.open_url(url, timeout=60) as r, open(part, "wb") as f:
+    with net.open_url(url, timeout=long_call_timeout()) as r, open(part, "wb") as f:
         while True:
             chunk = r.read(1024 * 1024)
             if not chunk:

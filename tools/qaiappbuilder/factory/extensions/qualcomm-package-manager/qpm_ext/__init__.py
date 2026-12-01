@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from qai.ext import (
+    ActionCall,
+    ActionResult,
     ExtensionContext,
     ExtensionError,
     RouteRequest,
@@ -31,6 +33,8 @@ from qai.ext import (
 )
 
 from . import async_runner, config, confirm_gate, dispatcher, log
+from .qsc_client import QSCAuthError, QSCClient, QSCError
+from .skills.st_skills import _handle_qsc_error
 
 _READ = frozenset({"read"})
 _DOWNLOAD = frozenset({"download"})
@@ -128,8 +132,6 @@ _ADD_CR_MAX = 30  # QSC limit per request when adding CRs
 _CREATE_SR_MAX = 20  # QSC limit per Standard Request
 _COMMENTS_MAX = 2000
 _NUMBER_RE = re.compile(r"\d{1,12}")
-# A QSC user id ends up in a filter (`requester:<id>,status:...`), so it may not hold , : or spaces.
-_USER_ID_RE = re.compile(r"[A-Za-z0-9_.@+-]{1,100}")
 
 
 def _body(req: RouteRequest) -> dict[str, Any]:
@@ -206,7 +208,7 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 def _register_routes(ctx: ExtensionContext) -> None:
     """The routes behind the front-end dialogs (web/index.js).
 
-    ``write/*`` is how QSC gets changed. Only the Submit SR dialog calls it, so a write
+    ``status`` says whether a key is saved. ``write/*`` is how QSC gets changed. Only the Submit SR dialog calls it, so a write
     always starts from the user's own click; no tool of the assistant leads here.
     """
 
@@ -214,35 +216,8 @@ def _register_routes(ctx: ExtensionContext) -> None:
         # Whether a key is saved, never the key itself. The user id is not a secret.
         return {"api_key_set": config.api_key_ok(), "user_id": config.read_user_id()}
 
-    def save_key(req: RouteRequest) -> dict[str, Any]:
-        key = str(_body(req).get("api_key") or "").strip()
-        if not key:
-            raise ExtensionError("Enter the QSC API key.")
-        try:
-            ctx.secrets.set("qsc_api_key", key)
-        except Exception:  # noqa: BLE001 - e.g. no secret store; never echo the key
-            log.warning("setup: the API key could not be stored")
-            raise ExtensionError("The API key could not be stored.") from None
-        log.info("setup: the API key was saved")
-        return {"api_key_set": True}
-
-    def save_user(req: RouteRequest) -> dict[str, Any]:
-        """Save (or, when empty, clear) the user id used to list the user's own requests."""
-        value = str(_body(req).get("user_id") or "").strip()
-        if value and not _USER_ID_RE.fullmatch(value):
-            raise ExtensionError(
-                "The user ID may only contain letters, digits and . _ @ + - (no spaces)."
-            )
-        try:
-            if value:
-                ctx.secrets.set("qsc_user_id", value)
-            else:
-                ctx.secrets.delete("qsc_user_id")
-        except Exception:  # noqa: BLE001 - e.g. no secret store
-            log.warning("setup: the user ID could not be stored")
-            raise ExtensionError("The user ID could not be stored.") from None
-        log.info("setup: the user ID was %s", "saved" if value else "cleared")
-        return {"user_id": value}
+    # The key, the user ID and the timeout are saved by the host's settings form (the manifest's
+    # settings[]), not by a route of this extension.
 
     def write_prepare(req: RouteRequest) -> dict[str, Any]:
         """Check the form against QSC and register the write. Changes nothing in QSC."""
@@ -277,11 +252,63 @@ def _register_routes(ctx: ExtensionContext) -> None:
         return {"ok": bool(result.ok), "message": _text(result)}
 
     ctx.register_route("GET", "status", status)
-    ctx.register_route("POST", "key", save_key)
-    ctx.register_route("POST", "user", save_user)
     ctx.register_route("POST", "write/prepare", write_prepare)
     ctx.register_route("POST", "write/confirm", write_confirm)
     ctx.register_route("POST", "write/cancel", write_cancel)
+
+
+# What the Test connection button says itself, per UI language. What QSC says is shown as received.
+_TEST_TEXT = {
+    "ok": {
+        "en": "Connected: the saved API key works.",
+        "zh-CN": "连接正常：已保存的 API key 可用。",
+        "zh-TW": "連線正常：已儲存的 API key 可用。",
+    },
+    "no_key": {
+        "en": "No QSC API key is saved yet. Enter it above, save, then test again.",
+        "zh-CN": "还没有保存 QSC API key。请先在上面填写并保存，再测试。",
+        "zh-TW": "尚未儲存 QSC API key。請先在上方填寫並儲存，再測試。",
+    },
+    "auth": {
+        "en": "The QSC API key is invalid or expired. Generate a new one in QSC and save it here.",
+        "zh-CN": "QSC API key 无效或已过期。请在 QSC 重新生成并保存到这里。",
+        "zh-TW": "QSC API key 無效或已到期。請在 QSC 重新產生並儲存到這裡。",
+    },
+    "failed": {
+        "en": "The connection test failed.",
+        "zh-CN": "连接测试失败。",
+        "zh-TW": "連線測試失敗。",
+    },
+}
+
+
+def _test_text(key: str, lang: str) -> str:
+    texts = _TEST_TEXT[key]
+    text = str(lang or "").strip().lower().replace("_", "-")
+    if text.startswith(("zh-tw", "zh-hk", "zh-mo", "zh-hant")):
+        return texts["zh-TW"]
+    return texts["zh-CN"] if text.startswith("zh") else texts["en"]
+
+
+def test_connection(call: ActionCall) -> ActionResult:
+    """The Settings button "Test connection": one light read of QSC with the SAVED key.
+
+    One attempt, no back-off (a test that waits through retries feels broken). The result is
+    one line in the UI language; a failure carries QSC's own words and traceId, never the key.
+    """
+    if not config.api_key_ok():
+        return ActionResult(message=_test_text("no_key", call.lang), ok=False)
+    try:
+        QSCClient(max_retries=0).get("/tools", {"pageSize": 1})
+    except QSCAuthError as exc:
+        log.info("setup: the connection test failed (%s)", type(exc).__name__)
+        return ActionResult(message=_test_text("auth", call.lang), ok=False)
+    except QSCError as exc:
+        log.info("setup: the connection test failed (%s)", type(exc).__name__)
+        detail = _handle_qsc_error(exc).message
+        return ActionResult(message=f"{_test_text('failed', call.lang)} {detail}", ok=False)
+    log.info("setup: the connection test passed")
+    return ActionResult(message=_test_text("ok", call.lang), ok=True)
 
 
 def activate(ctx: ExtensionContext) -> None:
@@ -330,6 +357,7 @@ def activate(ctx: ExtensionContext) -> None:
         parameters=_DOWNLOAD_SCHEMA,
     )
     _register_routes(ctx)
+    ctx.register_action("test_connection", test_connection)
     log.info("activated version=%s", ctx.version)
 
 

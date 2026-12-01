@@ -55,6 +55,19 @@ beforeEach(() => {
     if (method === "GET" && path === `/api/ext/${NAME}/status`) {
       return Promise.resolve({ api_key_set: false });
     }
+    // the settings dialog is the host's settings form: it reads the fields and the buttons
+    if (method === "GET" && path === `/api/extensions/${NAME}/settings`) {
+      return Promise.resolve({
+        settings: [
+          { key: "qsc_api_key", type: "secret", label: "QSC API key", description: "", required: true, is_set: false },
+          { key: "qsc_user_id", type: "secret", label: "QSC user ID", description: "", required: false, is_set: false, reveal: true, value: "" },
+          { key: "timeout", type: "number", label: "Request timeout (s)", description: "", required: false, min: 5, max: 600, value: 60, default: 60 },
+        ],
+        actions: [
+          { id: "test_connection", label: "Test connection", labels: {}, description: "", requires_saved: true },
+        ],
+      });
+    }
     return Promise.reject(new Error(`unexpected ${method} ${path}`));
   });
 });
@@ -121,13 +134,17 @@ describe("Qualcomm Package Manager panel in the composer", () => {
 
     // clicking another button switches to its dialog
     await w.get('[data-panel-id="settings"]').trigger("click");
-    expect(document.querySelector('[data-testid="qpm-set-key"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="qpm-set-user"]')).not.toBeNull();
+    // the host's settings form: key (hidden), user ID (shown), timeout, and the Test connection button
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="ext-secret-qsc_api_key"]')).not.toBeNull());
+    expect(document.querySelector('[data-testid="ext-secret-qsc_api_key"]')?.getAttribute("type")).toBe("password");
+    expect(document.querySelector('[data-testid="ext-secret-qsc_user_id"]')?.getAttribute("type")).toBe("text");
+    expect(document.querySelector('[data-testid="ext-field-timeout"]')).not.toBeNull();
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="ext-action-test_connection"]')).not.toBeNull());
     expect(document.querySelector('[data-testid="qpm-tab-add_cr"]')).toBeNull();
     await w.get('[data-panel-id="guide"]').trigger("click");
     // Get started has no input: it only points to Settings
     expect(document.querySelector('[data-testid="qpm-go-settings"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="qpm-set-key"]')).toBeNull();
+    expect(document.querySelector('[data-testid="ext-secret-qsc_api_key"]')).toBeNull();
     expect(document.querySelector('[data-testid="qpm-key-input"]')).toBeNull();
   });
 
