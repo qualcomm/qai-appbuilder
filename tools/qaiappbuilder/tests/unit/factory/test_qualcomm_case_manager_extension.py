@@ -1204,6 +1204,31 @@ def test_a_big_upload_gets_a_longer_idle_timeout_than_ordinary_calls(world) -> N
     )
 
 
+def test_the_timeout_setting_sets_how_long_api_calls_wait_but_not_the_upload(world) -> None:
+    _creds(world)
+    seen: list[tuple[str, float]] = []
+    net = sys.modules[f"{world.prefix}.net"]
+    original = net.open_url
+
+    def spy(request, timeout):
+        seen.append((request.full_url, timeout))
+        return original(request, timeout)
+
+    net.open_url = spy
+    client_mod = sys.modules[f"{world.prefix}.client"]
+    for configured, expected_api, expected_s3 in ((None, 60, 300), (120, 120, 300), (450, 450, 450)):
+        seen.clear()
+        world.env.settings = {} if configured is None else {"timeout": configured}
+        client = client_mod.CaseClient()
+        client.upload_bytes(S3, world.attach, "application/octet-stream")
+        client.api("GET", "/customerprojects")
+        s3 = [t for u, t in seen if u.startswith("https://bucket.s3")]
+        api = [t for u, t in seen if "/customerprojects" in u]
+        assert api == [expected_api], f"timeout setting {configured!r}"
+        # a file upload never waits less than 300 s of silence, even with a short setting
+        assert s3 == [expected_s3], f"timeout setting {configured!r}"
+
+
 def test_the_dialog_module_reads_the_explorer_selection_formats(world) -> None:
     fd = sys.modules[f"{world.prefix}.file_dialog"]
     assert fd.parse_selection("C:\\logs\\a.zip\0\0") == ["C:\\logs\\a.zip"]

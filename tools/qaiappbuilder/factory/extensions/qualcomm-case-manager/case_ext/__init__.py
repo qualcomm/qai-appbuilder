@@ -353,7 +353,7 @@ def activate(ctx: ExtensionContext) -> None:
     config.configure(
         username=lambda: _secret(_SECRET_USER),
         password=lambda: _secret(_SECRET_PASS),
-        timeout=lambda: config.DEFAULT_TIMEOUT,
+        timeout=lambda: int(ctx.settings.get("timeout") or config.DEFAULT_TIMEOUT),
         proxy_url=ctx.proxy_url,
         ssl_verify=lambda: ctx.ssl_verify,
         data_dir=lambda: ctx.data_dir,

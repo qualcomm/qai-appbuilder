@@ -22,6 +22,9 @@
  *   api.mcpStatus()       read the global MCP status
  *   api.setMcpEnabled(on) update the global MCP enabled switch
  *   api.settings.get()    the user's non-secret settings (`GET .../settings`)
+ *   api.settings.set(v)   save some of this extension's own non-secret settings
+ *                         (`PUT .../settings`; keys not given stay as they are; the
+ *                         server checks every value against the manifest)
  *   api.panel(spec)       register a panel (`{id?, title, component}`): one button under
  *                         the input box and one dialog per panel. `id` defaults to
  *                         `default`; registering the same `id` again replaces it.
@@ -175,6 +178,12 @@ function buildApi(name: string, entry: Loaded) {
         return Object.fromEntries(
           r.settings.filter((s) => s.type !== "secret").map((s) => [s.key, s.value ?? null]),
         );
+      },
+      set: async (values: Record<string, unknown>): Promise<void> => {
+        if (values === null || typeof values !== "object" || Array.isArray(values)) {
+          throw new Error("settings.set(values) needs an object");
+        }
+        await apiJson("PUT", `/api/extensions/${encodeURIComponent(name)}/settings`, { values });
       },
     }),
     panel(spec: ExtensionPanelSpec): void {

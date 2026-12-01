@@ -856,6 +856,9 @@ export function activate(api) {
         const busy = ref(false);
         const error = ref("");
         const test = ref(null);
+        // request timeout in seconds: the same value as the extension's card in Settings > Extensions
+        const timeout = ref("60");
+        const savedTimeout = ref("60");
 
         onMounted(async () => {
           try {
@@ -866,16 +869,35 @@ export function activate(api) {
           } catch (err) {
             error.value = message(err);
           }
+          try {
+            const v = await api.settings.get();
+            if (v && v.timeout != null) { timeout.value = String(v.timeout); savedTimeout.value = timeout.value; }
+          } catch (_err) { /* keep the default shown */ }
         });
 
+        const timeoutChanged = () => timeout.value.trim() !== savedTimeout.value;
+        const canSave = () => Boolean(user.value.trim() || pass.value || timeoutChanged());
+
         async function save() {
-          if (busy.value || (!user.value.trim() && !pass.value)) return;
+          if (busy.value || !canSave()) return;
+          const seconds = Number(timeout.value);
+          if (timeoutChanged() && !(Number.isInteger(seconds) && seconds >= 5 && seconds <= 600)) {
+            error.value = tr("超时必须是 5 到 600 之间的整数（秒）。", "The timeout must be a whole number of seconds from 5 to 600.");
+            return;
+          }
           busy.value = true; error.value = ""; test.value = null;
           try {
-            const r = await post("credentials", { username: user.value.trim(), password: pass.value });
-            pass.value = ""; // never keep the secret in the page
-            set.value = Boolean(r && r.credentials_set);
-            savedUser.value = String((r && r.username) || "");
+            if (user.value.trim() || pass.value) {
+              const r = await post("credentials", { username: user.value.trim(), password: pass.value });
+              pass.value = ""; // never keep the secret in the page
+              set.value = Boolean(r && r.credentials_set);
+              savedUser.value = String((r && r.username) || "");
+            }
+            if (timeoutChanged()) {
+              await api.settings.set({ timeout: seconds });
+              savedTimeout.value = String(seconds);
+              timeout.value = savedTimeout.value;
+            }
             api.toast.success(tr("已保存", "Saved"));
           } catch (err) {
             error.value = message(err);
@@ -914,6 +936,16 @@ export function activate(api) {
               input("case-set-pass", pass.value, "password",
                 set.value ? tr("已保存；输入新密码可替换", "Saved; enter a new password to replace it") : tr("输入密码", "Enter the password"),
                 (v) => { pass.value = v; })),
+            field(tr("请求超时（秒）", "Request timeout (s)"),
+              h("input", {
+                id: "case-set-timeout", class: "config-input", type: "number", min: 5, max: 600, step: 1,
+                value: timeout.value, disabled: busy.value, "data-testid": "case-set-timeout", style: { minWidth: 0 },
+                onInput: (e) => { timeout.value = e.target.value; },
+                onKeydown: (e) => { if (e.key === "Enter") save(); },
+              })),
+            h("div", { style: muted }, tr(
+              "等待 Case 服务回应一次请求的最长时间，默认 60 秒；网络慢时可调大。上传文件到存储服务时，至少允许 300 秒无数据，不受此项限制。",
+              "How long to wait for the Case service to answer one request (default 60 s). Raise it on a slow network. Uploading a file to storage always allows at least 300 s of silence.")),
             h("div", { style: muted }, tr(
               "账号需开通 QCCASE_API_USER 角色（联系 Qualcomm TAM）。加密保存，密码之后不再显示；不要把它发到聊天里。联系人邮箱可以和登录账号不同，提交时单独指定。",
               "The account needs the QCCASE_API_USER role (ask your Qualcomm TAM). Stored encrypted; the password is never shown again; never paste it into the chat. The contact e-mail of a case may differ from the login and is set per case.")),
@@ -921,7 +953,7 @@ export function activate(api) {
               set.value === null ? "" : set.value ? tr("✓ 已保存账号", "✓ Account saved") : tr("还没有保存完整的账号", "No complete account saved yet")),
             h("div", { style: { display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
               h("button", { type: "button", class: cancelBtn, style: btnStyle, disabled: busy.value || !set.value, "data-testid": "case-set-test", onClick: testConn }, tr("测试连接", "Test connection")),
-              h("button", { type: "button", class: okBtn, style: btnStyle, disabled: busy.value || (!user.value.trim() && !pass.value), "data-testid": "case-set-save", onClick: save }, tr("保存", "Save")),
+              h("button", { type: "button", class: okBtn, style: btnStyle, disabled: busy.value || !canSave(), "data-testid": "case-set-save", onClick: save }, tr("保存", "Save")),
             ]),
             test.value
               ? h("div", { role: test.value.ok ? "status" : "alert", "data-testid": "case-set-test-result",

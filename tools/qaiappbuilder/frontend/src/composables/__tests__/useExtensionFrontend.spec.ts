@@ -277,6 +277,17 @@ describe("the api handed to the module", () => {
     expect(await a.settings.get()).toEqual({ endpoint: "https://a" });
   });
 
+  it("settings.set saves to this extension's own settings route only", async () => {
+    apiJson.mockResolvedValue({ settings: [] });
+    const a = await api<{ settings: { set: (v: unknown) => Promise<void> } }>("");
+    await a.settings.set({ timeout: 90 });
+    expect(apiJson).toHaveBeenLastCalledWith("PUT", "/api/extensions/x-ext/settings", {
+      values: { timeout: 90 },
+    });
+    await expect(a.settings.set(null)).rejects.toThrow("needs an object");
+    await expect(a.settings.set([1])).rejects.toThrow("needs an object");
+  });
+
   it("closePanel() calls the host's closer, and is harmless with none registered", async () => {
     const a = await api<{ closePanel: () => void }>("");
     expect(() => a.closePanel()).not.toThrow();

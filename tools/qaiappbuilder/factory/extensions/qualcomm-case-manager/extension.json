@@ -28,6 +28,15 @@
       "type": "secret",
       "label": "Case API password",
       "description": "Password of the service account. Stored encrypted, never shown again."
+    },
+    {
+      "key": "timeout",
+      "type": "number",
+      "label": "Request timeout (s)",
+      "description": "How long to wait for the Case service to answer one request. Raise it on a slow network. Uploading a file to storage always allows at least 300 s of silence.",
+      "default": 60,
+      "min": 5,
+      "max": 600
     }
   ],
   "ui": {
