@@ -251,6 +251,9 @@ def test_settings_actions_list_only_registered_in_settings_actions(make_ext, new
     )
     host = new_host()
     host.load_all()
+    # a settings button is NOT also a button of the chat box's action bar
+    (entry,) = host.ui_entries()
+    assert [a["id"] for a in entry["actions"]] == ["chat_only"]
     assert host.settings_actions("demo-ext") == [
         {
             "id": "ping",

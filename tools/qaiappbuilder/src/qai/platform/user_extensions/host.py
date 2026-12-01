@@ -1106,8 +1106,10 @@ class UserExtensionHost:
     def ui_entries(self) -> list[dict[str, Any]]:
         """The Extension menu: loaded extensions that declare ``ui`` (by name).
 
-        Only actions with a registered handler are listed. Field values are
-        never included (a dialog always starts from the declared defaults).
+        Only actions with a registered handler are listed, and not the ones that
+        belong to the settings form (``in_settings``: those are listed by
+        :meth:`settings_actions`). Field values are never included (a dialog
+        always starts from the declared defaults).
         """
         out: list[dict[str, Any]] = []
         for status in self.statuses:
@@ -1140,7 +1142,7 @@ class UserExtensionHost:
                             "fields": [_field_wire(f) for f in a.fields],
                         }
                         for a in manifest.ui.actions
-                        if a.id in handled
+                        if a.id in handled and not a.in_settings
                     ],
                 }
             )

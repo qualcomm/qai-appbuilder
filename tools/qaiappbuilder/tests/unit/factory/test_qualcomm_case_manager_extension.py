@@ -1286,6 +1286,9 @@ def test_test_connection_is_a_settings_button_with_a_registered_handler(world) -
     assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
     assert buttons[0]["labels"]["zh-CN"] == "测试连接" and buttons[0]["labels"]["en"] == "Test connection"
     assert world.host.route_handler(NAME, "POST", "credentials/test") is None, "the old route is gone"
+    # and it is only in the settings form, not in the chat box's action bar
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    assert entry["actions"] == []
 
 
 def test_test_connection_reports_one_line_in_each_language(world) -> None:
