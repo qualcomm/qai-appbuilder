@@ -56,6 +56,7 @@ import en from "@/locales/en/extensions";
 import {
   __resetExtensionFrontendForTests,
   loadExtensionFrontend,
+  setExtensionPanelCloser,
   useExtensionFrontend,
 } from "@/composables/useExtensionFrontend";
 
@@ -130,6 +131,20 @@ describe("Case Manager Settings panel on the shared form", () => {
   it("with no account saved the panel says so (the service answers the test itself)", async () => {
     await mountPanel({ credentials_set: false, username: "" });
     expect(q("case-set-state").textContent).toContain("No complete account");
+  });
+
+  it("has a Cancel button that closes the dialog and saves nothing", async () => {
+    const close = vi.fn();
+    setExtensionPanelCloser(close);
+    await mountPanel();
+    q("ext-field-timeout").value = "120"; // an unsaved edit
+    q("ext-field-timeout").dispatchEvent(new Event("input"));
+    await flushPromises();
+    const cancel = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Cancel");
+    expect(cancel).toBeTruthy();
+    cancel!.click();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(saveExtensionSettings).not.toHaveBeenCalled();
   });
 
   it("saves through the host's settings route, not a route of the extension", async () => {

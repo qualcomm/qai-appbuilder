@@ -875,7 +875,8 @@ export function activate(api) {
 
         return () =>
           h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
-            h(SettingsForm, { onSaved }, {
+            // Cancel closes this dialog; nothing unsaved is kept (the form re-reads when reopened).
+            h(SettingsForm, { onSaved, cancellable: true, onCancel: () => api.closePanel() }, {
               default: () => [
                 h("div", { style: muted }, tr(
                   "账号需开通 QCCASE_API_USER 角色（联系 Qualcomm TAM）。不要把密码发到聊天里。联系人邮箱可以和登录账号不同，提交时单独指定。",
