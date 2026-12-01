@@ -10,7 +10,11 @@
   "entry": "skill_ext",
   "dynamic_mcp_servers": true,
   "ui": {
-    "label": "Qualcomm Skill Manager",
+    "label": {
+      "en": "Qualcomm Skill Manager",
+      "zh-CN": "高通 Skill 管理",
+      "zh-TW": "高通 Skill 管理"
+    },
     "icon": "🐉",
     "module": "web/index.js"
   },

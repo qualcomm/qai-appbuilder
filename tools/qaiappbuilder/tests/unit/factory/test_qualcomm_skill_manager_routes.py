@@ -150,6 +150,12 @@ def test_builtin_ui_and_uninstall_refused_without_stopping(env) -> None:
     assert response.status_code == 200, response.text
     entry = next(e for e in response.json()["extensions"] if e["name"] == NAME)
     assert entry["label"] == "Qualcomm Skill Manager" and entry["actions"] == []
+    # the menu shows the name in the UI language; a plain string label would stay English
+    assert entry["labels"] == {
+        "en": "Qualcomm Skill Manager",
+        "zh-CN": "高通 Skill 管理",
+        "zh-TW": "高通 Skill 管理",
+    }
     assert entry["module"].startswith(f"{BASE}/_ui/index.js?v=")
     module = env.client.get(entry["module"])
     assert module.status_code == 200 and module.text
