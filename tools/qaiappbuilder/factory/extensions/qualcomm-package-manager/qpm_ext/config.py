@@ -33,7 +33,10 @@ QSC_TOKEN_TYPE = "apikey"  # noqa: S105 - a header value naming the scheme, not 
 QSC_APP_NAME = "QPMSkill"
 QSC_CLIENT_TYPE = "App"
 
-DEFAULT_TIMEOUT = 30  # seconds
+DEFAULT_TIMEOUT = 60  # seconds (the Settings default; the same as the Case Manager)
+#: Creating a Standard Request and downloading a diff never wait less than this, whatever the
+#: setting says; a longer setting applies to them too.
+LONG_CALL_MIN_TIMEOUT = 60
 DEFAULT_MAX_RETRIES = 3
 RETRY_BACKOFF_BASE = 2  # exponential back-off base: 2**n seconds
 
@@ -121,6 +124,11 @@ def read_timeout() -> int:
     except (TypeError, ValueError):
         return DEFAULT_TIMEOUT
     return value if value > 0 else DEFAULT_TIMEOUT
+
+
+def long_call_timeout() -> int:
+    """The wait for the calls that must not be cut short: ``max(setting, 60)`` seconds."""
+    return max(read_timeout(), LONG_CALL_MIN_TIMEOUT)
 
 
 def read_max_retries() -> int:

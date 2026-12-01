@@ -516,167 +516,58 @@ export function activate(api) {
   });
 
   // ---- the Settings dialog ----------------------------------------------------------------
-  // The API key and the QSC user ID. The key is write-only: the page never gets it back. The
-  // user ID is not a secret, so it is shown and can be edited.
+  // Everything here is the host's own settings form, the same one as Settings > Extensions >
+  // Configure: the fields (API key, user ID, timeout), saving, and the "Test connection" button
+  // (declared in extension.json as an action with "in_settings", handled in Python). The key is
+  // write-only: the page never gets it back. The user ID is not a secret, so it is shown.
+  // This panel only adds the "key saved?" line and a Cancel button.
   api.panel({
     id: "settings",
     title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
     component: {
       name: "QpmSettings",
       setup() {
+        const SettingsForm = api.components.SettingsForm;
         const keySet = ref(null);
-        const key = ref("");
-        const userId = ref("");
-        const savedUserId = ref("");
-        const busyKey = ref(false);
-        const busyUser = ref(false);
-        const keyError = ref("");
-        const userError = ref("");
+        const error = ref("");
 
-        onMounted(async () => {
+        async function loadStatus() {
           try {
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
-            savedUserId.value = String((status && status.user_id) || "");
-            userId.value = savedUserId.value;
           } catch (err) {
-            keyError.value = message(err);
-          }
-        });
-
-        async function saveKey() {
-          const value = key.value.trim();
-          if (!value || busyKey.value) return;
-          busyKey.value = true;
-          keyError.value = "";
-          try {
-            await api.fetch("key", { method: "POST", body: { api_key: value } });
-            key.value = ""; // never keep the secret in the page
-            keySet.value = true;
-            api.toast.success(tr("已保存 API key", "API key saved"));
-          } catch (err) {
-            keyError.value = message(err);
-            api.toast.error(keyError.value);
-          } finally {
-            busyKey.value = false;
+            error.value = message(err);
           }
         }
+        onMounted(loadStatus);
 
-        async function saveUser() {
-          if (busyUser.value) return;
-          busyUser.value = true;
-          userError.value = "";
-          try {
-            const r = await api.fetch("user", { method: "POST", body: { user_id: userId.value } });
-            savedUserId.value = String((r && r.user_id) || "");
-            userId.value = savedUserId.value;
-            api.toast.success(savedUserId.value ? tr("已保存用户 ID", "User ID saved") : tr("已清除用户 ID", "User ID cleared"));
-          } catch (err) {
-            userError.value = message(err);
-            api.toast.error(userError.value);
-          } finally {
-            busyUser.value = false;
-          }
+        function onSaved() {
+          error.value = "";
+          api.toast.success(tr("已保存", "Saved"));
+          loadStatus();
         }
-
-        const row = (children) => h("div", { style: { display: "flex", gap: "var(--space-2)", alignItems: "stretch" } }, children);
-        const errorLine = (text, id) =>
-          text ? h("div", { style: { color: "var(--danger, #d33)" }, role: "alert", "data-testid": id }, text) : null;
-
-        const keyBox = () =>
-          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
-            h("label", { style: labelStyle, for: "qpm-set-key" }, tr("QSC API key", "QSC API key")),
-            row([
-              h("input", {
-                id: "qpm-set-key",
-                class: "config-input",
-                type: "password",
-                autocomplete: "off",
-                value: key.value,
-                placeholder:
-                  keySet.value === true
-                    ? tr("已保存；输入新的 key 可替换", "Saved; enter a new key to replace it")
-                    : tr("粘贴 API key", "Paste the API key"),
-                disabled: busyKey.value,
-                "data-testid": "qpm-set-key",
-                style: { flex: "1 1 0", minWidth: 0 },
-                onInput: (e) => {
-                  key.value = e.target.value;
-                },
-                onKeydown: (e) => {
-                  if (e.key === "Enter") saveKey();
-                },
-              }),
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "rename-dialog-btn rename-dialog-btn--confirm",
-                  style: btnStyle,
-                  disabled: busyKey.value || key.value.trim() === "",
-                  "data-testid": "qpm-set-key-save",
-                  onClick: saveKey,
-                },
-                tr("保存", "Save"),
-              ),
-            ]),
-            h(
-              "div",
-              { style: muted },
-              keySet.value === true
-                ? tr("✓ 已保存。加密保存，之后不再显示。", "✓ Saved. Stored encrypted and never shown again.")
-                : tr("还没有保存。加密保存，之后不再显示；不要把 key 发到聊天里。怎么获取见“快速上手”。", "Not saved yet. Stored encrypted and never shown again; never paste it into the chat. \"Get started\" shows how to get one."),
-            ),
-            errorLine(keyError.value, "qpm-set-key-error"),
-          ]);
-
-        const userBox = () =>
-          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
-            h("label", { style: labelStyle, for: "qpm-set-user" }, tr("QSC 用户 ID（可选）", "QSC user ID (optional)")),
-            row([
-              h("input", {
-                id: "qpm-set-user",
-                class: "config-input",
-                type: "text",
-                autocomplete: "off",
-                value: userId.value,
-                placeholder: tr("QSC 请求人标识", "QSC requester identifier"),
-                disabled: busyUser.value,
-                "data-testid": "qpm-set-user",
-                style: { flex: "1 1 0", minWidth: 0 },
-                onInput: (e) => {
-                  userId.value = e.target.value;
-                },
-                onKeydown: (e) => {
-                  if (e.key === "Enter") saveUser();
-                },
-              }),
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "rename-dialog-btn rename-dialog-btn--confirm",
-                  style: btnStyle,
-                  disabled: busyUser.value || userId.value.trim() === savedUserId.value,
-                  "data-testid": "qpm-set-user-save",
-                  onClick: saveUser,
-                },
-                tr("保存", "Save"),
-              ),
-            ]),
-            h(
-              "div",
-              { style: muted, "data-testid": "qpm-set-user-hint" },
-              tr(
-                "填写 QSC 使用的请求人标识，可能是用户名或邮箱。只用来列出你自己的 Standard Request，不会查别人的。留空并保存会清除。",
-                "Enter the requester identifier used by QSC; it may be a user name or an e-mail address. Only used to list your own Standard Requests, never anyone else's. Save it empty to clear it.",
-              ),
-            ),
-            errorLine(userError.value, "qpm-set-user-error"),
-          ]);
 
         return () =>
-          h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-4)" } }, [keyBox(), userBox()]);
+          h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
+            // Cancel closes this dialog; nothing unsaved is kept (the form re-reads when reopened).
+            h(SettingsForm, { onSaved, cancellable: true, onCancel: () => api.closePanel() }, {
+              default: () => [
+                h(
+                  "div",
+                  {
+                    style: { fontWeight: "bold", color: keySet.value ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
+                    "data-testid": "qpm-key-state",
+                  },
+                  keySet.value === null
+                    ? ""
+                    : keySet.value
+                      ? tr("✓ 已保存 API key", "✓ API key saved")
+                      : tr("还没有保存 API key。不要把 key 发到聊天里；怎么获取见“快速上手”。", "No API key saved yet. Never paste the key into the chat; \"Get started\" shows how to get one."),
+                ),
+              ],
+            }),
+            error.value ? h("div", { style: { color: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-set-error" }, error.value) : null,
+          ]);
       },
     },
   });

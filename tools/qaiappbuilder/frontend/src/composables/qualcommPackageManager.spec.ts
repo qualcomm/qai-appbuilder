@@ -18,12 +18,12 @@ const activate = new Function(
   `${source.replace("export function activate", "function activate")}; return activate;`,
 )();
 
+let formEmit: ((e: string) => void) | null = null;
+
 type Opts = {
   keySet?: boolean;
   closePanel?: boolean;
-  failSave?: boolean;
   userId?: string;
-  failUser?: string;
   /** What the write routes answer; a function sees the request body. */
   prepare?: unknown | ((body: any) => unknown);
   confirm?: unknown | ((body: any) => unknown);
@@ -41,6 +41,23 @@ function build(opts: Opts = {}) {
       panels[spec.id ?? "default"] = { title: spec.title, component: spec.component };
     },
     toast: { success: vi.fn(), error: vi.fn() },
+    // The host's settings form is a component; here a stand-in that records its props and events.
+    components: {
+      SettingsForm: Vue.defineComponent({
+        name: "SettingsFormStub",
+        props: { cancellable: Boolean },
+        emits: ["saved", "cancel"],
+        setup(props, { slots, emit }) {
+          formEmit = emit as (e: string) => void;
+          return () =>
+            Vue.h("form", { "data-testid": "settings-form-stub", "data-cancellable": String(props.cancellable) }, [
+              slots.default?.(),
+              Vue.h("button", { type: "button", "data-testid": "stub-cancel", onClick: () => emit("cancel") }, "Cancel"),
+              Vue.h("button", { type: "button", "data-testid": "stub-saved", onClick: () => emit("saved") }, "Save"),
+            ]);
+        },
+      }),
+    },
     sendPrompt: vi.fn(),
     fetch: vi.fn(async (path: string, init?: { method?: string; body?: any }) => {
       if (path === "status") return { api_key_set: opts.keySet ?? false, user_id: opts.userId ?? "" };
@@ -48,14 +65,6 @@ function build(opts: Opts = {}) {
       if (path === "write/prepare") return answer(opts.prepare);
       if (path === "write/confirm") return answer(opts.confirm);
       if (path === "write/cancel") return { ok: true, message: "" };
-      if (path === "user" && init?.method === "POST") {
-        if (opts.failUser) throw new Error(opts.failUser);
-        return { user_id: String(init.body.user_id ?? "").trim() };
-      }
-      if (path === "key" && init?.method === "POST") {
-        if (opts.failSave) throw new Error("The API key could not be stored.");
-        return { api_key_set: true };
-      }
       throw new Error(`unexpected ${path}`);
     }),
   };
@@ -183,6 +192,8 @@ describe("Qualcomm Package Manager quick-start panel", () => {
 });
 
 // ---- the Settings dialog -------------------------------------------------------------------------
+// The fields (API key, user ID, timeout) and the Test connection button are the host's settings form,
+// built from extension.json and tested with it; this panel only wraps it.
 
 describe("Qualcomm Package Manager Settings dialog", () => {
   it("is named Settings in every language", () => {
@@ -190,118 +201,58 @@ describe("Qualcomm Package Manager Settings dialog", () => {
     expect(title).toEqual({ en: "Settings", "zh-CN": "设置", "zh-TW": "設定" });
   });
 
-  it("shows the saved user ID, and never the key", async () => {
-    const { wrapper } = settings({ keySet: true, userId: "jsmith" });
+  it("is the host's settings form with a Cancel button, and has no input of its own", async () => {
+    const { wrapper } = settings({ keySet: true });
     await flushPromises();
-    expect((wrapper.get('[data-testid="qpm-set-user"]').element as HTMLInputElement).value).toBe("jsmith");
-    expect((wrapper.get('[data-testid="qpm-set-key"]').element as HTMLInputElement).value).toBe("");
-    expect(wrapper.text()).toContain("已保存");
-    expect(wrapper.get('[data-testid="qpm-set-key"]').attributes("type")).toBe("password");
+    const form = wrapper.get('[data-testid="settings-form-stub"]');
+    expect(form.attributes("data-cancellable")).toBe("true");
+    expect(wrapper.find("input").exists()).toBe(false); // the key / user ID / timeout fields come from the form
   });
 
-  it("saves the key through the route, clears the field and never keeps the key in the page", async () => {
-    const { wrapper, api } = settings();
+  it("Cancel closes the dialog", async () => {
+    const { wrapper, api } = settings({ keySet: true });
     await flushPromises();
-    const input = wrapper.get('[data-testid="qpm-set-key"]');
-    const save = wrapper.get('[data-testid="qpm-set-key-save"]');
-    expect(save.attributes("disabled")).toBeDefined(); // nothing typed yet
-    await input.setValue("  SECRET-KEY-123  ");
-    await save.trigger("click");
+    await wrapper.get('[data-testid="stub-cancel"]').trigger("click");
+    expect(api.closePanel).toHaveBeenCalledTimes(1);
+  });
+
+  it("says whether a key is saved, and re-reads that after a save", async () => {
+    const { wrapper, api } = settings({ keySet: false });
     await flushPromises();
-    expect(api.fetch).toHaveBeenCalledWith("key", { method: "POST", body: { api_key: "SECRET-KEY-123" } });
-    expect((input.element as HTMLInputElement).value).toBe("");
-    expect(wrapper.html()).not.toContain("SECRET-KEY-123");
-    expect(api.toast.success).toHaveBeenCalled();
-    expect(wrapper.text()).toContain("已保存");
+    expect(wrapper.get('[data-testid="qpm-key-state"]').text()).toContain("还没有保存 API key");
+    api.fetch.mockImplementation(async (path: string) =>
+      path === "status" ? { api_key_set: true, user_id: "" } : (() => { throw new Error(`unexpected ${path}`); })(),
+    );
+    await wrapper.get('[data-testid="stub-saved"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="qpm-key-state"]').text()).toContain("已保存 API key");
+    expect(api.toast.success).toHaveBeenCalledWith("已保存");
     expect(api.sendPrompt).not.toHaveBeenCalled(); // the key never goes near the chat
   });
 
-  it("a failed key save is shown and nothing is sent to the chat", async () => {
-    const { wrapper, api } = settings({ failSave: true });
+  it("never calls the old key / user routes: the host form saves them", async () => {
+    const { wrapper, api } = settings({ keySet: true, userId: "jsmith" });
     await flushPromises();
-    await wrapper.get('[data-testid="qpm-set-key"]').setValue("k");
-    await wrapper.get('[data-testid="qpm-set-key-save"]').trigger("click");
+    await wrapper.get('[data-testid="stub-saved"]').trigger("click");
     await flushPromises();
-    expect(wrapper.get('[data-testid="qpm-set-key-error"]').text()).toContain("could not be stored");
-    expect(api.toast.error).toHaveBeenCalled();
-    expect(api.sendPrompt).not.toHaveBeenCalled();
-  });
-
-  it("saves the user ID and keeps showing it; Save is off until it changes", async () => {
-    const { wrapper, api } = settings({ userId: "old" });
-    await flushPromises();
-    const save = wrapper.get('[data-testid="qpm-set-user-save"]');
-    expect(save.attributes("disabled")).toBeDefined(); // unchanged
-    await wrapper.get('[data-testid="qpm-set-user"]').setValue("  jsmith  ");
-    expect(save.attributes("disabled")).toBeUndefined();
-    await save.trigger("click");
-    await flushPromises();
-    expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: "  jsmith  " } });
-    expect((wrapper.get('[data-testid="qpm-set-user"]').element as HTMLInputElement).value).toBe("jsmith");
-    expect(wrapper.get('[data-testid="qpm-set-user-save"]').attributes("disabled")).toBeDefined();
-    expect(api.toast.success).toHaveBeenCalled();
-  });
-
-  it("clears the user ID when it is saved empty", async () => {
-    const { wrapper, api } = settings({ userId: "jsmith" });
-    await flushPromises();
-    await wrapper.get('[data-testid="qpm-set-user"]').setValue("");
-    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
-    await flushPromises();
-    expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: "" } });
-    expect(api.toast.success).toHaveBeenCalledWith("已清除用户 ID");
-  });
-
-  it("a refused user ID is shown and the old one stays", async () => {
-    const { wrapper } = settings({ userId: "keep", failUser: "The user ID may only contain letters" });
-    await flushPromises();
-    await wrapper.get('[data-testid="qpm-set-user"]').setValue("a b");
-    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
-    await flushPromises();
-    expect(wrapper.get('[data-testid="qpm-set-user-error"]').text()).toContain("only contain letters");
-    // still dirty: the user sees it was not saved
-    expect(wrapper.get('[data-testid="qpm-set-user-save"]').attributes("disabled")).toBeUndefined();
-  });
-
-  it("saving the key does not touch the user ID and the other way round", async () => {
-    const { wrapper, api } = settings({ userId: "jsmith" });
-    await flushPromises();
-    await wrapper.get('[data-testid="qpm-set-key"]').setValue("K");
-    await wrapper.get('[data-testid="qpm-set-key-save"]').trigger("click");
-    await flushPromises();
-    expect(api.fetch.mock.calls.filter((c: any[]) => c[0] === "user")).toEqual([]);
-    await wrapper.get('[data-testid="qpm-set-user"]').setValue("other");
-    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
-    await flushPromises();
-    expect(api.fetch.mock.calls.filter((c: any[]) => c[0] === "key").length).toBe(1);
-  });
-
-  it("describes the requester identifier without requiring an e-mail", async () => {
-    const { wrapper, locale } = settings();
-    await flushPromises();
-    expect(wrapper.get('label[for="qpm-set-user"]').text()).toBe("QSC 用户 ID（可选）");
-    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("用户名或邮箱");
-    locale.value = "en";
-    await flushPromises();
-    expect(wrapper.get('[data-testid="qpm-set-user-hint"]').text()).toContain("user name or an e-mail address");
-  });
-
-  it.each(["jingweif", "name@company.com"])("accepts %j without an e-mail warning", async (value) => {
-    const { wrapper, api } = settings();
-    await flushPromises();
-    await wrapper.get('[data-testid="qpm-set-user"]').setValue(value);
-    expect(wrapper.find('[data-testid="qpm-set-user-warn"]').exists()).toBe(false);
-    await wrapper.get('[data-testid="qpm-set-user-save"]').trigger("click");
-    await flushPromises();
-    expect(api.fetch).toHaveBeenCalledWith("user", { method: "POST", body: { user_id: value } });
+    const paths = api.fetch.mock.calls.map((c: any[]) => c[0]);
+    expect(paths.every((p: string) => p === "status")).toBe(true);
   });
 
   it("works in English", async () => {
     const { wrapper, locale } = settings();
     locale.value = "en";
     await flushPromises();
-    expect(wrapper.text()).toContain("QSC user ID (optional)");
-    expect(wrapper.text()).toContain("Not saved yet");
+    expect(wrapper.text()).toContain("No API key saved yet");
+  });
+
+  it("shows a failed status read as an error line and keeps the form", async () => {
+    const b = build({ keySet: true });
+    b.api.fetch.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(b.panels.settings!.component);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="qpm-set-error"]').text()).toBe("offline");
+    expect(wrapper.find('[data-testid="settings-form-stub"]').exists()).toBe(true);
   });
 });
 // ---- the Submit SR dialog ------------------------------------------------------------------------

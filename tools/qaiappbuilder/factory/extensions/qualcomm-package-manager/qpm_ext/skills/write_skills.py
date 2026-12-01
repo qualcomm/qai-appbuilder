@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 
 from .. import confirm_gate as cg, net
-from ..config import QSC_BASE_URL
+from ..config import QSC_BASE_URL, long_call_timeout
 from ..qsc_client import QSCClient, QSCError, get_client
 from .st_skills import SkillResult, _err
 
@@ -637,7 +637,7 @@ def _do_create_sr(
         method="POST",
     )
     try:
-        with net.open_url(req, timeout=60) as resp:
+        with net.open_url(req, timeout=long_call_timeout()) as resp:
             code = resp.status
             raw = resp.read().decode("utf-8", errors="replace")
             loc = resp.headers.get("Location", "")

@@ -27,16 +27,27 @@ dialogs is fixed; the model is not involved.
    log in with your Qualcomm account, click your username > **Settings** > **API Keys** tab >
    **Generate**, then copy the key. A new key replaces the old one; a key expires after 6 months.
 2. **Save it**: click **Settings**, paste the key and click **Save**. It is stored encrypted
-   and is never shown again (the same field is on the extension card's Settings). In the same
-   dialog you can enter your **QSC user ID**, the requester identifier used by QSC. It may
-   be a user name or an e-mail address. It is needed only to list your own Standard Requests
-   and is stored encrypted next to the key. An empty list is normal and does not prove the
-   identifier is missing or incorrect.
+   and is never shown again. In the same dialog you can enter your **QSC user ID**, the requester
+   identifier used by QSC. It may be a user name or an e-mail address. It is needed only to list your
+   own Standard Requests; it is stored encrypted next to the key and shown back so you can check it.
+   It is not validated: a wrong ID simply lists nothing, and you are responsible for it. An empty list
+   is normal and does not prove the identifier is missing or incorrect. Then click **Test connection**
+   to check that the saved key works (it is off while there are unsaved changes).
+   This is the app's own settings form: the same one, with the same button, is under
+   **Settings > Extensions > Configure**, so both places always agree.
+
+   **Request timeout (s)** (default 60, 5 to 600) is how long to wait for QSC to answer **one request**.
+   Raise it on a slow network. Creating a Standard Request and downloading a diff always wait at least
+   60 s, and a longer value applies to them too. It is not the total time of an operation: failed
+   reads are retried (up to 3 times, with back-off), and background searches poll every 30 s for up
+   to 10 to 30 minutes. Creating a Standard Request is still sent exactly once and never retried.
 3. **Ask**, or click an example in the dialog.
 
-The dialogs are in `web/index.js`. They talk to the extension through six routes: `GET status`
-(is a key saved? the user ID; never the key), `POST key` and `POST user` (Settings), and
-`POST write/prepare`, `POST write/confirm`, `POST write/cancel` (Request CR delivery).
+The dialogs are in `web/index.js`. They talk to the extension through four routes: `GET status`
+(is a key saved? the user ID; never the key) and `POST write/prepare`, `POST write/confirm`,
+`POST write/cancel` (Request CR delivery). The key, the user ID and the timeout are saved by the app's
+settings form from `settings[]` in `extension.json`, not by a route of this extension, and
+**Test connection** is an action declared there (`ui.actions`, `in_settings`).
 
 If you ask the assistant for "my Standard Requests" before a user ID is saved, it tells you to
 open **Settings**. The QSC API has no call that returns the current user, so the extension cannot
@@ -144,10 +155,10 @@ remove the extension with *delete data* ticked.
 ## Layout
 
 ```
-extension.json          manifest: 2 tools, 6 routes, the key and timeout settings, prompt
+extension.json          manifest: 2 tools, 4 routes, the settings (key, user ID, timeout), the Test connection action, prompt
 prompts/active.md       rules the model follows in this mode
-web/index.js            the Get started, Request CR delivery and Settings dialogs (front end)
-qpm_ext/__init__.py     activate(): the two tools and the six routes (key, user ID, form checks, write/prepare|confirm|cancel)
+web/index.js            the Get started, Request CR delivery and Settings dialogs (Settings = the app's form)
+qpm_ext/__init__.py     activate(): the two tools, the four routes (status, form checks, write/prepare|confirm|cancel) and the Test connection action
 qpm_ext/dispatcher.py   intent -> skill routing, and the four doors (read/download/prepare/confirm); the last two are reachable only from the dialog
 qpm_ext/confirm_gate.py the two-stage write gate
 qpm_ext/qsc_client.py   QSC HTTP client (retries, paging)

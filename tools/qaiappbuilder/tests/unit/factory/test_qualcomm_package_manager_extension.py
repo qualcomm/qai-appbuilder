@@ -975,7 +975,7 @@ def test_a_retry_that_recovers_returns_the_data_and_no_error(world, monkeypatch)
 def test_an_empty_sr_list_is_a_normal_result(world, qsc) -> None:
     qsc.get_all_pages = lambda *_a, **_k: []
     pkg(world, "skills.sr_skills").get_client = lambda: qsc
-    route(world, "POST", "user", {"user_id": "jingweif"})
+    save_settings(world, qsc_user_id="jingweif")
     out = call(world, "qpm_query", intent="list_my_srs", params={})
     assert "No Standard Request was found for user jingweif" in out
     assert not out.startswith("ERROR") and "e-mail" not in out
@@ -1062,7 +1062,7 @@ def test_a_read_back_failure_after_a_write_shows_the_trace_id(world, qsc_answers
 def test_an_empty_sr_list_does_not_infer_the_saved_id_is_wrong(world, qsc) -> None:
     qsc.get_all_pages = lambda *_a, **_k: []
     pkg(world, "skills.sr_skills").get_client = lambda: qsc
-    route(world, "POST", "user", {"user_id": "jingweif"})
+    save_settings(world, qsc_user_id="jingweif")
     out = call(world, "qpm_query", intent="list_my_srs", params={})
     assert out == "No Standard Request was found for user jingweif."
     assert "Settings" not in out and "correct" not in out
@@ -1086,18 +1086,33 @@ def route(world, method: str, path: str, body=None):
     return asyncio.run(call_handler(handler, req))
 
 
+def save_settings(world, **values):
+    """Save the way the settings form does: through the host's update (validated, all or nothing).
+
+    The API key is required, so a key is saved first when none is (as a user has to).
+    """
+    from qai.platform.user_extensions import ExtensionStateStore, update_settings
+
+    state = ExtensionStateStore(world.tmp / "state.json")
+    world.state = getattr(world, "state", state)
+    manifest, secrets = world.host.manifest(NAME), world.host.secrets_of(NAME)
+    if "qsc_api_key" not in values and "qsc_api_key" not in secrets.keys():
+        values = {"qsc_api_key": KEY, **values}
+    update_settings(manifest, world.state, secrets, values)
+    world.env.settings = world.state.settings(NAME)
+
+
 def test_only_the_dialog_routes_are_served(world) -> None:
-    served = [
+    for method, path in (
         ("GET", "status"),
-        ("POST", "key"),
-        ("POST", "user"),
         ("POST", "write/prepare"),
         ("POST", "write/confirm"),
         ("POST", "write/cancel"),
-    ]
-    for method, path in served:
+    ):
         assert world.host.route_handler(NAME, method, path) is not None
     for method, path in (
+        ("POST", "key"),  # the host's settings form saves these now
+        ("POST", "user"),
         ("GET", "key"),
         ("POST", "status"),
         ("GET", "write/prepare"),
@@ -1118,91 +1133,56 @@ def test_status_says_whether_a_key_is_saved_and_never_returns_it(world) -> None:
     assert KEY not in repr(out)
 
 
-def test_saving_the_key_stores_it_trimmed_and_never_logs_or_echoes_it(world, caplog) -> None:
+def test_the_key_saved_by_the_settings_form_is_seen_at_once_and_never_echoed(world, caplog) -> None:
     with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
-        out = route(world, "POST", "key", {"api_key": f"  {KEY}  "})
-    assert out == {"api_key_set": True}
-    assert world.store.get(f"ext.{NAME}", "qsc_api_key") == KEY  # trimmed
+        save_settings(world, qsc_api_key=KEY)
+    assert world.store.get(f"ext.{NAME}", "qsc_api_key") == KEY
     assert pkg(world, "config").read_api_key() == KEY  # the tools see it at once
-    assert KEY not in repr(out)
+    assert route(world, "GET", "status")["api_key_set"] is True
     assert KEY not in "\n".join(r.getMessage() for r in caplog.records)
+    # the settings card never returns it, only whether it is set
+    view = {s["key"]: s for s in settings_view(world)}
+    assert view["qsc_api_key"]["is_set"] is True and "value" not in view["qsc_api_key"]
+    assert KEY not in repr(view)
 
 
-@pytest.mark.parametrize("body", [None, {}, {"api_key": ""}, {"api_key": "   "}, "text", [1]])
-def test_saving_without_a_key_changes_nothing(world, body) -> None:
-    world.store.set(f"ext.{NAME}", "qsc_api_key", "old-key-value")
-    with pytest.raises(ExtensionError):
-        route(world, "POST", "key", body)
-    assert world.store.get(f"ext.{NAME}", "qsc_api_key") == "old-key-value"
+def settings_view(world):
+    from qai.platform.user_extensions import ExtensionStateStore
+    from qai.platform.user_extensions import settings_view as view
+
+    state = getattr(world, "state", None) or ExtensionStateStore(world.tmp / "state.json")
+    return view(world.host.manifest(NAME), state, world.host.secrets_of(NAME))
+
+# ---- the QSC user id: a settings field that is shown back, with no format check ---------------
 
 
-def test_a_store_failure_is_reported_without_the_key(world, monkeypatch, caplog) -> None:
-    def broken(*_a, **_k):
-        raise RuntimeError(f"keyring exploded while saving {KEY}")
-
-    monkeypatch.setattr(world.store, "set", broken)
-    with (
-        caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"),
-        pytest.raises(ExtensionError) as err,
-    ):
-        route(world, "POST", "key", {"api_key": KEY})
-    assert KEY not in str(err.value) and KEY not in repr(err.value.__cause__)
-    assert KEY not in "\n".join(r.getMessage() for r in caplog.records)
+def test_the_user_id_is_a_shown_setting_and_the_key_is_not(world) -> None:
+    by_key = {s.key: s for s in world.host.manifest(NAME).settings}
+    assert by_key["qsc_user_id"].reveal is True and by_key["qsc_user_id"].type == "secret"
+    assert by_key["qsc_api_key"].reveal is False and by_key["qsc_api_key"].required is True
 
 
-# ---- the QSC user id: saved from the Settings dialog, kept with the key ---------------------
-
-
-def test_the_user_id_is_not_a_card_setting_any_more(world) -> None:
-    keys = {s.key for s in world.host.manifest(NAME).settings}
-    assert "qsc_user_id" not in keys and "qsc_api_key" in keys
-
-
-def test_saving_the_user_id_stores_it_trimmed_and_status_returns_it(world, qsc) -> None:
-    assert route(world, "POST", "user", {"user_id": "  jsmith  "}) == {"user_id": "jsmith"}
+def test_saving_the_user_id_stores_it_and_the_card_and_status_show_it(world) -> None:
+    save_settings(world, qsc_user_id="jsmith")
     assert world.store.get(f"ext.{NAME}", "qsc_user_id") == "jsmith"
     assert route(world, "GET", "status")["user_id"] == "jsmith"
     assert pkg(world, "config").read_user_id() == "jsmith"  # the tools see it at once
+    view = {s["key"]: s for s in settings_view(world)}
+    assert view["qsc_user_id"]["value"] == "jsmith" and view["qsc_user_id"]["reveal"] is True
 
 
 def test_an_empty_user_id_clears_it(world) -> None:
-    route(world, "POST", "user", {"user_id": "jsmith"})
-    assert route(world, "POST", "user", {"user_id": "  "}) == {"user_id": ""}
+    save_settings(world, qsc_user_id="jsmith")
+    save_settings(world, qsc_user_id=None)
     assert not world.store.exists(f"ext.{NAME}", "qsc_user_id")
-    assert route(world, "POST", "user", {}) == {"user_id": ""}  # clearing nothing is fine
     assert route(world, "GET", "status")["user_id"] == ""
 
 
-@pytest.mark.parametrize(
-    "bad", ["a b", "a,b", "a:b", "x" * 101, "a\nb", "a/b", "a;status:Failed", "name=1", "名字"]
-)
-def test_a_user_id_that_could_alter_the_filter_is_refused(world, bad) -> None:
-    route(world, "POST", "user", {"user_id": "keep"})
-    with pytest.raises(ExtensionError):
-        route(world, "POST", "user", {"user_id": bad})
-    assert world.store.get(f"ext.{NAME}", "qsc_user_id") == "keep"  # nothing changed
-
-
-@pytest.mark.parametrize("good", ["jsmith", "J.Smith", "a_b-c", "user@qti.qualcomm.com", "u+1"])
-def test_ordinary_user_ids_are_accepted(world, good) -> None:
-    assert route(world, "POST", "user", {"user_id": good}) == {"user_id": good}
-
-
-def test_a_store_failure_for_the_user_id_is_reported_without_echoing_it(
-    world, monkeypatch, caplog
-) -> None:
-    def broken(*_a, **_k):
-        raise RuntimeError("keyring exploded for jsmith")
-
-    monkeypatch.setattr(world.store, "set", broken)
-    with (
-        caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"),
-        pytest.raises(ExtensionError) as err,
-    ):
-        route(world, "POST", "user", {"user_id": "jsmith"})
-    assert "jsmith" not in str(err.value) and "jsmith" not in repr(err.value.__cause__)
-    assert "jsmith" not in "\n".join(r.getMessage() for r in caplog.records)
-
+@pytest.mark.parametrize("any_id", ["jsmith", "J.Smith", "user@qti.qualcomm.com", "a b", "名字"])
+def test_the_user_id_is_not_checked_the_user_answers_for_it(world, any_id) -> None:
+    """A wrong ID just lists nothing; the user is responsible for it, so it is not refused."""
+    save_settings(world, qsc_user_id=any_id)
+    assert world.store.get(f"ext.{NAME}", "qsc_user_id") == any_id
 
 def test_listing_my_requests_uses_the_saved_user_id_in_the_filter(world, qsc) -> None:
     seen: list[dict] = []
@@ -1216,7 +1196,7 @@ def test_listing_my_requests_uses_the_saved_user_id_in_the_filter(world, qsc) ->
     pkg_sr.get_client = lambda: qsc
     out = call(world, "qpm_query", intent="list_my_srs", params={})
     assert out.startswith("ERROR") and "Settings" in out and not seen  # no id yet: asks for it
-    route(world, "POST", "user", {"user_id": "jsmith"})
+    save_settings(world, qsc_user_id="jsmith")
     out = call(world, "qpm_query", intent="list_my_srs", params={})
     assert "SR 7" in out and seen[0]["params"] == {"filter": "requester:jsmith"}
     # a different user is never listed, whatever the model passes
@@ -1232,11 +1212,11 @@ def test_a_user_id_saved_in_settings_is_seen_by_the_very_next_call_in_the_same_c
     pkg(world, "skills.sr_skills").get_client = lambda: qsc
     first = call(world, "qpm_query", conversation="chat-1", intent="list_my_srs", params={})
     assert first.startswith("ERROR") and "Settings" in first  # nothing saved yet
-    route(world, "POST", "user", {"user_id": "jingweif"})
+    save_settings(world, qsc_user_id="jingweif")
     again = call(world, "qpm_query", conversation="chat-1", intent="list_my_srs", params={})
     assert not again.startswith("ERROR")  # same conversation, no reload, no new chat
     assert "No Standard Request was found for user jingweif" in again
-    route(world, "POST", "user", {"user_id": ""})  # and clearing it is seen at once too
+    save_settings(world, qsc_user_id=None)  # and clearing it is seen at once too
     gone = call(world, "qpm_query", conversation="chat-1", intent="list_my_srs", params={})
     assert gone.startswith("ERROR") and "Settings" in gone
 
@@ -1259,7 +1239,9 @@ def test_the_panel_module_is_shipped_and_keeps_the_key_out_of_storage() -> None:
     assert source.count("api.panel(") == 3  # Get started + Submit SR + Settings
     assert "write/prepare" in source and "write/confirm" in source
     assert "Confirm QSC write" not in source  # the old button is gone
-    assert 'type: "password"' in source  # the key field hides what is typed
+    # the key field is the host settings form: it hides what is typed and has its own tests
+    assert "api.components.SettingsForm" in source and "write-only" in source
+    assert "api.fetch(\"key\"" not in source and "api.fetch(\"user\"" not in source
     assert "localStorage" not in source and "sessionStorage" not in source
 
 
@@ -1607,6 +1589,175 @@ def test_create_sr_requires_201_and_valid_id_and_marks_missing_cr_unverified(  #
     if expected == "unknown":
         assert "[created]" not in out.message
 
+
+# ---- the request timeout (a Settings value, default 60) -----------------------------------------
+
+
+class _Resp:
+    status = 201
+
+    def __init__(self, body: Any = None) -> None:
+        self.headers = {"Location": "/chipSoftware/standardRequests/5"}
+        self._body = body if body is not None else {"standardRequestId": 5}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, *a):
+        return json.dumps(self._body).encode()
+
+
+def test_the_timeout_setting_defaults_to_60_like_the_case_manager(world) -> None:
+    by_key = {s.key: s for s in world.host.manifest(NAME).settings}
+    assert (by_key["timeout"].default, by_key["timeout"].min, by_key["timeout"].max) == (60, 5, 600)
+    assert pkg(world, "config").read_timeout() == 60  # nothing saved: the default
+
+
+def test_a_normal_request_waits_as_long_as_the_setting_and_a_change_applies_at_once(
+    world, monkeypatch
+) -> None:
+    seen: list[float] = []
+    mod = pkg(world, "qsc_client")
+    monkeypatch.setattr(mod.net, "open_url", lambda req, timeout: (seen.append(timeout), _Resp({}))[1])
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    client = mod.QSCClient()  # one client, kept: it must follow the setting per request
+    client.get("/tools")
+    world.env.settings = {"timeout": 120}
+    client.get("/tools")
+    world.env.settings = {"timeout": 7}
+    client.get("/tools")
+    assert seen == [60, 120, 7]
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, 60), (30, 60), (60, 60), (150, 150), (600, 600)])
+def test_creating_an_sr_waits_at_least_60_s_and_follows_a_longer_setting(
+    world, monkeypatch, setting, expected
+) -> None:
+    ws = pkg(world, "skills.write_skills")
+    seen: list[float] = []
+    monkeypatch.setattr(ws.net, "open_url", lambda req, timeout: (seen.append(timeout), _Resp())[1])
+    world.env.settings = {} if setting is None else {"timeout": setting}
+    ws._do_create_sr(FakeQsc(), "SP", [11])
+    assert seen == [expected], f"timeout setting {setting!r}"
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, 60), (20, 60), (240, 240)])
+def test_a_diff_download_waits_at_least_60_s_and_follows_a_longer_setting(
+    world, monkeypatch, tmp_path, setting, expected
+) -> None:
+    dd = pkg(world, "skills.diff_download")
+    seen: list[float] = []
+
+    class Body(_Resp):
+        def read(self, n=-1):
+            return b"" if seen and getattr(self, "done", False) else self._chunk()
+
+        def _chunk(self):
+            self.done = True
+            return b"data"
+
+    monkeypatch.setattr(dd.net, "open_url", lambda req, timeout: (seen.append(timeout), Body())[1])
+    world.env.settings = {} if setting is None else {"timeout": setting}
+    assert dd._download("https://example.invalid/x", str(tmp_path / "d.bin")) == 4
+    assert seen == [expected]
+
+
+# ---- the Test connection button ---------------------------------------------------------------
+
+
+def test_test_connection_is_a_settings_button_and_not_a_chat_box_action(world) -> None:
+    buttons = world.host.settings_actions(NAME)
+    assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
+    assert buttons[0]["labels"]["zh-CN"] == "测试连接" and buttons[0]["labels"]["zh-TW"] == "測試連線"
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    assert entry["actions"] == []
+
+
+def test_test_connection_without_a_key_says_so_in_each_language_and_calls_nothing(
+    world, monkeypatch
+) -> None:
+    mod = pkg(world, "qsc_client")
+    monkeypatch.setattr(mod.net, "open_url", lambda *a, **k: pytest.fail("no key: no request"))
+    en = press(world, "test_connection", values={}).message
+    assert "No QSC API key is saved" in en
+    decl, handler = world.host.action_handler(NAME, "test_connection")
+    zh = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    assert zh.ok is False and "还没有保存 QSC API key" in zh.message
+    tw = asyncio.run(run_action(decl, handler, {}, lang="zh-TW"))
+    assert "尚未儲存 QSC API key" in tw.message
+
+
+def test_test_connection_with_a_working_key_is_one_light_read_with_one_attempt(
+    world, monkeypatch
+) -> None:
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    mod = pkg(world, "qsc_client")
+    seen: list[tuple[str, float]] = []
+
+    def answer(req, timeout):
+        seen.append((req.full_url, timeout))
+        return _Resp({"data": []})
+
+    monkeypatch.setattr(mod.net, "open_url", answer)
+    world.env.settings = {"timeout": 45}
+    decl, handler = world.host.action_handler(NAME, "test_connection")
+    out = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    assert out.ok is True and out.message == "连接正常：已保存的 API key 可用。" and out.prompt == ""
+    assert len(seen) == 1 and "/tools" in seen[0][0] and "pageSize=1" in seen[0][0]
+    assert seen[0][1] == 45, "it uses the saved timeout"
+    assert KEY not in repr(out)
+
+
+@pytest.mark.parametrize("status", [500, 502])
+def test_test_connection_does_not_retry_on_a_server_error_and_shows_what_qsc_said(
+    world, monkeypatch, status
+) -> None:
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    mod = pkg(world, "qsc_client")
+    calls: list[int] = []
+
+    def boom(req, timeout):
+        calls.append(1)
+        raise urllib.error.HTTPError(
+            req.full_url, status, "x", {}, io.BytesIO(b'{"message": "Upstream down", "traceId": "T-9"}')
+        )
+
+    monkeypatch.setattr(mod.net, "open_url", boom)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: pytest.fail("a test must not back off"))
+    out = press(world, "test_connection")
+    assert out.ok is False and len(calls) == 1
+    assert "Upstream down" in out.message and "T-9" in out.message
+    assert KEY not in out.message
+
+
+def test_test_connection_with_a_rejected_key_asks_for_a_new_one(world, monkeypatch) -> None:
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    mod = pkg(world, "qsc_client")
+
+    def reject(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "x", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(mod.net, "open_url", reject)
+    decl, handler = world.host.action_handler(NAME, "test_connection")
+    zh = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    assert zh.ok is False and "无效或已过期" in zh.message
+    assert "invalid or expired" in press(world, "test_connection").message
+
+
+def test_test_connection_reports_a_network_failure_without_a_stack_trace(world, monkeypatch) -> None:
+    world.store.set(f"ext.{NAME}", "qsc_api_key", KEY)
+    mod = pkg(world, "qsc_client")
+
+    def down(req, timeout):
+        raise urllib.error.URLError("proxy refused")
+
+    monkeypatch.setattr(mod.net, "open_url", down)
+    out = press(world, "test_connection")
+    assert out.ok is False and "The connection test failed." in out.message
+    assert "Traceback" not in out.message
 
 @pytest.mark.parametrize("ok, available", [(False, True), (True, False), (True, None)])
 def test_diff_download_requires_success_and_explicit_all_available(

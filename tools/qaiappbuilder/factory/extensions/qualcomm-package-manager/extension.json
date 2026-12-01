@@ -28,40 +28,64 @@
     {
       "key": "qsc_api_key",
       "type": "secret",
-      "label": "QSC API key",
-      "description": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months. The Settings button under the chat box saves it too, together with your QSC user ID.",
+      "label": { "en": "QSC API key", "zh-CN": "QSC API key", "zh-TW": "QSC API key" },
+      "description": {
+        "en": "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months.",
+        "zh-CN": "你自己的 key。在 Qualcomm Software Center 网站生成：你的用户名 > Settings > API Keys > Generate。加密保存，之后不再显示。key 6 个月后过期。",
+        "zh-TW": "你自己的 key。在 Qualcomm Software Center 網站產生：你的使用者名稱 > Settings > API Keys > Generate。加密儲存，之後不再顯示。key 6 個月後到期。"
+      },
       "required": true
+    },
+    {
+      "key": "qsc_user_id",
+      "type": "secret",
+      "reveal": true,
+      "label": { "en": "QSC user ID (optional)", "zh-CN": "QSC 用户 ID（可选）", "zh-TW": "QSC 使用者 ID（選填）" },
+      "description": {
+        "en": "The requester identifier QSC uses; it may be a user name or an e-mail address. Only used to list your own Standard Requests, never anyone else's. Empty it and save to clear it.",
+        "zh-CN": "QSC 使用的请求人标识，可能是用户名或邮箱。只用来列出你自己的 Standard Request，不会查别人的。清空并保存即清除。",
+        "zh-TW": "QSC 使用的請求人識別，可能是使用者名稱或電子郵件。只用來列出你自己的 Standard Request，不會查別人的。清空並儲存即清除。"
+      }
     },
     {
       "key": "timeout",
       "type": "number",
-      "label": "Request timeout (s)",
-      "default": 30,
+      "label": { "en": "Request timeout (s)", "zh-CN": "请求超时（秒）", "zh-TW": "請求逾時（秒）" },
+      "description": {
+        "en": "How long to wait for QSC to answer one request. Raise it on a slow network. Creating a Standard Request and downloading a diff always wait at least 60 s; a longer value here applies to them too.",
+        "zh-CN": "等待 QSC 回应一次请求的最长时间。网络较慢时可调大。创建 Standard Request 和下载差异包始终至少等待 60 秒，这里设得更长时也对它们生效。",
+        "zh-TW": "等待 QSC 回應一次請求的最長時間。網路較慢時可調大。建立 Standard Request 與下載差異套件一律至少等待 60 秒，這裡設得更長時也對它們生效。"
+      },
+      "default": 60,
       "min": 5,
-      "max": 300
+      "max": 600
     }
-  ],
-  "ui": {
+  ],  "ui": {
     "label": {
       "en": "Qualcomm Package Manager",
       "zh-CN": "高通软件包管理",
       "zh-TW": "高通軟體套件管理"
     },
     "icon": "📦",
-    "module": "web/index.js"
+    "module": "web/index.js",
+    "actions": [
+      {
+        "id": "test_connection",
+        "label": { "en": "Test connection", "zh-CN": "测试连接", "zh-TW": "測試連線" },
+        "description": {
+          "en": "Checks the saved API key with a light read of QSC.",
+          "zh-CN": "用已保存的 API key 轻量读取一次 QSC，检查它是否可用。",
+          "zh-TW": "用已儲存的 API key 輕量讀取一次 QSC，檢查它是否可用。"
+        },
+        "in_settings": true,
+        "requires_saved": true
+      }
+    ]
   },
   "routes": [
     {
       "method": "GET",
       "path": "status"
-    },
-    {
-      "method": "POST",
-      "path": "key"
-    },
-    {
-      "method": "POST",
-      "path": "user"
     },
     {
       "method": "POST",

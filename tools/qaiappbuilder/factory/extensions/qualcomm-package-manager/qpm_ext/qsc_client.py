@@ -238,7 +238,8 @@ class QSCClient:
     ) -> None:
         self._explicit_key = api_key or ""
         self._base_url = base_url.rstrip("/")
-        self._timeout = timeout if timeout is not None else read_timeout()
+        # None = follow the Settings value on every request (like the key), so a change applies at once
+        self._timeout = timeout
         self._max_retries = max_retries if max_retries is not None else read_max_retries()
 
         if not (self._explicit_key or read_api_key()):
@@ -324,7 +325,8 @@ class QSCClient:
             )
 
             try:
-                with net.open_url(req, timeout=self._timeout) as resp:
+                wait = self._timeout if self._timeout is not None else read_timeout()
+                with net.open_url(req, timeout=wait) as resp:
                     raw = resp.read().decode("utf-8")
                     log.debug("%s %s -> %s", method, path, resp.status)
                     if not raw.strip():
