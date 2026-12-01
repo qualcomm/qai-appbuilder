@@ -56,7 +56,7 @@ Close a case, change its priority or fields, escalate to the TAM, or notify you 
 ## Layout
 
 ```
-extension.json          manifest: 2 tools, 13 routes, credentials and timeout settings, prompt
+extension.json          manifest: 2 tools, 13 routes, credentials settings, prompt
 prompts/active.md       rules the model follows in this mode
 web/index.js            the Get started, Review & submit (form) and Settings dialogs
 case_ext/__init__.py    activate(): the two tools and the routes
@@ -68,7 +68,7 @@ case_ext/file_dialog.py the system "open file" dialog (ctypes, no tkinter)
 case_ext/receipt.py     exclusive-create receipts
 case_ext/confirm_gate.py two-stage write gate
 case_ext/net.py         the only place that opens a connection
-case_ext/config.py      what the app injects (credentials, timeout, proxy, TLS, data dir)
+case_ext/config.py      what the app injects (credentials, proxy, TLS, data dir)
 ```
 
 ## Drafts and templates

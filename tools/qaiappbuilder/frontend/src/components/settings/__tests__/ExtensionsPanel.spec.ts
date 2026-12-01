@@ -167,6 +167,33 @@ describe("ExtensionsPanel", () => {
     await flushPromises();
     expect(m.saveExtensionSettings).toHaveBeenCalledWith("demo-ext", { endpoint: "https://a" });
   });
+
+  it("settings: a `reveal` secret shows as plain text; Clear sits beside a hidden one", async () => {
+    m.getExtensionSettings.mockResolvedValue([
+      { key: "user", type: "secret", label: "User", description: "", required: false, is_set: true, reveal: true, value: "svc-account" },
+      { key: "pass", type: "secret", label: "Pass", description: "", required: false, is_set: true },
+    ]);
+    m.saveExtensionSettings.mockResolvedValue([]);
+    const w = mountPanel();
+    await flushPromises();
+    await w.get('[data-testid="ext-settings-demo-ext"]').trigger("click");
+    await flushPromises();
+    const user = document.querySelector('[data-testid="ext-secret-user"]') as HTMLInputElement;
+    const pass = document.querySelector('[data-testid="ext-secret-pass"]') as HTMLInputElement;
+    expect(user.type).toBe("text");
+    expect(user.value).toBe("svc-account");
+    expect(document.querySelector('[data-testid="ext-secret-clear-user"]')).toBeNull();
+    expect(pass.type).toBe("password");
+    expect(pass.value).toBe("");
+    expect(pass.placeholder).toBe("********");
+    // the Clear button is in the same row as the input, not below it
+    const clear = document.querySelector('[data-testid="ext-secret-clear-pass"]') as HTMLElement;
+    expect(clear.parentElement).toBe(pass.parentElement);
+    // untouched: nothing is sent; edited: the new value is
+    (document.querySelector('[data-testid="ext-settings-dialog"]') as HTMLFormElement).dispatchEvent(new Event("submit"));
+    await flushPromises();
+    expect(m.saveExtensionSettings).toHaveBeenLastCalledWith("demo-ext", {});
+  });
 });
 
 describe("extensions locale parity", () => {

@@ -174,7 +174,10 @@ async function openSettings(ext: ExtensionStatus): Promise<void> {
   if (!loaded) return;
   fields.value = loaded;
   draft.value = Object.fromEntries(
-    loaded.map((f) => [f.key, f.type === "secret" ? "" : (f.value ?? (f.type === "bool" ? false : ""))]),
+    loaded.map((f) => [
+      f.key,
+      f.type === "secret" && !f.reveal ? "" : (f.value ?? (f.type === "bool" ? false : "")),
+    ]),
   );
   clearSecrets.value = new Set();
   configuring.value = ext.name;
@@ -187,7 +190,11 @@ async function saveSettings(): Promise<void> {
   for (const f of fields.value) {
     const v = draft.value[f.key];
     if (f.type === "secret") {
-      if (clearSecrets.value.has(f.key)) values[f.key] = null;
+      if (f.reveal) {
+        // shown as text: send it only when changed (emptying it clears it)
+        const next = typeof v === "string" ? v.trim() : "";
+        if (next !== String(f.value ?? "")) values[f.key] = next === "" ? null : next;
+      } else if (clearSecrets.value.has(f.key)) values[f.key] = null;
       else if (typeof v === "string" && v !== "") values[f.key] = v; // empty = keep
     } else if (f.type === "number") {
       values[f.key] = v === "" || v === null || v === undefined ? null : Number(v);
@@ -615,7 +622,7 @@ onMounted(refresh);
             <select
               v-else-if="f.type === 'select'"
               v-model="draft[f.key]"
-              class="input"
+              class="svc-cfg-select"
             >
               <option value="">—</option>
               <option
@@ -628,34 +635,51 @@ onMounted(refresh);
               v-else-if="f.type === 'number'"
               v-model="draft[f.key]"
               type="number"
-              class="input"
+              class="svc-cfg-input"
               :min="f.min ?? undefined"
               :max="f.max ?? undefined"
             />
-            <template v-else-if="f.type === 'secret'">
+            <!-- A `reveal` secret (a user name) is shown as plain text and is
+                 cleared by emptying the field; any other secret stays hidden,
+                 with its Clear button to the right of the input. -->
+            <input
+              v-else-if="f.type === 'secret' && f.reveal"
+              v-model="draft[f.key]"
+              type="text"
+              class="svc-cfg-input"
+              autocomplete="off"
+              :placeholder="t('extensions.settings.secretUnset')"
+              :data-testid="`ext-secret-${f.key}`"
+            />
+            <div
+              v-else-if="f.type === 'secret'"
+              class="ext-field__secret"
+            >
               <input
                 v-model="draft[f.key]"
                 type="password"
-                class="input"
+                class="svc-cfg-input"
                 autocomplete="new-password"
                 :disabled="clearSecrets.has(f.key)"
-                :placeholder="f.is_set ? t('extensions.settings.secretKeep') : t('extensions.settings.secretUnset')"
+                :placeholder="f.is_set ? '********' : t('extensions.settings.secretUnset')"
+                :title="f.is_set ? t('extensions.settings.secretKeep') : ''"
                 :data-testid="`ext-secret-${f.key}`"
               />
               <button
                 v-if="f.is_set"
                 type="button"
-                class="btn btn-ghost btn-sm"
+                class="btn btn-ghost btn-sm ext-field__clear"
+                :data-testid="`ext-secret-clear-${f.key}`"
                 @click="toggleClearSecret(f.key)"
               >
                 {{ clearSecrets.has(f.key) ? t("extensions.settings.keep") : t("extensions.settings.clear") }}
               </button>
-            </template>
+            </div>
             <input
               v-else
               v-model="draft[f.key]"
               type="text"
-              class="input"
+              class="svc-cfg-input"
             />
             <span
               v-if="f.description"

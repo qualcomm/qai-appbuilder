@@ -108,6 +108,35 @@ def test_view_never_returns_secret_values(env) -> None:
     assert view["limit"]["min"] == 1 and view["region"]["options"] == ["us", "eu"]
 
 
+def test_reveal_secret_is_shown_back_but_other_secrets_are_not(env) -> None:
+    state, secrets, _store = env
+    settings = [
+        {"key": "user", "type": "secret", "label": "User", "reveal": True},
+        {"key": "pw", "type": "secret", "label": "Password"},
+    ]
+    secrets.set("user", "svc-account")
+    secrets.set("pw", "s3cret")
+    view = {i["key"]: i for i in settings_view(_m(settings), state, secrets)}
+    assert view["user"]["value"] == "svc-account" and view["user"]["reveal"] is True
+    assert "value" not in view["pw"] and "reveal" not in view["pw"]
+    assert "s3cret" not in repr(view)
+    secrets.delete("user")
+    again = {i["key"]: i for i in settings_view(_m(settings), state, secrets)}
+    assert again["user"]["value"] == "" and again["user"]["is_set"] is False
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"key": "a", "type": "text", "label": "x", "reveal": True},
+        {"key": "a", "type": "secret", "label": "x", "reveal": "yes"},
+    ],
+)
+def test_reveal_is_only_for_secrets_and_must_be_a_bool(setting: dict[str, Any]) -> None:
+    with pytest.raises(ManifestError, match="reveal"):
+        _m([setting])
+
+
 def test_update_stores_plain_values_and_secrets_separately(env) -> None:
     state, secrets, store = env
     update_settings(_m(), state, secrets, {"token": "s3cret", "limit": 7, "region": "eu"})

@@ -20,21 +20,14 @@
       "key": "case_username",
       "type": "secret",
       "label": "Case API username",
-      "description": "Your dedicated Qualcomm Case API service account (role QCCASE_API_USER, provisioned through your Qualcomm TAM). Stored encrypted. The Settings button under the chat box saves it too."
+      "reveal": true,
+      "description": "Your dedicated Qualcomm Case API service account (role QCCASE_API_USER, provisioned through your Qualcomm TAM). The Settings button under the chat box saves it too."
     },
     {
       "key": "case_password",
       "type": "secret",
       "label": "Case API password",
       "description": "Password of the service account. Stored encrypted, never shown again."
-    },
-    {
-      "key": "timeout",
-      "type": "number",
-      "label": "Request timeout (s)",
-      "default": 60,
-      "min": 5,
-      "max": 600
     }
   ],
   "ui": {
