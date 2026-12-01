@@ -104,6 +104,14 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "无法保存账号信息。",
         "zh-TW": "無法儲存帳號資訊。",
     },
+    "Connected; {projects} project(s) visible.": {
+        "zh-CN": "连接正常，可见 {projects} 个项目。",
+        "zh-TW": "連線正常，可見 {projects} 個專案。",
+    },
+    "Remaining calls: {calls}.": {
+        "zh-CN": "剩余调用次数：{calls}。",
+        "zh-TW": "剩餘呼叫次數：{calls}。",
+    },
     # -- routing checks -----------------------------------------------------------------------
     "ContactEmail is not an active contact for this account.": {
         "zh-CN": "ContactEmail 不是该账号下有效的联系人。",

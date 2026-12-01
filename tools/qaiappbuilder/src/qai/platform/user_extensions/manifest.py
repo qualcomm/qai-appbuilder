@@ -124,7 +124,11 @@ _UI_KEYS: Final[frozenset[str]] = frozenset({"label", "icon", "actions", "module
 #: ``ui.module`` must be an ES module in a SUBDIRECTORY (only that directory is
 #: served to the browser; the extension's Python and config stay private).
 UI_MODULE_SUFFIXES: Final[tuple[str, ...]] = (".js", ".mjs")
-_ACTION_KEYS: Final[frozenset[str]] = frozenset({"id", "label", "description", "fields"})
+_ACTION_KEYS: Final[frozenset[str]] = frozenset(
+    {"id", "label", "description", "fields", "in_settings", "requires_saved"}
+)
+#: At most this many actions may also appear in the settings form (a short row of buttons).
+_MAX_SETTINGS_ACTIONS: Final[int] = 4
 _ACTION_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _ICON_MAX: Final[int] = 8
 _MAX_ACTIONS: Final[int] = 8
@@ -270,6 +274,12 @@ class ActionDeclaration:
     fields: tuple[SettingDeclaration, ...] = ()
     #: ``{locale: text}`` when the manifest gave one per language, else empty.
     labels: Mapping[str, str] = field(default_factory=dict)
+    #: Also shown as a button in the settings form (Settings > Extensions > Configure and the
+    #: extension's own settings panel). Such an action has no ``fields``: it runs at once.
+    in_settings: bool = False
+    #: With ``in_settings``: the button is off while the form has unsaved changes (the action
+    #: works on the SAVED values, e.g. "Test connection").
+    requires_saved: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,8 +523,22 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
             if any(x.key == f.key for x in fields):
                 raise ManifestError(f"{where}.fields[{fi}].key {f.key!r} is declared twice")
             fields.append(f)
+        in_settings = entry.get("in_settings", False)
+        requires_saved = entry.get("requires_saved", False)
+        for flag, value in (("in_settings", in_settings), ("requires_saved", requires_saved)):
+            if not isinstance(value, bool):
+                raise ManifestError(f"{where}.{flag} must be true or false")
+        if requires_saved and not in_settings:
+            raise ManifestError(f"{where}.requires_saved is only valid with in_settings")
+        if in_settings and fields:
+            raise ManifestError(
+                f"{where}: an action shown in the settings form (in_settings) cannot have "
+                "fields; it runs at once"
+            )
         actions.append(
             ActionDeclaration(
+                in_settings=in_settings,
+                requires_saved=requires_saved,
                 id=action_id,
                 label=_text(entry["label"], label=f"{where}.label"),
                 description=_text(entry["description"], label=f"{where}.description")
@@ -523,6 +547,10 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
                 fields=tuple(fields),
                 labels=_texts(entry["label"]),
             )
+        )
+    if sum(1 for a in actions if a.in_settings) > _MAX_SETTINGS_ACTIONS:
+        raise ManifestError(
+            f"ui.actions: at most {_MAX_SETTINGS_ACTIONS} actions can have in_settings"
         )
     return UiDeclaration(
         label=_text(obj["label"], label="ui.label"),

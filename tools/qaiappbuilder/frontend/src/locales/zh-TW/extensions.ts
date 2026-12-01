@@ -69,6 +69,8 @@ const extensions = {
     none: "此擴充沒有可設定項目。",
     secretKeep: "已儲存 — 留空則維持不變",
     secretUnset: "未設定",
+    actionDone: "已完成",
+    saveFirst: "先儲存，再執行",
     willClear: "儲存後將清除",
     undo: "復原",
     clear: "清除",

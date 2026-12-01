@@ -248,6 +248,16 @@ def _route(w, method: str, path: str, body: Any = None, query: dict | None = Non
     return asyncio.run(call_handler(handler, req))
 
 
+def _action(w, action_id: str, lang: str = "") -> Any:
+    """Run an action the way the host does: look up its declaration + handler, validate, call."""
+    from qai.platform.user_extensions import run_action
+
+    found = w.host.action_handler(NAME, action_id)
+    assert found is not None, "action not registered: " + action_id
+    decl, handler = found
+    return asyncio.run(run_action(decl, handler, {}, lang=lang))
+
+
 def _fields(**over: str) -> dict[str, str]:
     base = {
         "subject": "Reboot after resume",
@@ -867,16 +877,16 @@ def _internal_error_api(world, body: bytes = b'{"code": "01", "reason": "Interna
 def test_a_500_is_explained_in_the_ui_language_and_the_services_words_are_kept(world) -> None:
     _creds(world)
     _internal_error_api(world)
-    zh = _route(world, "POST", "credentials/test", {"lang": "zh-CN"})["message"]
+    zh = _action(world, "test_connection", "zh-CN").message
     assert "服务返回了内部错误" in zh and "QCCASE_API_USER" in zh
     assert "Internal Error" in zh, "what the service said is shown as received"
     assert "The service returned an internal error" not in zh
-    tw = _route(world, "POST", "credentials/test", {"lang": "zh-TW"})["message"]
+    tw = _action(world, "test_connection", "zh-TW").message
     assert "服務回傳了內部錯誤" in tw
-    en = _route(world, "POST", "credentials/test", {"lang": "en"})["message"]
+    en = _action(world, "test_connection", "en").message
     assert "The service returned an internal error" in en
     # no language sent: English, never an error
-    assert "internal error" in _route(world, "POST", "credentials/test", {})["message"]
+    assert "internal error" in _action(world, "test_connection").message
 
 
 def test_language_comes_from_the_query_on_get_routes(world) -> None:
@@ -1250,12 +1260,12 @@ def test_test_connection_shows_what_the_service_said_on_a_500(world) -> None:
         raise urllib.error.HTTPError(request.full_url, 500, "x", {}, io.BytesIO(body))
 
     sys.modules[f"{world.prefix}.net"].open_url = boom
-    out = _route(world, "POST", "credentials/test", {})
-    assert out["ok"] is False
-    assert "HTTP 500" in out["message"] and "Upstream down" in out["message"]
-    assert "T-9" in out["message"]
-    assert "before writing" not in out["message"], "a read must not talk about writes"
-    assert PASSWORD not in out["message"]
+    out = _action(world, "test_connection")
+    assert out.ok is False
+    assert "HTTP 500" in out.message and "Upstream down" in out.message
+    assert "T-9" in out.message
+    assert "before writing" not in out.message, "a read must not talk about writes"
+    assert PASSWORD not in out.message
 
 
 def test_non_json_error_body_is_shown_as_a_short_snippet(world) -> None:
@@ -1267,8 +1277,46 @@ def test_non_json_error_body_is_shown_as_a_short_snippet(world) -> None:
         )
 
     sys.modules[f"{world.prefix}.net"].open_url = boom
-    out = _route(world, "POST", "credentials/test", {})
-    assert "502" in out["message"] and "Bad Gateway" in out["message"]
+    out = _action(world, "test_connection")
+    assert "502" in out.message and "Bad Gateway" in out.message
+
+
+def test_test_connection_is_a_settings_button_with_a_registered_handler(world) -> None:
+    buttons = world.host.settings_actions(NAME)
+    assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
+    assert buttons[0]["labels"]["zh-CN"] == "测试连接" and buttons[0]["labels"]["en"] == "Test connection"
+    assert world.host.route_handler(NAME, "POST", "credentials/test") is None, "the old route is gone"
+
+
+def test_test_connection_reports_one_line_in_each_language(world) -> None:
+    _creds(world)
+    en = _action(world, "test_connection", "en")
+    assert en.ok is True and en.message.startswith("Connected; 1 project(s) visible.")
+    assert _action(world, "test_connection", "zh-CN").message.startswith("连接正常，可见 1 个项目。")
+    assert _action(world, "test_connection", "zh-TW").message.startswith("連線正常，可見 1 個專案。")
+    assert "\n" not in en.message
+    assert en.prompt == "", "a settings button has no conversation to send a prompt to"
+
+
+def test_test_connection_without_an_account_is_a_clear_error(world) -> None:
+    out = _action(world, "test_connection", "en")
+    assert out.ok is False and "not configured" in out.message
+
+
+def test_test_connection_uses_the_saved_timeout(world) -> None:
+    _creds(world)
+    seen: list[float] = []
+    net = sys.modules[f"{world.prefix}.net"]
+    original = net.open_url
+
+    def spy(request, timeout):
+        seen.append(timeout)
+        return original(request, timeout)
+
+    net.open_url = spy
+    world.env.settings = {"timeout": 33}
+    _action(world, "test_connection")
+    assert seen == [33]
 
 
 def test_secrets_never_reach_output_or_logs(world, caplog) -> None:

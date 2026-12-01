@@ -166,13 +166,16 @@ class ActionCall:
 
     ``values``: the dialog's fields, validated against the manifest (secret
     fields included -- they are never stored by the host). ``conversation_id``
-    / ``tab_id``: where the user clicked (may be empty).
+    / ``tab_id``: where the user clicked (may be empty). ``lang``: the UI language
+    (``en`` / ``zh-CN`` / ``zh-TW``) for a message the handler writes itself; empty
+    when the caller did not say.
     """
 
     action_id: str
     values: dict[str, Any]
     conversation_id: str
     tab_id: str
+    lang: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1231,6 +1234,32 @@ class UserExtensionHost:
             return None
         return decl, handler
 
+    def settings_actions(self, name: str) -> list[dict[str, Any]]:
+        """The buttons of the settings form: the extension's ``in_settings`` actions.
+
+        Only actions whose handler is registered are listed (a click would otherwise
+        find nothing), and only for a loaded extension: a disabled or failed one has no
+        running code to call. Field values are never involved (these actions have no fields).
+        """
+        status = self._statuses.get(name)
+        ctx = self._contexts.get(name)
+        if status is None or status.state != "loaded" or ctx is None:
+            return []
+        ui = ctx._manifest.ui
+        if ui is None:
+            return []
+        return [
+            {
+                "id": a.id,
+                "label": a.label,
+                "labels": dict(a.labels),
+                "description": a.description,
+                "requires_saved": a.requires_saved,
+            }
+            for a in ui.actions
+            if a.in_settings and a.id in ctx._actions
+        ]
+
     # -- MCP servers --------------------------------------------------------
 
     def mcp_servers(self) -> tuple[ResolvedMcpServer, ...]:
@@ -1637,6 +1666,7 @@ async def run_action(
     *,
     conversation_id: str = "",
     tab_id: str = "",
+    lang: str = "",
 ) -> ActionResult:
     """Validate ``values`` against the action's fields, then call ``handler``.
 
@@ -1660,7 +1690,11 @@ async def run_action(
     if errors:
         raise ActionValidationError(errors)
     call = ActionCall(
-        action_id=decl.id, values=clean, conversation_id=conversation_id, tab_id=tab_id
+        action_id=decl.id,
+        values=clean,
+        conversation_id=conversation_id,
+        tab_id=tab_id,
+        lang=lang,
     )
     is_async = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
         getattr(handler, "__call__", None)  # noqa: B004

@@ -118,6 +118,44 @@ export async function getExtensionSettings(name: string): Promise<ExtensionSetti
   return r.settings;
 }
 
+/** A button of the settings form: a `ui.actions[]` entry declared with `in_settings`. */
+export interface ExtensionSettingsAction {
+  id: string;
+  label: string;
+  /** One text per UI locale, when the manifest gave them (else empty). */
+  labels?: Record<string, string>;
+  description: string;
+  /** Off while the form has unsaved changes (the action works on the saved values). */
+  requires_saved: boolean;
+}
+
+/** The settings form's buttons (only those whose handler is registered). */
+export async function getExtensionSettingsActions(name: string): Promise<ExtensionSettingsAction[]> {
+  const r = await apiJson<{ actions?: ExtensionSettingsAction[] }>("GET", `${BASE}/${enc(name)}/settings`);
+  return r.actions ?? [];
+}
+
+export interface ExtensionActionResult {
+  ok: boolean;
+  message: string;
+  /** Never used by the settings form: it has no conversation to send it to. */
+  prompt: string;
+}
+
+/** Run one of the extension's actions that has no fields (the settings form's buttons). */
+export function runExtensionAction(
+  name: string,
+  actionId: string,
+  lang = "",
+): Promise<ExtensionActionResult> {
+  return apiJson<ExtensionActionResult>("POST", `${BASE}/${enc(name)}/actions/${enc(actionId)}`, {
+    values: {},
+    conversation_id: "",
+    tab_id: "",
+    lang,
+  });
+}
+
 export async function saveExtensionSettings(
   name: string,
   values: Record<string, unknown>,

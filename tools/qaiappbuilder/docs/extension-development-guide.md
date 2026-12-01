@@ -307,10 +307,57 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 - `id`：小写字母、下划线、数字，字母开头，最长 64，**不能重复**。
 - `label`：按钮上的文字，和 `ui.label` 一样可以写成字符串或按语言的对象；`description`：鼠标悬停说明。
 - `fields`：对话框里的表单字段，写法和 `settings[]` **完全一样**（类型、`required`、`default`、`options`、`min`/`max`）。`secret` 字段不会被保存，只在这一次提交时交给你的函数。
+- `in_settings`：可选，布尔，默认 `false`。为 `true` 时，这个动作**同时**作为按钮出现在设置表单里（“设置 → 扩展 → 配置”，以及扩展自己的设置面板），见下面“设置里的按钮”。**这样的动作不能有 `fields`**（点一下就直接运行），一个扩展最多 4 个。
+- `requires_saved`：可选，布尔，**只能和 `in_settings` 一起用**。为 `true` 时，表单里有尚未保存的修改，这个按钮就是灰的，直到用户先保存。适合“测试连接”这类**使用已保存的值**的动作。
 
 点击按钮 → 弹出由 `fields` 生成的表单 → 提交 → 应用先按声明校验输入（不合法直接提示，不会进入你的代码）→ 调用你注册的处理函数（§6.5）。
 
 **没有 `fields` 的按钮不弹对话框**：点一下就直接运行处理函数。适合“让助手做某件事”的按钮：处理函数返回 `ActionResult(prompt="...")`，这段话就作为用户的下一条消息发出（内置的「本机信息」扩展的“概览”“对外端口”按钮就是这样做的）。
+
+#### 设置里的按钮（测试连接、清缓存……）
+
+扩展常常需要在设置旁边放一个动作按钮，比如“测试连接”。做法只有一种，**不用写任何前端代码**：
+
+1. 清单里声明动作，加上 `"in_settings": true`：
+
+```json
+"ui": {
+  "label": "My Service",
+  "actions": [
+    {
+      "id": "test_connection",
+      "label": { "en": "Test connection", "zh-CN": "测试连接" },
+      "description": { "en": "Check the saved account", "zh-CN": "检查已保存的账号" },
+      "in_settings": true,
+      "requires_saved": true
+    }
+  ]
+}
+```
+
+2. Python 里用**同一个 `id`** 注册处理函数（§6.5）：
+
+```python
+from qai.ext import ActionCall, ActionResult
+
+def test_connection(call: ActionCall) -> ActionResult:
+    try:
+        n = my_client().ping()                    # 用 ctx.secrets / ctx.settings 里已保存的值
+    except Exception as exc:
+        return ActionResult(message=f"Failed: {exc}", ok=False)
+    return ActionResult(message=f"Connected, {n} items", ok=True)
+
+def activate(ctx):
+    ctx.register_action("test_connection", test_connection)
+```
+
+按钮和处理函数**靠 `id` 对应**：清单里声明 `id`，`register_action` 里实现同一个 `id`。想要几个按钮就声明几个（最多 4 个），每个一个 `id`、一个处理函数。
+
+- **结果**：处理函数返回的 `message` 显示成表单下方的**一行文字**；`ok=False` 用错误样式显示；处理函数抛异常也会显示成错误，应用不受影响。
+- **`prompt` 在设置里不起作用**：设置表单不属于任何对话，没有地方可以发这条消息，所以会被忽略。需要“点了按钮就让助手接着做事”的动作，放在聊天框的动作栏（不写 `in_settings`）。
+- **没有注册处理函数的按钮不会显示**（清单里写了、代码里没注册，只在日志里有一条警告）。
+- **多语言**：`label` / `description` 可以写成 `{ "en", "zh-CN", "zh-TW" }`。处理函数自己写的提示文字想跟随界面语言，读 `call.lang`（§6.5）。
+- 同一个动作也可以出现在聊天框的动作栏里；`in_settings` 只是**多**放一个入口，不改变原来的行为（但有 `fields` 的动作不能设 `in_settings`）。
 
 > 没有 `ui.actions` 也可以只写 `ui.label` / `ui.module`。如果只想要 **Settings** 面板（自己画界面），见 §9。
 
@@ -446,7 +493,8 @@ ctx.register_action(action_id, handler)
 |---|---|
 | `call.action_id` | 动作 id |
 | `call.values` | 表单的值，**已按清单校验过**，缺省项补了默认值。`secret` 项的值也在里面，宿主不保存 |
-| `call.conversation_id` / `call.tab_id` | 用户点击时所在的对话和标签页（可能为空） |
+| `call.conversation_id` / `call.tab_id` | 用户点击时所在的对话和标签页（可能为空；从设置表单点的按钮没有对话，两个都是空） |
+| `call.lang` | 界面语言：`en` / `zh-CN` / `zh-TW`，用来写跟随界面语言的提示文字；调用方没说时为空字符串 |
 
 返回值：
 
@@ -454,7 +502,7 @@ ctx.register_action(action_id, handler)
 - `None`：什么都不提示；
 - `ActionResult(message="...", prompt="...", ok=True)`：
   - `message`：提示给用户；
-  - `prompt`：**非空时，会作为用户的下一条聊天消息发出**。这是“让按钮触发一次对话”的方法，例如“授权成功，请检查主机 h1”；
+  - `prompt`：**非空时，会作为用户的下一条聊天消息发出**。这是“让按钮触发一次对话”的方法，例如“授权成功，请检查主机 h1”。**设置表单里的按钮（`in_settings`）没有对话，会忽略它**；
   - `ok=False`：把 `message` 当成错误显示。
 - 抛异常：错误信息显示给用户，应用不受影响。
 
@@ -784,7 +832,11 @@ api.panel({ id: "submit", title: "Submit",      component: Submit });
 
 #### 9.3.1 设置表单：`api.components.SettingsForm`
 
-扩展想在聊天框下面放一个“设置”面板时，**不必自己画输入框**：用宿主的表单，它按清单里的 `settings[]` 生成字段，样式、语言、校验、密码的处理（`********`、清除/撤销）和“设置 → 扩展 → 配置”完全一样，保存也走同一条路。
+扩展想在聊天框下面放一个“设置”面板时，**不必自己画输入框**：用宿主的表单，它按清单里的 `settings[]` 生成字段，样式、语言、校验、密码的处理（`********`、清除/撤销）和“设置 → 扩展 → 配置”完全一样，保存也走同一条路。清单里 `in_settings` 的动作（§4.7）也会自动显示成按钮，**所以最简单的设置面板只需要这一行**：
+
+```js
+api.panel({ title: "Settings", component: { setup: () => () => api.vue.h(api.components.SettingsForm) } });
+```
 
 ```js
 const { h } = api.vue;
@@ -807,11 +859,12 @@ api.panel({
 });
 ```
 
+- **按钮分两种**：① 清单里声明的 `in_settings` 动作（推荐，设置页和聊天框里都有，不需要 JS）；② 下面的 `actions` 插槽，用 JS 画的额外按钮，只在你的面板里出现（设置页不会运行扩展的 JS，所以那里看不到）。**需要在设置页也出现的按钮，请用 ①。**
 - **属性**：`cancellable`（显示“取消”按钮，默认不显示）、`saveLabel`（改“保存”的文字）。`extension` 不用传，也**传了也无效**：表单固定绑定到当前扩展，不能去改别的扩展的设置。
 - **事件**：`saved`（保存成功）、`cancel`、`loaded`、`error`（读取或保存失败，参数是提示文字）。
-- **插槽**：`default`（字段之后）、`actions`（按钮区，参数 `{ busy, dirty }`：`busy` 表示正在读取或保存，`dirty` 表示有尚未保存的修改）。
+- **插槽**：`default`（字段之后）、`actions`（按钮区，在声明的按钮之后；参数 `{ busy, dirty }`：`busy` 表示正在读取、保存或有按钮在运行，`dirty` 表示有尚未保存的修改）。
 - **`ref`**：`reload()`、`save()`（返回是否成功）、`dirty`。
-- **“测试连接”这类按钮**：它们用的是**已保存的值**，所以建议像上面那样在 `dirty` 时禁用，让用户先保存。动作本身（调用你自己的路由）由扩展实现，表单不关心。
+- **“测试连接”这类按钮**：它们用的是**已保存的值**，所以声明时加 `"requires_saved": true`，有未保存的修改时按钮灰掉、提示“先保存，再运行”。用 `actions` 插槽自己画的按钮，则自己用 `dirty` 判断。
 - **保存只提交改过的项**：没动的密码不会重发；没有改动时“保存”是灰的。
 - 只覆盖清单里能声明的类型（`text`/`secret`/`bool`/`number`/`select`）。更复杂的界面（动态列表、文件选择等）仍然自己写，可以和这个表单放在同一个面板里。
 

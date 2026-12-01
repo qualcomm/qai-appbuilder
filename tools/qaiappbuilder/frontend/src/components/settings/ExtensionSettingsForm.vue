@@ -18,10 +18,18 @@
  *     Clear marks it for removal (the box empties and says so; Undo takes it back).
  *   - A secret with `reveal` (a user name) is shown back as plain text; emptying it clears it.
  *
+ * Buttons of the extension (e.g. "Test connection"): declared in the manifest as
+ * `ui.actions[]` with `"in_settings": true`, handled by `ctx.register_action(id, handler)`.
+ * The form shows them next to Save, runs the handler through the same route the chat
+ * box's action buttons use, and shows the handler's `message` on ONE line (an error
+ * when `ok` is false). `requires_saved` switches a button off while there are unsaved
+ * changes. The result's `prompt` is ignored: a settings form has no conversation.
+ * So an extension needs no front-end code at all for its settings and their buttons.
+ *
  * Slots / events (this is the whole contract an extension can rely on):
  *   - default slot ......... extra content between the fields and the buttons
- *   - `actions` slot ....... the extension's own buttons, e.g. "Test connection"; the slot
- *                            props `{ busy, dirty }` say whether a save is running / pending
+ *   - `actions` slot ....... EXTRA buttons drawn by the extension's own front-end code,
+ *                            shown after the declared ones; slot props `{ busy, dirty }`
  *   - `@saved` ............. after a successful save (the dialog closes, or stays open)
  *   - `@cancel` ............ the Cancel button (only shown when `cancellable`)
  *   - `@loaded` ............ the fields were read (`{ fields }`)
@@ -31,7 +39,14 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { getExtensionSettings, saveExtensionSettings, type ExtensionSetting } from "@/api/extensions";
+import {
+  getExtensionSettings,
+  getExtensionSettingsActions,
+  runExtensionAction,
+  saveExtensionSettings,
+  type ExtensionSetting,
+  type ExtensionSettingsAction,
+} from "@/api/extensions";
 import { ApiError } from "@/api/errors";
 import { resolveLocalizedText } from "@/composables/extensionText";
 import { useUiStore } from "@/stores/ui";
@@ -59,6 +74,10 @@ const { t } = useI18n();
 const ui = useUiStore();
 
 const fields = ref<ExtensionSetting[]>([]);
+const actions = ref<ExtensionSettingsAction[]>([]);
+const running = ref("");
+/** The last button result: one line, and whether it was a success. */
+const result = ref<{ ok: boolean; message: string } | null>(null);
 const draft = ref<Record<string, unknown>>({});
 const clearSecrets = ref<Set<string>>(new Set());
 const loading = ref(false);
@@ -98,6 +117,12 @@ async function reload(): Promise<void> {
   errorText.value = "";
   try {
     adopt(await getExtensionSettings(props.extension));
+    try {
+      actions.value = await getExtensionSettingsActions(props.extension);
+    } catch {
+      actions.value = []; // the fields still work without the buttons
+    }
+    result.value = null;
     loaded.value = true;
     emit("loaded", fields.value);
   } catch (err) {
@@ -150,6 +175,28 @@ function collect(): Record<string, unknown> {
   return values;
 }
 
+/** A button's text in the UI language (`labels`), else its plain `label`. */
+function actionText(a: ExtensionSettingsAction): string {
+  return a.labels && Object.keys(a.labels).length > 0
+    ? resolveLocalizedText(a.labels, ui.locale) || a.label
+    : a.label;
+}
+
+async function runAction(a: ExtensionSettingsAction): Promise<void> {
+  if (running.value || saving.value || !loaded.value) return;
+  running.value = a.id;
+  result.value = null;
+  try {
+    const r = await runExtensionAction(props.extension, a.id, ui.locale);
+    result.value = { ok: r.ok, message: r.message || (r.ok ? t("extensions.settings.actionDone") : "") };
+  } catch (err) {
+    result.value = { ok: false, message: fieldErrors(err) };
+    emit("error", result.value.message);
+  } finally {
+    running.value = "";
+  }
+}
+
 /** Something would change on Save (a typed secret, a Clear, an edited plain value). */
 const dirty = computed(() => {
   for (const f of fields.value) {
@@ -183,7 +230,7 @@ async function save(): Promise<boolean> {
 
 defineExpose({ reload, save, dirty });
 
-const busy = computed(() => loading.value || saving.value);
+const busy = computed(() => loading.value || saving.value || running.value !== "");
 </script>
 
 <template>
@@ -304,7 +351,29 @@ const busy = computed(() => loading.value || saving.value);
       {{ errorText }}
     </p>
 
+    <p
+      v-if="result && result.message"
+      class="ext-settings-form__result"
+      :class="result.ok ? 'ext-settings-form__result--ok' : 'ext-field__error'"
+      :role="result.ok ? 'status' : 'alert'"
+      data-testid="ext-action-result"
+    >
+      {{ result.message }}
+    </p>
+
     <div class="ext-modal__buttons ext-settings-form__buttons">
+      <button
+        v-for="a in actions"
+        :key="a.id"
+        type="button"
+        class="btn btn-ghost btn-sm"
+        :disabled="busy || (a.requires_saved && dirty)"
+        :title="a.requires_saved && dirty ? t('extensions.settings.saveFirst') : a.description"
+        :data-testid="`ext-action-${a.id}`"
+        @click="runAction(a)"
+      >
+        {{ actionText(a) }}
+      </button>
       <slot
         name="actions"
         :busy="busy"

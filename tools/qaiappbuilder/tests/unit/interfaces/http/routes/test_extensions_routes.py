@@ -369,6 +369,89 @@ def test_invalid_settings_are_400_with_field_errors(env) -> None:
     assert set(body["details"]["field_errors"]) == {"limit", "x"}
 
 
+def _with_settings_button(env, *, register: bool = True) -> None:
+    """demo-ext with a settings button: ``ping`` (in_settings, requires_saved)."""
+    ext = env.root / "extensions" / "demo-ext"
+    data = json.loads((ext / "extension.json").read_text("utf-8"))
+    data["ui"] = {
+        "label": "Demo",
+        "actions": [
+            {
+                "id": "ping",
+                "label": {"en": "Ping", "zh-CN": "连通"},
+                "in_settings": True,
+                "requires_saved": True,
+            }
+        ],
+    }
+    (ext / "extension.json").write_text(json.dumps(data), encoding="utf-8")
+    wire = 'ctx.register_action("ping", ping)' if register else "pass"
+    (ext / "main.py").write_text(
+        textwrap.dedent(
+            f"""
+            from qai.ext import ActionResult
+
+            def ping(call):
+                if call.lang == "boom":
+                    raise RuntimeError("no route to host")
+                return ActionResult(
+                    message="pong:" + call.lang + ":" + repr(call.conversation_id),
+                    ok=call.lang != "bad",
+                    prompt="ignored here",
+                )
+
+            def activate(ctx):
+                ctx.register_tool("demo_ext_tool", lambda call: "x", description="d")
+                {wire}
+            """
+        ),
+        encoding="utf-8",
+    )
+    env.client.post("/api/extensions/demo-ext/reload")
+
+
+def test_settings_card_lists_the_buttons_and_they_run_through_the_action_route(env) -> None:
+    _with_settings_button(env)
+    body = env.client.get("/api/extensions/demo-ext/settings").json()
+    assert body["actions"] == [
+        {
+            "id": "ping",
+            "label": "Ping",
+            "labels": {"en": "Ping", "zh-CN": "连通"},
+            "description": "",
+            "requires_saved": True,
+        }
+    ]
+    # the existing action route runs it; the language reaches the handler, there is no conversation
+    r = env.client.post(
+        "/api/extensions/demo-ext/actions/ping", json={"values": {}, "lang": "zh-CN"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["message"] == "pong:zh-CN:''" and r.json()["ok"] is True
+    bad = env.client.post("/api/extensions/demo-ext/actions/ping", json={"values": {}, "lang": "bad"})
+    assert bad.json()["ok"] is False
+    # an exception in the handler is the extension's error: 200 with ok=false, the app is fine
+    boom = env.client.post(
+        "/api/extensions/demo-ext/actions/ping", json={"values": {}, "lang": "boom"}
+    )
+    assert boom.status_code == 200 and boom.json()["ok"] is False
+    assert "no route to host" in boom.json()["message"]
+
+
+def test_a_button_without_a_handler_is_not_listed_and_cannot_be_run(env) -> None:
+    _with_settings_button(env, register=False)
+    assert env.client.get("/api/extensions/demo-ext/settings").json()["actions"] == []
+    r = env.client.post("/api/extensions/demo-ext/actions/ping", json={"values": {}})
+    assert r.status_code == 404
+
+
+def test_a_disabled_extension_shows_its_fields_but_no_buttons(env) -> None:
+    _with_settings_button(env)
+    env.client.post("/api/extensions/demo-ext/disable")
+    body = env.client.get("/api/extensions/demo-ext/settings").json()
+    assert body["actions"] == [] and "settings" in body
+
+
 def test_settings_of_unknown_extension_is_404(env) -> None:
     assert env.client.get("/api/extensions/nope/settings").status_code == 404
 

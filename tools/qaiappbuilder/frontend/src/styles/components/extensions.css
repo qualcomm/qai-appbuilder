@@ -23,4 +23,6 @@
 .ext-settings-form { display: flex; flex-direction: column; gap: var(--space-3); }
 .ext-settings-form__buttons { flex-wrap: wrap; }
 .ext-field__error { margin: 0; color: var(--error); font-size: var(--text-sm); }
+.ext-settings-form__result { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.ext-settings-form__result--ok { color: var(--success, #2a9d5c); }
 .ext-panel__muted { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-secondary); }

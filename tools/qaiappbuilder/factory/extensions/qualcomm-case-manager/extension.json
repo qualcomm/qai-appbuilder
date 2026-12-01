@@ -58,12 +58,24 @@
       "zh-TW": "高通 Case 管理"
     },
     "icon": "🎫",
-    "module": "web/index.js"
+    "module": "web/index.js",
+    "actions": [
+      {
+        "id": "test_connection",
+        "label": { "en": "Test connection", "zh-CN": "测试连接", "zh-TW": "測試連線" },
+        "description": {
+          "en": "Lists your projects with the saved account to check that it works.",
+          "zh-CN": "用已保存的账号列出你的项目，检查账号是否可用。",
+          "zh-TW": "用已儲存的帳號列出你的專案，檢查帳號是否可用。"
+        },
+        "in_settings": true,
+        "requires_saved": true
+      }
+    ]
   },
   "routes": [
     { "method": "GET", "path": "status" },
     { "method": "POST", "path": "credentials" },
-    { "method": "POST", "path": "credentials/test" },
     { "method": "GET", "path": "drafts" },
     { "method": "GET", "path": "options" },
     { "method": "GET", "path": "attachments/limits" },

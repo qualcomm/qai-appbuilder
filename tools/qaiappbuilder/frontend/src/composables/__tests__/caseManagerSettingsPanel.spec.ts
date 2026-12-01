@@ -22,10 +22,32 @@ const settings = [
   { key: "case_password", type: "secret", label: "Case API password", description: "", required: false, is_set: true },
   { key: "timeout", type: "number", label: "Request timeout (s)", description: "", required: false, min: 5, max: 600, value: 60, default: 60 },
 ];
+// The button is what the host would list for the REAL manifest: read it from extension.json.
+const manifest = JSON.parse(
+  readFileSync("../factory/extensions/qualcomm-case-manager/extension.json", "utf-8"),
+) as { ui: { actions: { id: string; label: Record<string, string>; description: Record<string, string>; in_settings?: boolean; requires_saved?: boolean }[] } };
+const declared = manifest.ui.actions
+  .filter((a) => a.in_settings)
+  .map((a) => ({
+    id: a.id,
+    label: a.label.en,
+    labels: a.label,
+    description: a.description.en,
+    requires_saved: Boolean(a.requires_saved),
+  }));
+
 const getExtensionSettings = vi.fn(async (_name: string) => settings);
+const getExtensionSettingsActions = vi.fn(async (_name: string) => declared);
+const runExtensionAction = vi.fn(async (_name: string, _id: string, _lang?: string) => ({
+  ok: true,
+  message: "Connected; 3 project(s) visible.",
+  prompt: "",
+}));
 const saveExtensionSettings = vi.fn(async (_name: string, _values: Record<string, unknown>) => settings);
 vi.mock("@/api/extensions", () => ({
   getExtensionSettings: (name: string) => getExtensionSettings(name),
+  getExtensionSettingsActions: (name: string) => getExtensionSettingsActions(name),
+  runExtensionAction: (name: string, id: string, lang?: string) => runExtensionAction(name, id, lang),
   saveExtensionSettings: (name: string, values: Record<string, unknown>) =>
     saveExtensionSettings(name, values),
 }));
@@ -42,7 +64,6 @@ const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTM
 
 async function mountPanel(status = { credentials_set: true, username: "jingweif" }) {
   apiJson.mockImplementation(async (_method: string, path: string) => {
-    if (path.includes("credentials/test")) return { ok: true, projects: 3, remaining_api_calls: 99 };
     if (path.startsWith(`/api/ext/${NAME}/status`)) return status;
     return {};
   });
@@ -80,14 +101,22 @@ describe("Case Manager Settings panel on the shared form", () => {
     expect(q("case-set-state").textContent).toContain("Account saved");
   });
 
-  it("Test connection is the extension's own button and reports the result", async () => {
+  it("the manifest declares Test connection as a settings button that needs saved values", () => {
+    expect(declared).toHaveLength(1);
+    expect(declared[0]).toMatchObject({ id: "test_connection", requires_saved: true });
+    expect(declared[0]?.labels["zh-CN"]).toBe("测试连接");
+  });
+
+  it("Test connection comes from the form (declared in the manifest), not from this extension's code", async () => {
     await mountPanel();
-    const test = q("case-set-test") as unknown as HTMLButtonElement;
+    const test = q("ext-action-test_connection") as unknown as HTMLButtonElement;
+    expect(test.textContent?.trim()).toBe("Test connection");
+    expect(document.querySelector('[data-testid="case-set-test"]')).toBeNull(); // the hand-made button is gone
     expect(test.disabled).toBe(false);
     test.click();
     await flushPromises();
-    expect(q("case-set-test-result").textContent).toContain("3 project");
-    expect(apiJson).toHaveBeenCalledWith("POST", `/api/ext/${NAME}/credentials/test`, expect.anything());
+    expect(runExtensionAction).toHaveBeenCalledWith(NAME, "test_connection", "en");
+    expect(q("ext-action-result").textContent).toContain("3 project");
   });
 
   it("Test connection waits while the form has unsaved changes", async () => {
@@ -95,12 +124,11 @@ describe("Case Manager Settings panel on the shared form", () => {
     q("ext-field-timeout").value = "120";
     q("ext-field-timeout").dispatchEvent(new Event("input"));
     await flushPromises();
-    expect((q("case-set-test") as unknown as HTMLButtonElement).disabled).toBe(true);
+    expect((q("ext-action-test_connection") as unknown as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("is disabled until an account is saved", async () => {
+  it("with no account saved the panel says so (the service answers the test itself)", async () => {
     await mountPanel({ credentials_set: false, username: "" });
-    expect((q("case-set-test") as unknown as HTMLButtonElement).disabled).toBe(true);
     expect(q("case-set-state").textContent).toContain("No complete account");
   });
 

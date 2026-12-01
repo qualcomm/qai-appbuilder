@@ -17,8 +17,9 @@ Select the extension. Three buttons appear under the chat box: **Get started**, 
    `QCCASE_API_USER` role, provisioned through your Qualcomm TAM. A normal portal login does not work.
 2. **Save it in Settings** (user name, password, and the request timeout). Both are stored encrypted; the
    user name is shown back, the password never is, and neither is sent to the model. **Test connection**
-   checks the saved account by listing your projects. The same form is also under
-   **Settings > Extensions > Configure**: it is the app's own settings form, so both places always agree.
+   checks the saved account by listing your projects (it is off while there are unsaved changes). The same
+   form, with the same button, is also under **Settings > Extensions > Configure**: it is the app's own
+   settings form, so both places always agree.
 3. **Ask**, for example "file a Qualcomm case for the reboot we just analysed". The assistant writes the
    subject and description from what is already known and saves a draft. It does not ask you for the
    other fields one by one in the chat.
@@ -58,9 +59,9 @@ Close a case, change its priority or fields, escalate to the TAM, or notify you 
 ## Layout
 
 ```
-extension.json          manifest: 2 tools, 13 routes, credentials and timeout settings, prompt
+extension.json          manifest: 2 tools, routes, the settings (account, timeout), the Test connection action, prompt
 prompts/active.md       rules the model follows in this mode
-web/index.js            the Get started, Review & submit (form) and Settings dialogs (Settings = the host's form + Test connection)
+web/index.js            the Get started, Review & submit (form) and Settings dialogs (Settings = the host's form)
 case_ext/__init__.py    activate(): the two tools and the routes
 case_ext/ops.py         queries; check (prepare) and execute of a draft
 case_ext/client.py      Case API client (no retries, no redirects)

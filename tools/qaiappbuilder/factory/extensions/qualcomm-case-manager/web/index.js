@@ -843,9 +843,10 @@ export function activate(api) {
   });
 
   // ---- Settings -------------------------------------------------------------------------
-  // The fields (user name, password, timeout) are the host's own settings form, the same one as
-  // Settings > Extensions > Configure: look, languages, saving and the password handling are the
-  // host's. Only what is specific to this service lives here: the notes and "Test connection".
+  // Everything here is the host's own settings form, the same one as Settings > Extensions >
+  // Configure: the fields (user name, password, timeout), saving, and the "Test connection"
+  // button (declared in extension.json as an action with "in_settings", handled in Python).
+  // This panel only adds the notes and the saved/not-saved line.
   api.panel({
     id: "settings",
     title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
@@ -854,9 +855,7 @@ export function activate(api) {
       setup() {
         const SettingsForm = api.components.SettingsForm;
         const set = ref(null);
-        const busy = ref(false);
         const error = ref("");
-        const test = ref(null);
 
         async function loadStatus() {
           try {
@@ -868,32 +867,11 @@ export function activate(api) {
         }
         onMounted(loadStatus);
 
-        async function testConn() {
-          if (busy.value) return;
-          busy.value = true; error.value = ""; test.value = null;
-          try {
-            test.value = await post("credentials/test");
-          } catch (err) {
-            error.value = message(err);
-          } finally {
-            busy.value = false;
-          }
-        }
-
         function onSaved() {
-          test.value = null; error.value = "";
+          error.value = "";
           api.toast.success(tr("已保存", "Saved"));
           loadStatus();
         }
-
-        // "Test connection" uses what is SAVED, so it waits until the form has nothing pending.
-        const testButton = ({ busy: formBusy, dirty }) =>
-          h("button", {
-            type: "button", class: "btn btn-ghost btn-sm", "data-testid": "case-set-test",
-            disabled: formBusy || busy.value || dirty || !set.value,
-            title: dirty ? tr("先保存，再测试连接", "Save first, then test the connection") : "",
-            onClick: testConn,
-          }, tr("测试连接", "Test connection"));
 
         return () =>
           h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
@@ -905,16 +883,7 @@ export function activate(api) {
                 h("div", { style: { fontWeight: "bold", color: set.value ? success : danger }, "data-testid": "case-set-state" },
                   set.value === null ? "" : set.value ? tr("✓ 已保存账号", "✓ Account saved") : tr("还没有保存完整的账号", "No complete account saved yet")),
               ],
-              actions: testButton,
             }),
-            test.value
-              ? h("div", { role: test.value.ok ? "status" : "alert", "data-testid": "case-set-test-result",
-                  style: { ...box, marginBottom: 0, borderColor: test.value.ok ? success : danger } },
-                  test.value.ok
-                    ? tr(`连接正常，可见 ${test.value.projects} 个项目。`, `Connected; ${test.value.projects} project(s) visible.`)
-                      + (test.value.remaining_api_calls != null ? ` ${tr("剩余调用次数", "Remaining calls")}: ${test.value.remaining_api_calls}` : "")
-                    : String(test.value.message || ""))
-              : null,
             error.value ? h("div", { role: "alert", style: { color: danger }, "data-testid": "case-set-error" }, error.value) : null,
           ]);
       },

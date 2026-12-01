@@ -315,6 +315,10 @@ class UserExtensionManager:
         manifest = self._host.manifest(name)
         return settings_view(manifest, self._require_state(), self._host.secrets_of(name))
 
+    def settings_actions(self, name: str) -> list[dict[str, Any]]:
+        """The extra buttons of the settings card (``ui.actions[].in_settings``)."""
+        return self._host.settings_actions(name)
+
     def update_settings(self, name: str, values: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Validate and save (all or nothing). Takes effect at once: ``ctx.settings``
         and ``ctx.secrets`` read live, so no reload is needed.

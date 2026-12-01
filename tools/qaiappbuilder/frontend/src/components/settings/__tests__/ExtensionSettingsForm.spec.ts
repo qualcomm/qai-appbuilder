@@ -16,6 +16,8 @@ import type { ExtensionSetting } from "@/api/extensions";
 
 vi.mock("@/api/extensions", () => ({
   getExtensionSettings: vi.fn(),
+  getExtensionSettingsActions: vi.fn(),
+  runExtensionAction: vi.fn(),
   saveExtensionSettings: vi.fn(),
 }));
 
@@ -58,11 +60,132 @@ function mountForm(props: Record<string, unknown> = {}, slots: Record<string, un
 const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLInputElement | null;
 const submit = () => q("ext-settings-form")!.dispatchEvent(new Event("submit"));
 
+const PING = {
+  id: "ping", label: "Test connection", labels: { en: "Test connection", "zh-CN": "测试连接" },
+  description: "Check the saved account", requires_saved: true,
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   document.body.innerHTML = "";
   m.getExtensionSettings.mockResolvedValue([USER, PASS, TIMEOUT]);
+  m.getExtensionSettingsActions.mockResolvedValue([]);
   m.saveExtensionSettings.mockResolvedValue([USER, PASS, TIMEOUT]);
+});
+
+describe("ExtensionSettingsForm: the extension's declared buttons", () => {
+  const btn = (id: string) => q(`ext-action-${id}`) as unknown as HTMLButtonElement;
+  const result = () => q("ext-action-result");
+  const edit = async (value: string) => {
+    const t = q("ext-field-timeout")!;
+    t.value = value;
+    t.dispatchEvent(new Event("input"));
+    await flushPromises();
+  };
+
+  it("shows a button per declared action, in the UI language, and none when there are none", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING, { ...PING, id: "purge", label: "Purge", labels: {}, requires_saved: false }]);
+    mountForm({}, {}, "zh-CN");
+    await flushPromises();
+    expect(btn("ping").textContent?.trim()).toBe("测试连接");
+    expect(btn("purge").textContent?.trim()).toBe("Purge"); // no per-language texts: the plain label
+    expect(btn("ping").title).toBe("Check the saved account");
+    document.body.innerHTML = "";
+    m.getExtensionSettingsActions.mockResolvedValue([]);
+    mountForm();
+    await flushPromises();
+    expect(q("ext-action-ping")).toBeNull();
+  });
+
+  it("runs the action of THIS extension with the UI language and shows its message on one line", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING]);
+    m.runExtensionAction.mockResolvedValue({ ok: true, message: "Connected; 3 project(s) visible.", prompt: "ignored" });
+    mountForm({}, {}, "zh-CN");
+    await flushPromises();
+    btn("ping").click();
+    await flushPromises();
+    expect(m.runExtensionAction).toHaveBeenCalledWith("demo-ext", "ping", "zh-CN");
+    expect(result()!.textContent?.trim()).toBe("Connected; 3 project(s) visible.");
+    expect(result()!.getAttribute("role")).toBe("status");
+    expect(document.body.textContent).not.toContain("ignored"); // `prompt` has nowhere to go here
+  });
+
+  it("ok=false is shown as an error; an empty message on success still says something", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING]);
+    m.runExtensionAction.mockResolvedValueOnce({ ok: false, message: "HTTP 401", prompt: "" });
+    const w = mountForm();
+    await flushPromises();
+    btn("ping").click();
+    await flushPromises();
+    expect(result()!.textContent?.trim()).toBe("HTTP 401");
+    expect(result()!.getAttribute("role")).toBe("alert");
+    expect(w.emitted("error")).toBeUndefined(); // a handler's ok=false is a result, not a failure of the form
+
+    m.runExtensionAction.mockResolvedValueOnce({ ok: true, message: "", prompt: "" });
+    btn("ping").click();
+    await flushPromises();
+    expect(result()!.textContent?.trim()).toBe("Done");
+  });
+
+  it("a request that fails is shown as an error and emitted", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING]);
+    m.runExtensionAction.mockRejectedValue(new Error("network down"));
+    const w = mountForm();
+    await flushPromises();
+    btn("ping").click();
+    await flushPromises();
+    expect(result()!.textContent?.trim()).toBe("network down");
+    expect(w.emitted("error")).toHaveLength(1);
+  });
+
+  it("requires_saved: off while there are unsaved changes, on again after Save", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING, { ...PING, id: "purge", requires_saved: false }]);
+    mountForm();
+    await flushPromises();
+    expect(btn("ping").disabled).toBe(false);
+    await edit("90");
+    expect(btn("ping").disabled).toBe(true);
+    expect(btn("ping").title).toBe("Save first, then run it");
+    expect(btn("purge").disabled).toBe(false); // does not depend on the saved values
+    m.saveExtensionSettings.mockResolvedValue([USER, PASS, { ...TIMEOUT, value: 90 }]);
+    submit();
+    await flushPromises();
+    expect(btn("ping").disabled).toBe(false);
+  });
+
+  it("a second click is ignored while one action runs, and the form is busy meanwhile", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING]);
+    let done: (v: { ok: boolean; message: string; prompt: string }) => void = () => {};
+    m.runExtensionAction.mockReturnValue(new Promise((r) => { done = r; }));
+    mountForm();
+    await flushPromises();
+    btn("ping").click();
+    await flushPromises();
+    expect(btn("ping").disabled).toBe(true);
+    expect((q("ext-secret-pass") as HTMLInputElement).disabled).toBe(true);
+    btn("ping").click();
+    expect(m.runExtensionAction).toHaveBeenCalledTimes(1);
+    done({ ok: true, message: "ok", prompt: "" });
+    await flushPromises();
+    expect(btn("ping").disabled).toBe(false);
+  });
+
+  it("the fields still work when the list of buttons cannot be read", async () => {
+    m.getExtensionSettingsActions.mockRejectedValue(new Error("boom"));
+    mountForm();
+    await flushPromises();
+    expect(q("ext-field-timeout")!.value).toBe("60");
+    expect(q("ext-settings-error")).toBeNull();
+  });
+
+  it("the extension's own `actions` slot comes after the declared buttons", async () => {
+    m.getExtensionSettingsActions.mockResolvedValue([PING]);
+    mountForm({}, { actions: () => h("button", { type: "button", "data-testid": "mine" }, "Mine") });
+    await flushPromises();
+    const row = q("mine")!.parentElement!;
+    const order = [...row.querySelectorAll("button")].map((b) => b.getAttribute("data-testid"));
+    expect(order.indexOf("ext-action-ping")).toBeLessThan(order.indexOf("mine"));
+  });
 });
 
 describe("ExtensionSettingsForm", () => {
