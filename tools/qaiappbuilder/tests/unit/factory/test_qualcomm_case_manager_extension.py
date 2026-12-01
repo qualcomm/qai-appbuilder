@@ -1304,8 +1304,11 @@ def test_real_open_url_refuses_non_https(world, monkeypatch) -> None:
 
     net = sys.modules[f"{world.prefix}.net"]
     monkeypatch.undo()  # the real function, not the fake
+    # The http:// address is the point of the test: open_url must refuse it before any connection
+    # is made (a ValueError), so nothing is ever sent over plain HTTP.
+    insecure = urllib.request.Request("http://example.com/")  # nosemgrep
     with pytest.raises(ValueError):
-        net.open_url(urllib.request.Request("http://example.com/"), 5)
+        net.open_url(insecure, 5)
 
 
 def test_upload_url_must_be_a_signed_s3_url(world) -> None:
