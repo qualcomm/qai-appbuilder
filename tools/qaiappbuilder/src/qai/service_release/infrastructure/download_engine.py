@@ -571,11 +571,11 @@ class HttpxDownloadEngine(DownloadEnginePort):
                         return
 
                     # Completion: control file gone + target present (V1 :538).
-                    if save_path.exists() and not ctrl_path.exists():
-                        downloaded = save_path.stat().st_size
-                        total = downloaded
-                        break
-
+                    # NOTE: file-exists + no-.aria2 alone is NOT proof of completion:
+                    # with file-allocation=none the target appears immediately while
+                    # the .aria2 control file is only written on auto-save, so a
+                    # partial file could be hashed (bogus Checksum mismatch).
+                    # Completion is decided from aria2's own status below.
                     try:
                         status_result = await daemon.rpc(
                             client,
@@ -592,6 +592,15 @@ class HttpxDownloadEngine(DownloadEnginePort):
                             ],
                         )
                         task_status = status_result.get("result", {})
+                        if (
+                            not task_status
+                            and save_path.exists()
+                            and not ctrl_path.exists()
+                        ):
+                            # Task no longer known to aria2 (purged after finish).
+                            downloaded = save_path.stat().st_size
+                            total = downloaded
+                            break
                         aria2_status = task_status.get("status", "")
                         downloaded = int(task_status.get("completedLength", 0) or 0)
                         t = int(task_status.get("totalLength", 0) or 0)
