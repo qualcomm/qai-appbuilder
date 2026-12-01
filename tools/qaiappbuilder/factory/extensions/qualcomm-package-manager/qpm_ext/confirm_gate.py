@@ -131,7 +131,7 @@ def prepare(
     with _lock:
         _expire_old()
         _contexts[ctx.token] = ctx
-    log.info("prepared token=%s operation=%s", ctx.token, operation)
+    log.info("prepared operation=%s", operation)
     return ctx
 
 
@@ -141,10 +141,10 @@ def execute(token: str, *, conversation_id: str = ""):
         ctx = _contexts.get(token)
         if ctx is None:
             return _result(
-                False, f"Confirmation code '{token}' was not found. Prepare the operation again."
+                False, "Confirmation code was not found. Prepare the operation again."
             )
         if ctx.conversation_id and ctx.conversation_id != conversation_id:
-            log.warning("token=%s refused: prepared in another conversation", token)
+            log.warning("confirmation refused: prepared in another conversation")
             return _result(
                 False, "This confirmation belongs to a different conversation and was not run."
             )
@@ -175,14 +175,14 @@ def execute(token: str, *, conversation_id: str = ""):
             )
         ctx.state = STATE_RUNNING
 
-    log.info("executing token=%s operation=%s", token, ctx.operation)
+    log.info("executing operation=%s", ctx.operation)
     try:
         result = ctx.execute_fn()
     except Exception as exc:  # noqa: BLE001 - a failed write must be reported, never raised
         with _lock:
             ctx.state = STATE_FAILED
             ctx.error = str(exc)
-        log.error("token=%s failed: %s", token, type(exc).__name__)
+        log.error("operation=%s failed: %s", ctx.operation, type(exc).__name__)
         return _result(
             False,
             f"The operation failed with an error ({exc}). Its outcome is unknown: "
@@ -193,7 +193,7 @@ def execute(token: str, *, conversation_id: str = ""):
         ctx.state = STATE_EXECUTED
         ctx.executed_at = time.time()
         ctx.result = result
-    log.info("token=%s finished ok=%s", token, bool(getattr(result, "ok", False)))
+    log.info("operation=%s finished ok=%s", ctx.operation, bool(getattr(result, "ok", False)))
     return result
 
 
@@ -202,13 +202,13 @@ def cancel(token: str, *, conversation_id: str = ""):
     with _lock:
         ctx = _contexts.get(token)
         if ctx is None:
-            return _result(False, f"Confirmation code '{token}' was not found.")
+            return _result(False, "Confirmation code was not found.")
         if ctx.conversation_id and ctx.conversation_id != conversation_id:
             return _result(False, "This confirmation belongs to a different conversation.")
         if ctx.state != STATE_PENDING:
             return _result(False, f"This operation cannot be cancelled (state: {ctx.state}).")
         ctx.state = STATE_CANCELLED
-    log.info("cancelled token=%s", token)
+    log.info("cancelled operation=%s", ctx.operation)
     return _result(True, "The operation was cancelled.")
 
 

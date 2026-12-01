@@ -48,10 +48,10 @@ Plain stdlib sqlite3; no third-party library.
 from __future__ import annotations
 
 import datetime
+import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
 
 # ------------------------------------------------------------------------------
 # Constants
@@ -310,28 +310,24 @@ def query_judgments(
         status     : filter by status (None = no filter)
         stale_only : return only stale records (queried_at older than JUDGMENT_STALE_S)
     """
-    clauses: list[str] = []
-    params: list[Any] = []
-
-    if cr_ids:
-        placeholders = ",".join("?" * len(cr_ids))
-        clauses.append(f"cr_id IN ({placeholders})")
-        params.extend(cr_ids)
-    if build_id:
-        clauses.append("build_id = ?")
-        params.append(build_id)
-    if status:
-        clauses.append("status = ?")
-        params.append(status)
-    if stale_only:
-        clauses.append("queried_at < ?")
-        params.append(time.time() - JUDGMENT_STALE_S)
-
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Bind the entire CR list as JSON, avoiding a variable-length SQL IN clause.
+    # Preserve the existing behavior: empty lists/strings disable their filters.
+    params = {
+        "cr_ids": json.dumps(cr_ids) if cr_ids else None,
+        "build_id": build_id or None,
+        "status": status or None,
+        "stale_cutoff": time.time() - JUDGMENT_STALE_S if stale_only else None,
+    }
     with _get_conn(db_path) as conn:
-        # `where` is assembled above from fixed clauses only; every value is a bound parameter.
         rows = conn.execute(
-            f"SELECT * FROM cr_build_judgments {where} ORDER BY queried_at DESC",  # noqa: S608
+            """
+            SELECT * FROM cr_build_judgments
+            WHERE (:cr_ids IS NULL OR cr_id IN (SELECT value FROM json_each(:cr_ids)))
+              AND (:build_id IS NULL OR build_id = :build_id)
+              AND (:status IS NULL OR status = :status)
+              AND (:stale_cutoff IS NULL OR queried_at < :stale_cutoff)
+            ORDER BY queried_at DESC
+            """,
             params,
         ).fetchall()
     return [_row_to_dict(r) for r in rows]

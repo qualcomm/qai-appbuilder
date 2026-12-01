@@ -692,6 +692,44 @@ def test_only_https_urls_are_opened(world) -> None:
             net.open_url(url, timeout=1)
 
 
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({}, [3, 2, 1]),
+        ({"cr_ids": []}, [3, 2, 1]),
+        ({"build_id": "", "status": ""}, [3, 2, 1]),
+        ({"cr_ids": [1, 3]}, [3, 1]),
+        ({"cr_ids": [99]}, []),
+        ({"build_id": "B"}, [2, 1]),
+        ({"status": "Fixed"}, [3, 1]),
+        ({"stale_only": True}, [1]),
+        ({"cr_ids": [1, 2], "build_id": "B", "status": "Fixed", "stale_only": True}, [1]),
+        ({"build_id": "B' OR 1=1 --"}, []),
+        ({"status": "Fixed' OR 1=1 --"}, []),
+        ({"cr_ids": ["1) OR 1=1 --"]}, []),
+    ],
+)
+def test_ledger_query_binds_filters_and_preserves_order(world, monkeypatch, filters, expected):
+    led = pkg(world, "ledger")
+    now = 10 * led.JUDGMENT_STALE_S
+    monkeypatch.setattr(led.time, "time", lambda: now)
+    led.upsert_judgment(1, "B", "Fixed")
+    led.upsert_judgment(2, "B", "Not Fixed")
+    led.upsert_judgment(3, "C", "Fixed")
+    with led._get_conn() as conn:
+        conn.execute(
+            "UPDATE cr_build_judgments SET queried_at = ? WHERE cr_id = ?",
+            (now - led.JUDGMENT_STALE_S - 1, 1),
+        )
+        conn.execute(
+            "UPDATE cr_build_judgments SET queried_at = ? WHERE cr_id = ?",
+            (now - 1, 2),
+        )
+        conn.commit()
+    assert [row["cr_id"] for row in led.query_judgments(**filters)] == expected
+    assert len(led.query_judgments()) == 3  # Injection-shaped values cannot alter the ledger.
+
+
 def test_the_ledger_lives_in_the_extension_data_dir_not_the_home_dir(world) -> None:
     where = pkg(world, "ledger")._db_path()
     data_dir = world.tmp / "extensions-data" / NAME
@@ -722,6 +760,40 @@ def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, mon
     for secret in (KEY, "proxy-pass", PROXY):
         assert secret not in text
         assert secret not in out
+
+
+def test_confirmation_lifecycle_never_logs_or_echoes_codes(world, caplog) -> None:
+    gate = pkg(world, "confirm_gate")
+    codes = []
+
+    def fail():
+        raise RuntimeError("simulated failure")
+
+    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+        done = SimpleNamespace(ok=True, message="done", data=None)
+        success = gate.prepare("add_cr", "summary", lambda: done, conversation_id="A")
+        codes.append(success.token)
+        assert not gate.execute(success.token, conversation_id="B").ok
+        assert gate.execute(success.token, conversation_id="A").ok
+        assert not gate.execute(success.token, conversation_id="A").ok
+        failed = gate.prepare("add_cr", "summary", fail)
+        codes.append(failed.token)
+        assert not gate.execute(failed.token).ok
+        cancelled = gate.prepare("add_cr", "summary", lambda: None)
+        codes.append(cancelled.token)
+        assert gate.cancel(cancelled.token).ok
+        unknown = "unknown-confirmation-code-SECRET"
+        codes.append(unknown)
+        for result in (gate.execute(unknown), gate.cancel(unknown)):
+            assert not result.ok
+            assert unknown not in result.message
+    records = [r for r in caplog.records if r.name == f"qai.user_extension.{NAME}"]
+    text = "\n".join(r.getMessage() for r in records)
+    for code in codes:
+        assert code not in text
+        assert all(code not in repr(r.args) for r in records)
+    for event in ("prepared", "refused", "executing", "failed", "finished", "cancelled"):
+        assert event in text
 
 
 # ---- what QSC said: its message and traceId reach the user, nothing else of the answer ----------
