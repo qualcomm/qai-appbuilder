@@ -1580,8 +1580,11 @@ TaskMemoBuilder::UpdateResult TaskMemoBuilder::Update(const json& raw_messages,
     size_t prev_refresh = has_prev ? prev->value("refresh_count", (size_t)0) : 0;
 
     size_t already_folded = has_prev ? prev->value("_folded_count", (size_t)0) : 0;
-    if (already_folded > dropped_messages.size())
-        already_folded = 0;
+    if (already_folded > dropped_messages.size()) {
+        already_folded = dropped_messages.size();
+        (*prev)["_folded_count"] = already_folded;
+        store_->Put(fingerprint, first_msg_key, *prev);
+    }
     const std::vector<GenieChatMessage> new_dropped(dropped_messages.begin() + (long long) already_folded,
                                                     dropped_messages.end());
 

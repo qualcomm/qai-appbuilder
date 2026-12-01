@@ -15,6 +15,7 @@
 #include "gguf.h"
 #include "ggml-backend.h"
 #include "llama_cpp.h"
+#include "llama_moe_placement.h"
 #endif
 #include "utils.h"
 
@@ -68,7 +69,7 @@ GgufModelShape ReadGgufModelShape(const std::string &gguf_path)
     auto read_u32 = [&](const std::string &suffix) -> uint32_t
     {
         int64_t key_id = gguf_find_key(ctx, (arch + "." + suffix).c_str());
-        return key_id >= 0 ? gguf_get_val_u32(ctx, key_id) : 0;
+        return key_id >= 0 && gguf_get_kv_type(ctx, key_id) == GGUF_TYPE_UINT32 ? gguf_get_val_u32(ctx, key_id) : 0;
     };
 
     shape.n_layer = read_u32("block_count");
@@ -473,6 +474,75 @@ uint32_t ReadGgufBlockCount(const std::string &gguf_path)
     return ReadGgufModelShape(gguf_path).n_layer;
 #else
     (void) gguf_path;
+    return 0;
+#endif
+}
+
+GgufMoeLayout ReadGgufMoeLayout(const std::string &gguf_path, bool keep_nextn_blocks)
+{
+    GgufMoeLayout layout;
+#ifdef USE_GGUF
+    if (gguf_path.empty())
+    {
+        return layout;
+    }
+    gguf_init_params params{true, nullptr};
+    gguf_context *ctx = gguf_init_from_file(gguf_path.c_str(), params);
+    if (!ctx)
+    {
+        return layout;
+    }
+
+    const int64_t arch_key = gguf_find_key(ctx, "general.architecture");
+    if (arch_key < 0 || gguf_get_kv_type(ctx, arch_key) != GGUF_TYPE_STRING)
+    {
+        gguf_free(ctx);
+        return layout;
+    }
+    const std::string arch = gguf_get_val_str(ctx, arch_key);
+    const auto read_u32 = [&](const char *suffix) -> uint32_t
+    {
+        const int64_t key_id = gguf_find_key(ctx, (arch + "." + suffix).c_str());
+        return key_id >= 0 && gguf_get_kv_type(ctx, key_id) == GGUF_TYPE_UINT32 ? gguf_get_val_u32(ctx, key_id) : 0;
+    };
+    const uint32_t file_block_count = read_u32("block_count");
+    layout.expert_count = read_u32("expert_count");
+    layout.nextn_layers = read_u32("nextn_predict_layers");
+    if (file_block_count == 0)
+    {
+        gguf_free(ctx);
+        return layout;
+    }
+
+    std::vector<llama_moe::TensorEntry> tensors;
+    const int64_t n_tensors = gguf_get_n_tensors(ctx);
+    tensors.reserve(static_cast<size_t>(n_tensors));
+    for (int64_t i = 0; i < n_tensors; ++i)
+    {
+        tensors.push_back(llama_moe::TensorEntry{gguf_get_tensor_name(ctx, i), gguf_get_tensor_size(ctx, i)});
+    }
+    const llama_moe::WeightLedger ledger =
+            llama_moe::BuildWeightLedger(tensors, file_block_count, layout.nextn_layers, keep_nextn_blocks);
+    layout.block_count = ledger.block_count;
+    layout.unloaded_blocks = ledger.unloaded_blocks;
+    layout.expert_bytes_per_layer = ledger.expert_bytes_per_layer;
+    layout.other_weight_bytes = ledger.other_weight_bytes;
+    layout.ok = true;
+    gguf_free(ctx);
+#else
+    (void) gguf_path;
+    (void) keep_nextn_blocks;
+#endif
+    return layout;
+}
+
+uint64_t EstimateAttentionKvBytes(const std::string &gguf_path, uint64_t context_size)
+{
+#ifdef USE_GGUF
+    return EstimateAttentionKvCacheBytes(ReadGgufModelShape(gguf_path), context_size);
+#else
+    (void) gguf_path;
+    (void) context_size;
     return 0;
 #endif
 }

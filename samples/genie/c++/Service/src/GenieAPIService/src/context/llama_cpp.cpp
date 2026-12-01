@@ -17,6 +17,7 @@
 #include "utils.h"
 #include "llama_speculative_config.h"
 #include "llama_placement.h"
+#include "llama_moe_placement.h"
 #include "degenerate_repeat_guard.h"
 #include "think_budget_floor.h"
 #include "watermark_provider_host.h"
@@ -442,27 +443,45 @@ public:
             GGML_ASSERT(!llama_vocab_get_add_eos(vocab));
         }
 
-        is_speculative_ = !params_.speculative.draft.mparams.path.empty();
+        const bool has_draft_file = !params_.speculative.draft.mparams.path.empty();
+        const auto &spec_types = params_.speculative.types;
+        const bool has_mtp_type =
+            std::find(spec_types.begin(), spec_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
+        const bool has_spec_type = std::any_of(spec_types.begin(), spec_types.end(),
+                                               [](common_speculative_type t)
+                                               { return t != COMMON_SPECULATIVE_TYPE_NONE; });
+        is_speculative_ = has_draft_file || has_spec_type;
+        if (is_speculative_ && !has_draft_file && RecurrentRollbackMissing(model, ctx))
+        {
+            My_Log{My_Log::Level::kWarning}
+                << "[LLAMACpp] speculative decoding disabled: the model keeps recurrent state and no spec type "
+                   "reserves rollback slots (n_rs_seq=0); rejected drafts would corrupt it. Use a spec_type that "
+                   "includes draft-mtp, or remove draft_model" << std::endl;
+            is_speculative_ = false;
+        }
         if (is_speculative_)
         {
-            common_params params_dft = common_base_params_to_speculative(params_);
-
-            params_dft.flash_attn_type = draft_flash_attn_;
-            My_Log{} << "[LLAMACpp] draft flash_attn: "
-                     << llama_flash_attn_type_name(params_dft.flash_attn_type)
-                     << " (target: " << llama_flash_attn_type_name(params_.flash_attn_type) << ")\n";
-            const auto draft_init_start = std::chrono::steady_clock::now();
-            draft_init_ = common_speculative_init_from_params(params_dft, model, ctx);
-            My_Log{} << "[LLAMACpp][timing] stage=draft_model_init ms="
-                     << std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - draft_init_start).count() << "\n";
-            if (!draft_init_ || !draft_init_->model() || !draft_init_->context())
+            const bool needs_draft_context = has_draft_file || has_mtp_type;
+            if (needs_draft_context)
             {
-                throw std::runtime_error("unable to load draft model for speculative decoding");
-            }
+                common_params params_dft = common_base_params_to_speculative(params_);
 
+                params_dft.flash_attn_type = draft_flash_attn_;
+                My_Log{} << "[LLAMACpp] draft flash_attn: "
+                         << llama_flash_attn_type_name(params_dft.flash_attn_type)
+                         << " (target: " << llama_flash_attn_type_name(params_.flash_attn_type) << ")\n";
+                const auto draft_init_start = std::chrono::steady_clock::now();
+                draft_init_ = common_speculative_init_from_params(params_dft, model, ctx);
+                My_Log{} << "[LLAMACpp][timing] stage=draft_model_init ms="
+                         << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - draft_init_start).count() << "\n";
+                if (!draft_init_ || !draft_init_->context() || (has_draft_file && !draft_init_->model()))
+                {
+                    throw std::runtime_error("unable to load draft model for speculative decoding");
+                }
+                params_.speculative.draft.ctx_dft = draft_init_->context();
+            }
             params_.speculative.draft.ctx_tgt = ctx;
-            params_.speculative.draft.ctx_dft = draft_init_->context();
 
             const auto speculative_state_start = std::chrono::steady_clock::now();
             spec_.reset(common_speculative_init(params_.speculative, /*n_seq=*/1));
@@ -474,11 +493,22 @@ public:
                 throw std::runtime_error("failed to initialize speculative decoding state");
             }
 
-            My_Log{} << "[LLAMACpp] Speculative decoding ENABLED: draft_model="
-                     << params_.speculative.draft.mparams.path
-                     << ", n_max=" << params_.speculative.draft.n_max
-                     << ", p_min=" << params_.speculative.draft.p_min
-                     << ", n_gpu_layers=" << params_.speculative.draft.n_gpu_layers << "\n";
+            if (has_draft_file)
+            {
+                My_Log{} << "[LLAMACpp] Speculative decoding ENABLED: draft_model="
+                         << params_.speculative.draft.mparams.path
+                         << ", n_max=" << params_.speculative.draft.n_max
+                         << ", p_min=" << params_.speculative.draft.p_min
+                         << ", n_gpu_layers=" << params_.speculative.draft.n_gpu_layers << "\n";
+            }
+            else
+            {
+                My_Log{} << "[LLAMACpp] Speculative decoding ENABLED without a draft file: mtp="
+                         << (has_mtp_type ? 1 : 0)
+                         << ", n_max=" << params_.speculative.draft.n_max
+                         << ", p_min=" << params_.speculative.draft.p_min
+                         << ", n_rs_seq=" << llama_n_rs_seq(ctx) << "\n";
+            }
 
             const auto reserve_start = std::chrono::steady_clock::now();
             ReserveWorstCaseGraph(ctx);
@@ -1517,6 +1547,11 @@ public:
         return last_trace_metrics_;
     }
 
+    static bool RecurrentRollbackMissing(const llama_model *mdl, const llama_context *c)
+    {
+        return (llama_model_is_recurrent(mdl) || llama_model_is_hybrid(mdl)) && llama_n_rs_seq(c) == 0;
+    }
+
     static bool NeedsPartialState(llama_context *c)
     {
         const llama_model *mdl = llama_get_model(c);
@@ -1780,6 +1815,76 @@ private:
     }
 };
 
+namespace
+{
+constexpr uint64_t kMoeRecurrentStateBytes = 64ULL << 20;
+constexpr uint64_t kMoeComputeBytesPerUbatchToken = 1ULL << 20;
+
+int PlanMoeCpuLayers(const std::string &gguf_path, int n_ctx, int n_ubatch, int configured_cpu_layers,
+                     int configured_safety_mib, bool mtp_enabled = false, int mtp_n_max = 0)
+{
+    const llama_speculative::GgufMoeLayout layout = llama_speculative::ReadGgufMoeLayout(gguf_path, mtp_enabled);
+    if (layout.ok && layout.expert_count == 0)
+    {
+        return -1;
+    }
+    if (!layout.ok)
+    {
+        if (configured_cpu_layers >= 0)
+        {
+            My_Log{My_Log::Level::kWarning}
+                << "[MoePlacement] GGUF tensor table unreadable, using llama.moe.cpu_layers="
+                << configured_cpu_layers << " as configured" << std::endl;
+            return configured_cpu_layers;
+        }
+        My_Log{My_Log::Level::kWarning}
+            << "[MoePlacement] GGUF tensor table unreadable, placement left to llama.cpp defaults" << std::endl;
+        return -1;
+    }
+
+    llama_moe::Inputs in;
+    in.n_layers = layout.block_count;
+    in.expert_count = layout.expert_count;
+    in.expert_bytes_per_layer = layout.expert_bytes_per_layer;
+    in.other_weight_bytes = layout.other_weight_bytes;
+    in.kv_bytes = llama_speculative::EstimateAttentionKvBytes(gguf_path, static_cast<uint64_t>(n_ctx));
+    in.rs_bytes = kMoeRecurrentStateBytes;
+    in.compute_bytes = kMoeComputeBytesPerUbatchToken * static_cast<uint64_t>(std::max(n_ubatch, 1));
+    if (mtp_enabled)
+    {
+        llama_moe::ApplyMtpLedgerTerms(in, mtp_n_max);
+        My_Log{My_Log::Level::kWarning}
+            << "[MoePlacement] mtp=1 n_max=" << mtp_n_max << " -> rs x" << (1 + std::max(mtp_n_max, 0))
+            << ", kv +1/" << llama_moe::kMtpKvFractionDivisor << ", compute +1/"
+            << llama_moe::kMtpComputeFractionDivisor << std::endl;
+    }
+    in.gpu_budget_bytes = llama_speculative::GetGpuFreeBytes();
+    if (configured_safety_mib >= 0)
+    {
+        in.safety_bytes = static_cast<uint64_t>(configured_safety_mib) << 20;
+    }
+    in.explicit_cpu_layers = configured_cpu_layers;
+
+    if (in.kv_bytes == 0 && configured_cpu_layers < 0)
+    {
+        My_Log{My_Log::Level::kWarning}
+            << "[MoePlacement] KV estimate unavailable, placement left to llama.cpp defaults" << std::endl;
+        return -1;
+    }
+
+    const llama_moe::Result result = llama_moe::PlanCpuMoe(in);
+    if (layout.unloaded_blocks > 0)
+    {
+        My_Log{My_Log::Level::kWarning}
+            << "[MoePlacement] nextn_predict_layers=" << layout.nextn_layers << " mtp=" << (mtp_enabled ? 1 : 0)
+            << " -> " << layout.unloaded_blocks << " trailing block(s) not loaded, planning "
+            << layout.block_count << " blocks" << std::endl;
+    }
+    My_Log{My_Log::Level::kWarning} << llama_moe::DescribeLedger(in, result) << std::endl;
+    return result.ok ? result.n_cpu_moe : -1;
+}
+}
+
 LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
         ContextBase{config}
 {
@@ -1796,6 +1901,8 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     int configured_n_batch = 0;
     int configured_n_ubatch = 0;
     std::vector<std::string> configured_extra_args;
+    int configured_moe_cpu_layers = -1;
+    int configured_moe_safety_mib = -1;
     try
     {
         const std::string &config_path = model_config_.i_model_config_.get_config_path();
@@ -1816,6 +1923,18 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                 {
                     configured_n_ubatch = llama_block["n_ubatch"].get<int>();
                 }
+                if (llama_block.contains("moe") && llama_block["moe"].is_object())
+                {
+                    const json &moe_block = llama_block["moe"];
+                    if (moe_block.contains("cpu_layers") && moe_block["cpu_layers"].is_number_integer())
+                    {
+                        configured_moe_cpu_layers = moe_block["cpu_layers"].get<int>();
+                    }
+                    if (moe_block.contains("safety_mib") && moe_block["safety_mib"].is_number_integer())
+                    {
+                        configured_moe_safety_mib = moe_block["safety_mib"].get<int>();
+                    }
+                }
                 if (llama_block.contains("extra_args") && llama_block["extra_args"].is_array())
                 {
                     for (const auto &arg: llama_block["extra_args"])
@@ -1834,7 +1953,9 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
         My_Log{My_Log::Level::kDebug}
             << "[LLAMACpp] Failed to read optional draft_model field from model config.json, ignored\n";
     }
-    bool speculative_requested = draft_config.present && !draft_config.path.empty();
+    const llama_spec::SpecMode spec_mode = draft_config.mode();
+    bool speculative_requested = spec_mode.draft_file;
+    bool draft_free_requested = spec_mode.draft_free;
 
     PrepareHexagonEnvironment();
 #if defined(_WIN32)
@@ -1893,6 +2014,13 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
             << (want_gpu ? "HTP0+GPUOpenCL" : "HTP0") << std::endl;
         speculative_requested = false;
         htp_draft_dropped = true;
+    }
+    if (draft_free_requested && want_npu)
+    {
+        My_Log{My_Log::Level::kWarning}
+            << "[LLAMACppBuilder] speculative decoding without a draft file is not enabled on HTP0; "
+               "loading the main model without it" << std::endl;
+        draft_free_requested = false;
     }
     std::vector<std::string> accelerators;
     for (const auto &name: configured_devices)
@@ -1974,7 +2102,10 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     {
         arg_strings.insert(arg_strings.end(), {"--fit", "off"});
 
-        arg_strings.push_back("-no-cnv");
+        if (!draft_free_requested)
+        {
+            arg_strings.push_back("-no-cnv");
+        }
     }
     if (speculative_requested)
     {
@@ -2071,6 +2202,13 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                                 {"--spec-ngram-mod-n-match", std::to_string(draft_config.ngram_mod_n_match)});
         }
     }
+    else if (draft_free_requested)
+    {
+        const std::vector<std::string> spec_args = llama_spec::BuildDraftFreeArgs(
+            draft_config.spec_type, draft_config.spec_draft_n_max, draft_config.spec_draft_p_min,
+            draft_config.ngram_mod_n_min, draft_config.ngram_mod_n_match);
+        arg_strings.insert(arg_strings.end(), spec_args.begin(), spec_args.end());
+    }
 
     constexpr int kDefaultBatch = 2048;
     constexpr int kDefaultUbatch = 512;
@@ -2125,6 +2263,14 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     My_Log{My_Log::Level::kInfo} << "[LLAMACppBuilder] n_batch=" << n_batch << ", n_ubatch=" << n_ubatch
                                   << (configured_n_batch > 0 || configured_n_ubatch > 0 ? " (from config llama block)" : " (defaults)")
                                   << std::endl;
+    int moe_n_cpu_moe = -1;
+    if (device != "cpu" && !want_npu && !speculative_requested && accelerators.size() == 1 &&
+        !llama_moe::UserOverridesPlacement(configured_extra_args))
+    {
+        moe_n_cpu_moe = PlanMoeCpuLayers(gguf_path, n_ctx, n_ubatch, configured_moe_cpu_layers,
+                                         configured_moe_safety_mib, draft_free_requested && spec_mode.mtp,
+                                         llama_spec::DraftFreeNMax(draft_config.spec_draft_n_max));
+    }
     if (device == "cpu")
     {
 
@@ -2134,7 +2280,7 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     {
         int n_gpu_layers = 99;
         std::string tensor_split;
-        if (accelerators.size() > 1 || want_cpu_share)
+        if (accelerators.size() > 1 || (want_cpu_share && moe_n_cpu_moe <= 0))
         {
             std::vector<uint64_t> budgets;
             for (const auto &name: accelerators)
@@ -2215,6 +2361,10 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
             }
         }
     }
+    if (moe_n_cpu_moe > 0)
+    {
+        arg_strings.insert(arg_strings.end(), {"--n-cpu-moe", std::to_string(moe_n_cpu_moe)});
+    }
     arg_strings.insert(arg_strings.end(), configured_extra_args.begin(), configured_extra_args.end());
 
     {
@@ -2234,7 +2384,8 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     }
 
     common_params params;
-    const enum llama_example example = speculative_requested ? LLAMA_EXAMPLE_SERVER : LLAMA_EXAMPLE_COMPLETION;
+    const enum llama_example example =
+        (speculative_requested || draft_free_requested) ? LLAMA_EXAMPLE_SERVER : LLAMA_EXAMPLE_COMPLETION;
     if (!common_params_parse((int) argv.size(), argv.data(), params, example, nullptr))
     {
         throw std::runtime_error("common param parse failed");
@@ -2282,6 +2433,13 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                  << ", p_min=" << params.speculative.draft.p_min
                  << ", n_gpu_layers=" << params.speculative.draft.n_gpu_layers
                  << ", required=" << draft_config.required << "\n";
+    }
+    else if (draft_free_requested)
+    {
+        My_Log{} << "[LLAMACpp] Speculative decoding requested without a draft file: spec_type="
+                 << draft_config.spec_type
+                 << ", n_max=" << params.speculative.draft.n_max
+                 << ", p_min=" << params.speculative.draft.p_min << "\n";
     }
 
     My_Log{} << "[LLAMACpp] Loaded params: device=" << device

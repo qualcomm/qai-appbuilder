@@ -121,6 +121,10 @@ static void ParseBackendDeviceFromConfigJson(const std::string &config_json_path
                                              std::string &out_backend,
                                              std::string &out_device);
 
+static bool ParseIntentRetryFromConfigJson(const std::string &config_json_path,
+                                           const std::string &model_name,
+                                           const std::string &log_prefix);
+
 static std::string JoinDevices(const std::vector<std::string> &devices)
 {
     std::string joined;
@@ -744,6 +748,7 @@ struct ModelManager::ModeVerifier
             }
 
             llama_speculative::DraftModelConfig draft_config = llama_speculative::DraftModelConfig::ParseFrom(j);
+            draft_config.ClearDraftFree();
             config_->set_speculative_draft_configured(draft_config.present);
             bool full_gpu_fits = false;
             uint64_t placement_need = 0;
@@ -2375,6 +2380,7 @@ bool ModelManager::LoadModel(const ModelLoadRequest &request)
     {
         config->set_device(config_json_device);
     }
+    config->set_intent_retry_guard(ParseIntentRetryFromConfigJson(request.config_file, request.name, "[LoadSingleModel]"));
     config->set_lora_adapter(loraAdapter);
     config->set_lora_alpha(loraAlpha);
     config->set_output_all_text(outputAllText);
@@ -2742,8 +2748,9 @@ std::vector<std::string> ModelManager::ResolveTentativeFamilies(const std::strin
                 << std::endl;
     }
 
-    const llama_speculative::DraftModelConfig draft_config =
+    llama_speculative::DraftModelConfig draft_config =
             cfg_parsed ? llama_speculative::DraftModelConfig::ParseFrom(cfg) : llama_speculative::DraftModelConfig{};
+    draft_config.ClearDraftFree();
     uint64_t need_bytes = 0;
     if (!draft_config.present)
     {
@@ -3089,6 +3096,41 @@ static void ParseBackendDeviceFromConfigJson(const std::string &config_json_path
                 << log_prefix << " Failed to parse config.json for backend/device, model='"
                 << model_name << "': " << e.what() << "\n";
     }
+}
+
+static bool ParseIntentRetryFromConfigJson(const std::string &config_json_path,
+                                           const std::string &model_name,
+                                           const std::string &log_prefix)
+{
+    if (!File::IsFileExist(config_json_path) || File::IsFileEmpty(config_json_path))
+    {
+        return false;
+    }
+    try
+    {
+        std::ifstream f(config_json_path);
+        json cfg;
+        f >> cfg;
+        if (cfg.is_object() && cfg.contains("agent_guard") && cfg["agent_guard"].is_object())
+        {
+            const json &guard = cfg["agent_guard"];
+            if (guard.contains("intent_retry") && guard["intent_retry"].is_boolean() &&
+                guard["intent_retry"].get<bool>())
+            {
+                My_Log{My_Log::Level::kInfo}
+                        << log_prefix << " agent_guard.intent_retry enabled by config.json for model '"
+                        << model_name << "'\n";
+                return true;
+            }
+        }
+    }
+    catch (const std::exception &e)
+    {
+        My_Log{My_Log::Level::kWarning}
+                << log_prefix << " Failed to parse config.json for agent_guard, model='"
+                << model_name << "': " << e.what() << "\n";
+    }
+    return false;
 }
 
 static void ParsePromptFile(const std::string &prompt_path,

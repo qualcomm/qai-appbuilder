@@ -116,6 +116,9 @@ public:
 
     bool tool_call_xml() const { return ToolCallXml::IsXmlFormat(prompt_); }
 
+    bool intent_retry_guard() const { return intent_retry_guard_; }
+    void set_intent_retry_guard(bool enabled) { intent_retry_guard_ = enabled; }
+
     const std::string &get_tool_prompt_template() const
     {
         return tool_call_xml() ? xml_tool_prompt_template_ : tool_prompt_template_;
@@ -139,6 +142,7 @@ private:
     bool speculative_draft_forced_cpu_{false};
     bool speculative_reduced_ubatch_{false};
     bool speculative_full_gpu_{false};
+    bool intent_retry_guard_{false};
     bool has_runtime_plan_{false};
     llama_runtime::RuntimePlan runtime_plan_{};
     PromptType prompt_type_{};

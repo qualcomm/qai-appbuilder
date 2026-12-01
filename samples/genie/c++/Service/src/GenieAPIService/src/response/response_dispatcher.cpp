@@ -11,6 +11,7 @@
 #include "../chat_request_handler/message_pre_filter.h"
 #include "response_tools.h"
 #include "mimicry_recovery.h"
+#include "intent_recovery.h"
 #include "repeat_gate.h"
 #include "rethink_gate.h"
 
@@ -535,7 +536,8 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
                 first_query_ok = false;
             }
         }
-        auto run_soft_landing_retry = [&](const std::string &correction_text, const char *label)
+        auto run_soft_landing_retry = [&](const std::string &correction_text, const char *label,
+                                          bool skip_checkpoint_save = false)
         {
             try
             {
@@ -561,6 +563,8 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
                 }
                 ModelInput scratch_model_input =
                     scratch_builder.Build(scratch_data, scratch_is_tool, scratch_is_alive_fn);
+                if (skip_checkpoint_save)
+                    scratch_model_input.skip_checkpoint_save_ = true;
 
                 response_buffer.clear();
                 toolResponse.clear();
@@ -608,6 +612,36 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
             && RepeatGateLogic::TryConsumeExtraRetry(extra_retry_used))
         {
             run_soft_landing_retry(MimicryRecovery::BuildRepeatGuardCorrectionMessage(), "repeat-guard");
+        }
+        if (first_query_ok && !connection_broken && is_tool_ && instance_config_
+            && instance_config_->intent_retry_guard() && GetEffectivePromptType() == PromptType::General
+            && !retry_request_data_.is_null()
+            && retry_request_data_.contains("messages") && retry_request_data_["messages"].is_array()
+            && retry_request_data_.contains("tools") && retry_request_data_["tools"].is_array()
+            && !retry_request_data_["tools"].empty())
+        {
+            IntentRecovery::Gate intent_gate;
+            intent_gate.enabled = true;
+            intent_gate.request_has_tools = true;
+            intent_gate.tool_call_seen = isToolResponse || response_buffer.find("<tool_call") != std::string::npos;
+            intent_gate.generation_cut_short = handle->was_stopped_by_output_limit()
+                                               || handle->was_stopped_by_repeat_guard() || mimicry_soft_stop
+                                               || degenerate_mimicry_stop || rethink_stop;
+            intent_gate.retry_used = extra_retry_used;
+            const std::string intent_reply = extractFinalAnswer(response_buffer);
+            if (IntentRecovery::ShouldRetry(intent_gate, intent_reply)
+                && RepeatGateLogic::TryConsumeExtraRetry(extra_retry_used))
+            {
+                My_Log{My_Log::Level::kWarning}
+                    << "[IntentGuard] Reply announced an action without a tool call; retrying once. reply_chars="
+                    << intent_reply.size() << " tail="
+                    << intent_reply.substr(intent_reply.size() > 120 ? intent_reply.size() - 120 : 0) << std::endl;
+                run_soft_landing_retry(IntentRecovery::BuildCorrectionMessage(), "intent", true);
+                My_Log{} << "[IntentGuard] Retry completed; query_ok=" << (first_query_ok ? 1 : 0)
+                         << " tool_call="
+                         << ((isToolResponse || response_buffer.find("<tool_call") != std::string::npos) ? 1 : 0)
+                         << " reply_chars=" << response_buffer.size() << std::endl;
+            }
         }
         bool mimicry_degraded = false;
         if (MimicryRecovery::ShouldDegradeInsteadOfAbort(first_query_ok, degenerate_mimicry_stop, connection_broken,

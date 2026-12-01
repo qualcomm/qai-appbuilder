@@ -11,9 +11,11 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 #include "llama_runtime_planner.h"
+#include "llama_spec_policy.h"
 
 using json = nlohmann::ordered_json;
 
@@ -48,6 +50,19 @@ struct DraftModelConfig
     std::string planner;
 
     static DraftModelConfig ParseFrom(const json &model_config_json);
+
+    llama_spec::SpecMode mode() const
+    {
+        return llama_spec::ResolveSpecMode(present, path, spec_type);
+    }
+
+    void ClearDraftFree()
+    {
+        if (mode().draft_free)
+        {
+            present = false;
+        }
+    }
 };
 
 uint64_t EstimateSpeculativeMemoryRequirement(const std::string &model_dir,
@@ -68,6 +83,21 @@ llama_runtime::RuntimePlan PlanSpeculativeRuntime(const std::string &model_dir,
                                                   uint64_t context_size);
 
 uint32_t ReadGgufBlockCount(const std::string &gguf_path);
+
+struct GgufMoeLayout
+{
+    bool ok = false;
+    uint32_t block_count = 0;
+    uint32_t expert_count = 0;
+    uint32_t nextn_layers = 0;
+    uint32_t unloaded_blocks = 0;
+    std::vector<uint64_t> expert_bytes_per_layer;
+    uint64_t other_weight_bytes = 0;
+};
+
+GgufMoeLayout ReadGgufMoeLayout(const std::string &gguf_path, bool keep_nextn_blocks = false);
+
+uint64_t EstimateAttentionKvBytes(const std::string &gguf_path, uint64_t context_size);
 
 uint64_t EstimateHtpMappedBytes(const std::string &gguf_path, uint64_t context_size);
 

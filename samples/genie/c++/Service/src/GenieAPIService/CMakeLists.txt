@@ -30,6 +30,8 @@ list(APPEND SERVICE_SOURCES
         src/chat_history/chat_history.cpp
         src/model/model_manager.cpp
         src/context/llama_speculative_config.cpp
+        src/context/llama_moe_placement.cpp
+        src/context/llama_spec_policy.cpp
         src/context/llama_runtime_planner.cpp
         src/context/degenerate_repeat_guard.cpp
         src/context/think_budget_floor.cpp
