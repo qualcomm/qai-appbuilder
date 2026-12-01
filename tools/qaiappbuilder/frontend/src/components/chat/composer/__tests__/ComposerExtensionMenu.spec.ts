@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // ---------------------------------------------------------------------
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -425,5 +427,22 @@ describe("ComposerExtensionMenu", () => {
     await flushPromises();
     expect(activeExtensionsFor("tab-1")).toEqual([]);
     expect(w.find('[data-testid="ext-menu-btn"]').exists()).toBe(true);
+  });
+
+  it("the menu is wide enough for the longest built-in name and keeps each entry on one line", () => {
+    // jsdom does not lay anything out, so this checks the stylesheet the browser will apply.
+    // (Measured in a real browser: "Qualcomm Package Manager" wrapped in the old 220px minimum.)
+    const source = readFileSync(resolve(__dirname, "../ComposerExtensionMenu.vue"), "utf-8");
+    const css = source.slice(source.indexOf("<style>"));
+    const menu = /\.ext-mode__menu\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const min = Number(/min-width:\s*min\((\d+)px/.exec(menu)?.[1]);
+    const max = Number(/max-width:\s*min\((\d+)px/.exec(menu)?.[1]);
+    expect(min).toBeGreaterThanOrEqual(300);
+    expect(max).toBeGreaterThan(min);
+    expect(menu).toMatch(/94vw/); // never wider than a narrow window
+    const label = /\.ext-mode__item\s*>\s*span:not\(\.ext-mode__icon\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(label).toContain("white-space: nowrap");
+    expect(label).toContain("text-overflow: ellipsis");
+    expect(css).toMatch(/\.ext-mode__icon\s*\{[^}]*flex-shrink:\s*0/);
   });
 });
