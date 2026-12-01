@@ -142,7 +142,9 @@ def _register_routes(ctx: ExtensionContext) -> None:
         except Exception:  # noqa: BLE001 - e.g. no secret store; never echo the values
             log.warning("setup: the credentials could not be stored")
             return _error("The credentials could not be stored.", lang, 500)
-        log.info("setup: credentials saved (user=%s, password=%s)", bool(username), bool(password))
+        # Only the fact that the stored account changed is logged: never a value, and no
+        # hint about which parts were given.
+        log.info("setup: the stored account was updated")
         return {"credentials_set": config.credentials_ok(), "username": config.read_username()}
 
     def test_credentials(req: RouteRequest) -> Any:

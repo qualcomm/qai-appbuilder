@@ -86,7 +86,8 @@ def prepare(operation: Any, summary: Any, execute_fn: Callable[[], Result]) -> P
     with _lock:
         _expire_old()
         _items[item.token] = item
-    log.info("prepared token=%s operation=%s", item.token, operation)
+    # the confirmation id is what lets a write run, so it is never logged
+    log.info("prepared a confirmation for: %s", operation)
     return item
 
 
@@ -111,13 +112,13 @@ def execute(token: str) -> Result:
         if refusal:
             return Result(False, Msg(refusal), getattr(item.result, "data", None))
         item.state = RUNNING
-    log.info("executing token=%s operation=%s", token, item.operation)
+    log.info("executing: %s", item.operation)
     try:
         result = item.execute_fn()
     except Exception as exc:  # noqa: BLE001 - a failed write is reported, never raised
         with _lock:
             item.state = FAILED
-        log.error("token=%s failed: %s", token, type(exc).__name__)
+        log.error("%s failed: %s", item.operation, type(exc).__name__)
         return Result(
             False,
             Msg(
@@ -129,7 +130,7 @@ def execute(token: str) -> Result:
     with _lock:
         item.state = EXECUTED
         item.result = result
-    log.info("token=%s finished ok=%s", token, result.ok)
+    log.info("%s finished, ok=%s", item.operation, result.ok)
     return result
 
 
@@ -144,5 +145,5 @@ def cancel(token: str) -> Result:
                 Msg("This operation cannot be cancelled (state: {state}).", state=item.state),
             )
         item.state = CANCELLED
-    log.info("cancelled token=%s", token)
+    log.info("cancelled: %s", item.operation)
     return Result(True, Msg("The operation was cancelled."))
