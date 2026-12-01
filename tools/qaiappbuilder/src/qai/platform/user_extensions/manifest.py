@@ -197,6 +197,10 @@ class SettingDeclaration:
     #: ``secret`` only: still stored in the secret space, but shown back in the
     #: settings card (a user name, not a password).
     reveal: bool = False
+    #: ``{locale: text}`` when ``label`` / ``description`` were given per language,
+    #: else empty (the plain ``label`` / ``description`` is the English text).
+    labels: Mapping[str, str] = field(default_factory=dict)
+    descriptions: Mapping[str, str] = field(default_factory=dict)
 
     def check(self, value: Any) -> Any:
         """The value normalised, or :class:`ValueError` with a user-facing reason."""
@@ -711,6 +715,8 @@ def _parse_setting(item: Any, *, where: str) -> SettingDeclaration:  # noqa: PLR
     decl = SettingDeclaration(
         key=key,
         reveal=reveal,
+        labels=_texts(entry["label"]),
+        descriptions=_texts(entry["description"]) if "description" in entry else {},
         type=kind,
         label=_text(entry["label"], label=f"{where}.label"),
         description=_text(entry["description"], label=f"{where}.description")

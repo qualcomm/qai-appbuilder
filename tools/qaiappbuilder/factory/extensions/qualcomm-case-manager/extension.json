@@ -19,21 +19,33 @@
     {
       "key": "case_username",
       "type": "secret",
-      "label": "Case API username",
+      "label": { "en": "Case API username", "zh-CN": "Case API 用户名", "zh-TW": "Case API 使用者名稱" },
       "reveal": true,
-      "description": "Your dedicated Qualcomm Case API service account (role QCCASE_API_USER, provisioned through your Qualcomm TAM). The Settings button under the chat box saves it too."
+      "description": {
+        "en": "Your dedicated Qualcomm Case API service account (role QCCASE_API_USER, provisioned through your Qualcomm TAM). The Settings button under the chat box saves it too.",
+        "zh-CN": "你专用的 Qualcomm Case API 服务账号（需要 QCCASE_API_USER 角色，请联系 Qualcomm TAM 开通）。聊天框下方的“设置”按钮也可以保存它。",
+        "zh-TW": "你專用的 Qualcomm Case API 服務帳號（需要 QCCASE_API_USER 角色，請聯絡 Qualcomm TAM 開通）。聊天框下方的「設定」按鈕也可以儲存它。"
+      }
     },
     {
       "key": "case_password",
       "type": "secret",
-      "label": "Case API password",
-      "description": "Password of the service account. Stored encrypted, never shown again."
+      "label": { "en": "Case API password", "zh-CN": "Case API 密码", "zh-TW": "Case API 密碼" },
+      "description": {
+        "en": "Password of the service account. Stored encrypted, never shown again.",
+        "zh-CN": "服务账号的密码。加密保存，之后不再显示。",
+        "zh-TW": "服務帳號的密碼。加密儲存，之後不再顯示。"
+      }
     },
     {
       "key": "timeout",
       "type": "number",
-      "label": "Request timeout (s)",
-      "description": "How long to wait for the Case service to answer one request. Raise it on a slow network. Uploading a file to storage always allows at least 300 s of silence.",
+      "label": { "en": "Request timeout (s)", "zh-CN": "请求超时（秒）", "zh-TW": "請求逾時（秒）" },
+      "description": {
+        "en": "How long to wait for the Case service to answer one request. Raise it on a slow network. Uploading a file to storage always allows at least 300 s of silence.",
+        "zh-CN": "等待 Case 服务回应一次请求的最长时间。网络较慢时可调大。上传文件到存储服务时，始终至少允许 300 秒没有数据。",
+        "zh-TW": "等待 Case 服務回應一次請求的最長時間。網路較慢時可調大。上傳檔案到儲存服務時，一律至少允許 300 秒沒有資料。"
+      },
       "default": 60,
       "min": 5,
       "max": 600

@@ -36,10 +36,20 @@ import {
   type InstallSummary,
 } from "@/api/extensions";
 import { ApiError } from "@/api/errors";
+import { resolveLocalizedText } from "@/composables/useExtensionFrontend";
 import { useToast } from "@/composables/useToast";
+import { useUiStore } from "@/stores/ui";
 
 const { t } = useI18n();
 const toast = useToast();
+const ui = useUiStore();
+
+/** A setting's label / hint in the UI language when the manifest gave one per language. */
+function settingText(f: ExtensionSetting, which: "label" | "description"): string {
+  const per = which === "label" ? f.labels : f.descriptions;
+  const plain = which === "label" ? f.label : f.description;
+  return per && Object.keys(per).length > 0 ? resolveLocalizedText(per, ui.locale) || plain : plain;
+}
 
 const extensions = ref<ExtensionStatus[]>([]);
 const directory = ref("");
@@ -215,7 +225,10 @@ async function saveSettings(): Promise<void> {
 function toggleClearSecret(key: string): void {
   const next = new Set(clearSecrets.value);
   if (next.has(key)) next.delete(key);
-  else next.add(key);
+  else {
+    next.add(key);
+    draft.value[key] = ""; // drop anything typed: Clear means "remove the stored value"
+  }
   clearSecrets.value = next;
 }
 
@@ -609,7 +622,7 @@ onMounted(refresh);
             class="ext-field"
           >
             <span class="ext-field__label">
-              {{ f.label }}<span
+              {{ settingText(f, "label") }}<span
                 v-if="f.required"
                 class="ext-field__req"
               >*</span>
@@ -661,7 +674,9 @@ onMounted(refresh);
                 class="svc-cfg-input"
                 autocomplete="new-password"
                 :disabled="clearSecrets.has(f.key)"
-                :placeholder="f.is_set ? '********' : t('extensions.settings.secretUnset')"
+                :placeholder="clearSecrets.has(f.key)
+                  ? t('extensions.settings.willClear')
+                  : f.is_set ? '********' : t('extensions.settings.secretUnset')"
                 :title="f.is_set ? t('extensions.settings.secretKeep') : ''"
                 :data-testid="`ext-secret-${f.key}`"
               />
@@ -672,7 +687,7 @@ onMounted(refresh);
                 :data-testid="`ext-secret-clear-${f.key}`"
                 @click="toggleClearSecret(f.key)"
               >
-                {{ clearSecrets.has(f.key) ? t("extensions.settings.keep") : t("extensions.settings.clear") }}
+                {{ clearSecrets.has(f.key) ? t("extensions.settings.undo") : t("extensions.settings.clear") }}
               </button>
             </div>
             <input
@@ -682,9 +697,9 @@ onMounted(refresh);
               class="svc-cfg-input"
             />
             <span
-              v-if="f.description"
+              v-if="settingText(f, 'description')"
               class="ext-field__hint"
-            >{{ f.description }}</span>
+            >{{ settingText(f, "description") }}</span>
           </label>
           <div class="ext-modal__buttons">
             <button

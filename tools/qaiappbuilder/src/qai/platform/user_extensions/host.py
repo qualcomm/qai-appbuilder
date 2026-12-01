@@ -1617,6 +1617,10 @@ def _field_wire(f: Any) -> dict[str, Any]:
         "description": f.description,
         "required": f.required,
     }
+    if f.labels:
+        item["labels"] = dict(f.labels)
+    if f.descriptions:
+        item["descriptions"] = dict(f.descriptions)
     if f.type == "select":
         item["options"] = list(f.options)
     if f.type == "number":

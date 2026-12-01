@@ -101,6 +101,7 @@ def test_view_never_returns_secret_values(env) -> None:
         "label": "Token",
         "description": "",
         "required": True,
+        "labels": {"en": "Token", "zh-CN": "令牌"},
         "is_set": True,
     }
     assert "s3cret" not in repr(view)
@@ -135,6 +136,24 @@ def test_reveal_secret_is_shown_back_but_other_secrets_are_not(env) -> None:
 def test_reveal_is_only_for_secrets_and_must_be_a_bool(setting: dict[str, Any]) -> None:
     with pytest.raises(ManifestError, match="reveal"):
         _m([setting])
+
+
+def test_per_language_label_and_description_reach_the_card(env) -> None:
+    state, secrets, _store = env
+    settings = [
+        {
+            "key": "t",
+            "type": "number",
+            "label": {"en": "Timeout", "zh-CN": "超时"},
+            "description": {"en": "Seconds", "zh-CN": "秒数"},
+        },
+        {"key": "plain", "type": "text", "label": "Plain"},
+    ]
+    view = {i["key"]: i for i in settings_view(_m(settings), state, secrets)}
+    assert view["t"]["label"] == "Timeout" and view["t"]["description"] == "Seconds"
+    assert view["t"]["labels"] == {"en": "Timeout", "zh-CN": "超时"}
+    assert view["t"]["descriptions"] == {"en": "Seconds", "zh-CN": "秒数"}
+    assert "labels" not in view["plain"] and "descriptions" not in view["plain"]
 
 
 def test_update_stores_plain_values_and_secrets_separately(env) -> None:

@@ -69,7 +69,8 @@ const extensions = {
     none: "此擴充沒有可設定項目。",
     secretKeep: "已儲存 — 留空則維持不變",
     secretUnset: "未設定",
-    keep: "保留",
+    willClear: "儲存後將清除",
+    undo: "復原",
     clear: "清除",
   },
   uninstall: {

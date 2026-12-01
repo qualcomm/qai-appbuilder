@@ -55,6 +55,10 @@ def settings_view(
             "description": s.description,
             "required": s.required,
         }
+        if s.labels:
+            item["labels"] = dict(s.labels)
+        if s.descriptions:
+            item["descriptions"] = dict(s.descriptions)
         if s.type == "select":
             item["options"] = list(s.options)
         if s.type == "number":

@@ -52,6 +52,9 @@ export interface ExtensionSetting {
   type: SettingType;
   label: string;
   description: string;
+  /** One text per UI locale, when the manifest gave them (else absent). */
+  labels?: Record<string, string>;
+  descriptions?: Record<string, string>;
   required: boolean;
   options?: string[];
   min?: number | null;
