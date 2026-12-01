@@ -46,6 +46,7 @@ list(APPEND SERVICE_SOURCES
         src/processor/general.cpp
         src/response/response_tools.cpp
         src/response/tool_call_repair.cpp
+        src/response/tool_call_xml.cpp
         src/response/response_dispatcher.cpp
         src/response/response_dispatcher_aux.cpp
         src/response/repeat_gate.cpp

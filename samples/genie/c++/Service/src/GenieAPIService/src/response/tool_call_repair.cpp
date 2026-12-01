@@ -7,6 +7,7 @@
 //==============================================================================
 
 #include "response_tools.h"
+#include "tool_call_xml.h"
 #include "log.h"
 #include "utils.h"
 #include "../chat_request_handler/prompt_optimizer.h"
@@ -19,7 +20,7 @@
 #include <vector>
 
 std::string ResponseTools::convertToolCallJson(const std::string &input, ToolCallFailureReason *out_failure_reason,
-                                               json *out_partial_recovery)
+                                               json *out_partial_recovery, const ToolCallXml::ToolSchemaIndex *schema)
 {
     if (out_failure_reason)
     {
@@ -37,7 +38,8 @@ std::string ResponseTools::convertToolCallJson(const std::string &input, ToolCal
 
     std::string jsonStr = extractJsonFromToolCall(input);
 
-    if (json xml_call; ParseXmlToolCall(jsonStr, xml_call))
+    bool xml_truncated = false;
+    if (json xml_call; ParseXmlToolCall(jsonStr, xml_call, schema, &xml_truncated))
     {
         return wrapJsonInToolCall(xml_call.dump());
     }
@@ -202,6 +204,10 @@ std::string ResponseTools::convertToolCallJson(const std::string &input, ToolCal
     }
 
     done:
+    if (xml_truncated && out_failure_reason && *out_failure_reason == ToolCallFailureReason::kUnparseable)
+    {
+        *out_failure_reason = ToolCallFailureReason::kTruncated;
+    }
     std::string final_result = root.dump();
     if (ResponseTools::log_inference_stream)
     {
@@ -219,106 +225,12 @@ std::string ResponseTools::extractJsonFromToolCall(const std::string &input)
     return output;
 }
 
-static bool IsBlankRange(const std::string &s, size_t from, size_t to)
+bool ResponseTools::ParseXmlToolCall(const std::string &text, json &out_call,
+                                     const ToolCallXml::ToolSchemaIndex *schema, bool *out_truncated)
 {
-    for (size_t i = from; i < to; ++i)
-    {
-        if (!std::isspace(static_cast<unsigned char>(s[i]))) return false;
-    }
-    return true;
-}
-
-static bool IsXmlToolName(const std::string &name)
-{
-    if (name.empty()) return false;
-    for (unsigned char c : name)
-    {
-        if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return false;
-    }
-    return true;
-}
-
-static bool ReadXmlTagName(const std::string &s, size_t pos, const std::string &eq_prefix,
-                           const std::string &attr_prefix, std::string &name, size_t &after)
-{
-    if (s.compare(pos, eq_prefix.size(), eq_prefix) == 0)
-    {
-        const size_t gt = s.find('>', pos);
-        if (gt == std::string::npos) return false;
-        name = s.substr(pos + eq_prefix.size(), gt - pos - eq_prefix.size());
-        after = gt + 1;
-        return true;
-    }
-    if (s.compare(pos, attr_prefix.size(), attr_prefix) == 0)
-    {
-        const size_t quote = s.find('"', pos + attr_prefix.size());
-        if (quote == std::string::npos || quote + 1 >= s.size() || s[quote + 1] != '>') return false;
-        name = s.substr(pos + attr_prefix.size(), quote - pos - attr_prefix.size());
-        after = quote + 2;
-        return true;
-    }
-    return false;
-}
-
-static json XmlParameterValue(const std::string &key, std::string raw)
-{
-    if (!raw.empty() && raw.front() == '\n') raw.erase(0, 1);
-    if (!raw.empty() && raw.back() == '\n') raw.pop_back();
-    if (key == "content" || key == "command") return raw;
-    json parsed = json::parse(raw, nullptr, false);
-    return parsed.is_discarded() ? json(raw) : parsed;
-}
-
-bool ResponseTools::ParseXmlToolCall(const std::string &text, json &out_call)
-{
-    static const std::string kFunctionPrefix = "<function=";
-    static const std::string kParameterClose = "</parameter>";
-
-    size_t start = 0;
-    while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start]))) ++start;
-
-    std::string name;
-    size_t cursor = 0;
-    if (!ReadXmlTagName(text, start, kFunctionPrefix, "<invoke name=\"", name, cursor) || !IsXmlToolName(name))
-    {
-        return false;
-    }
-    const std::string close_tag =
-        text.compare(start, kFunctionPrefix.size(), kFunctionPrefix) == 0 ? "</function>" : "</invoke>";
-
-    json args = json::object();
-    while (true)
-    {
-        const size_t next = text.find('<', cursor);
-        if (next == std::string::npos)
-        {
-            if (!IsBlankRange(text, cursor, text.size())) return false;
-            break;
-        }
-        if (!IsBlankRange(text, cursor, next)) return false;
-
-        std::string key;
-        size_t value_start = 0;
-        if (ReadXmlTagName(text, next, "<parameter=", "<parameter name=\"", key, value_start))
-        {
-            const size_t value_end = text.find(kParameterClose, value_start);
-            if (key.empty() || value_end == std::string::npos) return false;
-            args[key] = XmlParameterValue(key, text.substr(value_start, value_end - value_start));
-            cursor = value_end + kParameterClose.size();
-            continue;
-        }
-        if (text.compare(next, close_tag.size(), close_tag) != 0
-            || !IsBlankRange(text, next + close_tag.size(), text.size()))
-        {
-            return false;
-        }
-        break;
-    }
-
-    out_call = json::object();
-    out_call["name"] = name;
-    out_call["arguments"] = args;
-    return true;
+    return ToolCallXml::ParseCall(text, out_call, schema,
+                                  schema ? ToolCallXml::ParseMode::kLenient : ToolCallXml::ParseMode::kStrict,
+                                  out_truncated);
 }
 
 static size_t skipJsonString(const std::string &s, size_t pos)

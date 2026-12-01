@@ -10,11 +10,17 @@
 #define MODEL_TYPE_H
 
 #include "base_enum.h"
+#include <memory>
 #include <vector>
 #include <string>
 #include <unordered_map>
 
 const int DEFAULT_CONTEXT_SIZE = 4096;
+
+namespace ToolCallXml
+{
+struct ToolSchemaIndex;
+}
 
 struct ModelInput
 {
@@ -23,6 +29,7 @@ struct ModelInput
     std::string rethink_text_;
     std::string image_;
     std::string audio_;
+    std::shared_ptr<const ToolCallXml::ToolSchemaIndex> tool_schema_;
     std::string agent_type_ = "sub";
     int think_time_budget_s_ = 0;
     int think_min_tokens_ = 0;

@@ -70,6 +70,7 @@ SERVICE_SRC_FILES :=            ../src/GenieAPIService/src/chat_history/chat_his
                                     ../src/GenieAPIService/src/processor/general.cpp \
                                     ../src/GenieAPIService/src/response/response_tools.cpp \
                                     ../src/GenieAPIService/src/response/tool_call_repair.cpp \
+                                    ../src/GenieAPIService/src/response/tool_call_xml.cpp \
                                     ../src/GenieAPIService/src/response/response_dispatcher.cpp \
                                     ../src/GenieAPIService/src/response/response_dispatcher_aux.cpp \
                                     ../src/GenieAPIService/src/response/repeat_gate.cpp \

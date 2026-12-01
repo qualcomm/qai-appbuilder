@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 #include <httplib.h>
+#include "tool_call_xml.h"
 
 using json = nlohmann::ordered_json;
 
@@ -51,7 +52,8 @@ struct ResponseTools
 
     static std::string convertToolCallJson(const std::string &input,
                                            ToolCallFailureReason *out_failure_reason = nullptr,
-                                           json *out_partial_recovery = nullptr);
+                                           json *out_partial_recovery = nullptr,
+                                           const ToolCallXml::ToolSchemaIndex *schema = nullptr);
 
     static bool DetectBareToolCall(const std::string &visible_text, std::string &out_wrapped);
 
@@ -79,7 +81,9 @@ struct ResponseTools
 
     static std::string extractJsonFromToolCall(const std::string &input);
 
-    static bool ParseXmlToolCall(const std::string &text, json &out_call);
+    static bool ParseXmlToolCall(const std::string &text, json &out_call,
+                                 const ToolCallXml::ToolSchemaIndex *schema = nullptr,
+                                 bool *out_truncated = nullptr);
 
     static std::string wrapJsonInToolCall(const std::string &jsonContent)
     {

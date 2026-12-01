@@ -26,6 +26,7 @@
 #include "tool_call_circuit_breaker_store.h"
 #include "tool_call_repetition_store.h"
 #include "../response/repeat_gate.h"
+#include "../response/tool_call_xml.h"
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -619,6 +620,9 @@ private:
 
         json tools = (data.contains("tools") && data["tools"].is_array())
                      ? data["tools"] : json::array();
+        model_input_.tool_schema_ = tools.empty()
+            ? nullptr
+            : std::make_shared<ToolCallXml::ToolSchemaIndex>(ToolCallXml::ToolSchemaIndex::FromTools(tools));
 
         size_t ledger_messages_in = msg.size();
         std::string ledger_raw_content_concat;
@@ -2595,6 +2599,7 @@ private:
         model_input_.rethink_text_.clear();
         model_input_.image_.clear();
         model_input_.audio_.clear();
+        model_input_.tool_schema_.reset();
         model_input_.agent_type_ = "sub";
         tool_call_id_to_name_.clear();
         last_ledger_ = PromptLedger{};

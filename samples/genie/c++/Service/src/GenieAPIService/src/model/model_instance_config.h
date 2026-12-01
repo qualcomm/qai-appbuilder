@@ -12,6 +12,7 @@
 #include "model_config.h"
 
 #include "../context/llama_runtime_planner.h"
+#include "../response/tool_call_xml.h"
 
 #include <string>
 #include <vector>
@@ -113,7 +114,12 @@ public:
     const std::vector<std::string> &get_devices_effective() const { return devices_effective_; }
     void set_devices_effective(const std::vector<std::string> &devices) { devices_effective_ = devices; }
 
-    const std::string &get_tool_prompt_template() const { return tool_prompt_template_; }
+    bool tool_call_xml() const { return ToolCallXml::IsXmlFormat(prompt_); }
+
+    const std::string &get_tool_prompt_template() const
+    {
+        return tool_call_xml() ? xml_tool_prompt_template_ : tool_prompt_template_;
+    }
     void set_tool_prompt_template(const std::string &template_str) { tool_prompt_template_ = template_str; }
 
     IModelConfig i_model_config_;
@@ -164,6 +170,36 @@ private:
                                         "<tool_call>\n"
                                         "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n"
                                         "</tool_call>\n";
+
+    std::string xml_tool_prompt_template_ = "\n# Tools\n\n"
+                                            "You have access to the following functions:\n"
+                                            "\n"
+                                            "<tools>\n"
+                                            "{tool_descs}\n"
+                                            "</tools>\n"
+                                            "\n"
+                                            "If you choose to call a function ONLY reply in the following format with NO suffix:\n"
+                                            "\n"
+                                            "<tool_call>\n"
+                                            "<function=example_function_name>\n"
+                                            "<parameter=example_parameter_1>\n"
+                                            "value_1\n"
+                                            "</parameter>\n"
+                                            "<parameter=example_parameter_2>\n"
+                                            "This is the value for the second parameter\n"
+                                            "that can span\n"
+                                            "multiple lines\n"
+                                            "</parameter>\n"
+                                            "</function>\n"
+                                            "</tool_call>\n"
+                                            "\n"
+                                            "<IMPORTANT>\n"
+                                            "Reminder:\n"
+                                            "- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n"
+                                            "- Required parameters MUST be specified\n"
+                                            "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n"
+                                            "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n"
+                                            "</IMPORTANT>\n";
 };
 
 #endif

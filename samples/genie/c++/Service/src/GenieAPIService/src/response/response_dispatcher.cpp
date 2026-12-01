@@ -52,8 +52,11 @@ namespace
         return std::find(skip_reasons.begin(), skip_reasons.end(), reason_str) != skip_reasons.end();
     }
 
-    std::string BuildToolRepairErrorMessage(ToolCallFailureReason reason)
+    std::string BuildToolRepairErrorMessage(ToolCallFailureReason reason, bool xml_format)
     {
+        const std::string single_call = xml_format
+            ? "single <tool_call> block in the XML format from the tool instructions"
+            : "single valid JSON object";
         auto join_known_tool_names = []() -> std::string
         {
             std::string joined;
@@ -69,22 +72,29 @@ namespace
         {
             case ToolCallFailureReason::kUnknownToolName:
                 return "Error: unknown tool name. Available tools: " + join_known_tool_names() +
-                       ". Please retry with one of these exact tool names in a single valid JSON object.";
+                       ". Please retry with one of these exact tool names in a " + single_call + ".";
             case ToolCallFailureReason::kMissingRequiredArgs:
                 return "Error: missing required argument(s) for the tool you tried to call. "
                        "Please retry with the exact tool name and ALL of its required arguments "
-                       "included in a single valid JSON object.";
+                       "included in a " + single_call + ".";
             case ToolCallFailureReason::kAmbiguousMultipleCalls:
-                return "Error: your response contained multiple ambiguous tool call candidates. "
-                       "Please output exactly one single valid JSON tool_call object.";
+                return xml_format
+                    ? "Error: your response contained multiple ambiguous tool call candidates. "
+                      "Please output exactly one <tool_call> block in the XML format from the tool instructions."
+                    : "Error: your response contained multiple ambiguous tool call candidates. "
+                      "Please output exactly one single valid JSON tool_call object.";
             case ToolCallFailureReason::kTruncated:
                 return "Error: your tool call output appears to have been truncated. "
-                       "Please retry with a shorter, complete, single valid JSON object.";
+                       "Please retry with a shorter, complete, " + single_call + ".";
             case ToolCallFailureReason::kUnparseable:
             case ToolCallFailureReason::kNone:
             default:
-                return "Error: invalid tool call format, could not parse as JSON. "
-                       "Please retry with a single valid JSON object, no extra text.";
+                return xml_format
+                    ? "Error: invalid tool call format, could not be parsed. "
+                      "Please retry with a single complete <tool_call> block in the XML format from the tool "
+                      "instructions, no extra text."
+                    : "Error: invalid tool call format, could not parse as JSON. "
+                      "Please retry with a single valid JSON object, no extra text.";
         }
     }
 
@@ -779,7 +789,8 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
             if (repair_cfg.enabled && repair_cfg.internal_retry.max_attempts > 0)
             {
                 ToolCallFailureReason preview_reason = ToolCallFailureReason::kNone;
-                const std::string preview_converted = ResponseTools::convertToolCallJson(toolResponse, &preview_reason);
+                const std::string preview_converted = ResponseTools::convertToolCallJson(
+                    toolResponse, &preview_reason, nullptr, model_input_.tool_schema_.get());
 
                 const bool malformed_needs_retry =
                     IsUnknowToolCallJson(preview_converted)
@@ -805,7 +816,7 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
                         assistant_msg["content"] = response_buffer;
                         json tool_error_msg;
                         tool_error_msg["role"] = "tool";
-                        tool_error_msg["content"] = BuildToolRepairErrorMessage(preview_reason);
+                        tool_error_msg["content"] = BuildToolRepairErrorMessage(preview_reason, instance_config_->tool_call_xml());
                         scratch_data["messages"].push_back(assistant_msg);
                         scratch_data["messages"].push_back(tool_error_msg);
 
@@ -848,8 +859,8 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
                             if (isToolResponse)
                             {
                                 ToolCallFailureReason retry_reason = ToolCallFailureReason::kNone;
-                                const std::string retry_converted =
-                                    ResponseTools::convertToolCallJson(toolResponse, &retry_reason);
+                                const std::string retry_converted = ResponseTools::convertToolCallJson(
+                                    toolResponse, &retry_reason, nullptr, model_input_.tool_schema_.get());
                                 retry_yielded_valid_tool_call = !IsUnknowToolCallJson(retry_converted);
                                 if (!retry_yielded_valid_tool_call)
                                 {
@@ -1005,7 +1016,8 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
                             {
                                 finalize_generation_result();
                                 const std::string retried_signature = isToolResponse
-                                    ? call_signature(ResponseTools::convertToolCallJson(toolResponse))
+                                    ? call_signature(ResponseTools::convertToolCallJson(
+                                        toolResponse, nullptr, nullptr, model_input_.tool_schema_.get()))
                                     : std::string();
                                 My_Log{} << "[ToolCallRepair][Layer2b] Repetition retry completed; "
                                              "replacing repeated call with model's reconsidered response "
@@ -1047,7 +1059,8 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
         {
             ToolCallFailureReason failure_reason = ToolCallFailureReason::kNone;
             json partial_recovery;
-            toolResponse = ResponseTools::convertToolCallJson(toolResponse, &failure_reason, &partial_recovery);
+            toolResponse = ResponseTools::convertToolCallJson(toolResponse, &failure_reason, &partial_recovery,
+                                                              model_input_.tool_schema_.get());
 
             {
                 const auto skill_mappings = skill_mappings_set_ ? skill_mappings_ : model_config_.GetRuntimeSkillMappings();
