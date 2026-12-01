@@ -10,10 +10,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiJson = vi.fn();
 vi.mock("@/api/http", () => ({ apiJson: (...a: unknown[]) => apiJson(...a) }));
+const getExtensionSettings = vi.fn();
+const saveExtensionSettings = vi.fn();
+vi.mock("@/api/extensions", () => ({
+  getExtensionSettings: (...a: unknown[]) => getExtensionSettings(...a),
+  saveExtensionSettings: (...a: unknown[]) => saveExtensionSettings(...a),
+}));
 const toast = { success: vi.fn(), error: vi.fn() };
 const uiState = { locale: "en" };
 vi.mock("@/composables/useToast", () => ({ useToast: () => toast }));
 vi.mock("@/stores/ui", () => ({ useUiStore: () => uiState }));
+
+import type { Component } from "vue";
 
 import {
   __resetExtensionFrontendForTests,
@@ -275,6 +283,32 @@ describe("the api handed to the module", () => {
     });
     const a = await api<{ settings: { get: () => Promise<Record<string, unknown>> } }>("");
     expect(await a.settings.get()).toEqual({ endpoint: "https://a" });
+  });
+
+  it("api.components.SettingsForm is the host form, bound to THIS extension", async () => {
+    getExtensionSettings.mockResolvedValue([
+      { key: "timeout", type: "number", label: "Timeout", description: "", required: false, value: 60 },
+    ]);
+    const a = await api<{ components: { SettingsForm: Component } }>("");
+    expect(Object.isFrozen(a.components)).toBe(true);
+    const { mount, flushPromises } = await import("@vue/test-utils");
+    const { createPinia, setActivePinia } = await import("pinia");
+    const { createI18n } = await import("vue-i18n");
+    const en = (await import("@/locales/en/extensions")).default;
+    setActivePinia(createPinia());
+    const w = mount(a.components.SettingsForm, {
+      // an extension cannot aim the form at another extension
+      props: { extension: "other-ext" } as never,
+      global: {
+        plugins: [
+          createI18n({ legacy: false, locale: "en", messages: { en: { extensions: en, common: { save: "Save", cancel: "Cancel" } } } }),
+        ],
+      },
+    });
+    await flushPromises();
+    expect(getExtensionSettings).toHaveBeenCalledWith("x-ext");
+    expect(getExtensionSettings).not.toHaveBeenCalledWith("other-ext");
+    expect(w.find('[data-testid="ext-field-timeout"]').exists()).toBe(true);
   });
 
   it("closePanel() calls the host's closer, and is harmless with none registered", async () => {

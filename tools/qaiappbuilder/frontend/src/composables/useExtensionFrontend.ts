@@ -22,6 +22,11 @@
  *   api.mcpStatus()       read the global MCP status
  *   api.setMcpEnabled(on) update the global MCP enabled switch
  *   api.settings.get()    the user's non-secret settings (`GET .../settings`)
+ *   api.components.SettingsForm
+ *                         the host's settings form for THIS extension's `settings[]`
+ *                         (same look and rules as Settings > Extensions). Put it in a panel
+ *                         with `h(api.components.SettingsForm, props, { actions })`; the
+ *                         `actions` slot holds the extension's own buttons.
  *   api.panel(spec)       register a panel (`{id?, title, component}`): one button under
  *                         the input box and one dialog per panel. `id` defaults to
  *                         `default`; registering the same `id` again replaces it.
@@ -44,11 +49,13 @@ import * as Vue from "vue";
 import { markRaw, reactive, type Component } from "vue";
 
 import { apiBytes, apiJson } from "@/api/http";
+import ExtensionSettingsForm from "@/components/settings/ExtensionSettingsForm.vue";
+import { resolveLocalizedText, type LocalizedText } from "@/composables/extensionText";
 import { useToast } from "@/composables/useToast";
 import { useUiStore } from "@/stores/ui";
 
-/** A fixed label or one label per UI locale (`en`, `zh-CN`, `zh-TW`). */
-export type LocalizedText = string | Readonly<Record<string, string>>;
+
+export { resolveLocalizedText, type LocalizedText };
 
 /** The id of a panel registered without one. */
 export const DEFAULT_PANEL_ID = "default";
@@ -107,22 +114,6 @@ function isLocalizedText(value: unknown): value is LocalizedText {
   );
 }
 
-/** Resolve an extension label for the active UI locale. */
-export function resolveLocalizedText(value: LocalizedText, locale: string): string {
-  if (typeof value === "string") return value;
-  const pick = (key: string): string | undefined => {
-    const text = value[key];
-    return typeof text === "string" && text.trim() !== "" ? text : undefined;
-  };
-  return (
-    pick(locale) ??
-    (locale.startsWith("zh") ? (pick("zh-CN") ?? pick("zh-TW")) : undefined) ??
-    pick("en") ??
-    Object.values(value).find((text) => typeof text === "string" && text.trim() !== "") ??
-    ""
-  );
-}
-
 const loaded = reactive(new Map<string, Loaded>());
 const errors = reactive(new Map<string, string>());
 let sendPromptHandler: ((text: string) => void) | null = null;
@@ -138,8 +129,36 @@ export function setExtensionPanelCloser(fn: (() => void) | null): void {
   closePanelHandler = fn;
 }
 
+/**
+ * The host settings form, bound to ONE extension: an extension gets the form for its own
+ * `settings[]` and cannot point it at another extension (a passed `extension` is ignored).
+ * Props, slots and events are those of `ExtensionSettingsForm`; `ref` gives `reload()`,
+ * `save()` and `dirty`.
+ */
+function boundSettingsForm(name: string) {
+  return Vue.markRaw(
+    Vue.defineComponent({
+      name: "ExtensionSettingsFormBound",
+      inheritAttrs: false,
+      setup(_props, { attrs, slots, expose }) {
+        const inner = Vue.ref<InstanceType<typeof ExtensionSettingsForm> | null>(null);
+        expose({
+          reload: () => inner.value?.reload(),
+          save: () => inner.value?.save() ?? Promise.resolve(false),
+          get dirty() {
+            return inner.value?.dirty ?? false;
+          },
+        });
+        return () =>
+          Vue.h(ExtensionSettingsForm, { ...attrs, extension: name, ref: inner }, slots);
+      },
+    }),
+  );
+}
+
 function buildApi(name: string, entry: Loaded) {
   const toast = useToast();
+  const settingsForm = boundSettingsForm(name);
   const base = `/api/ext/${encodeURIComponent(name)}/`;
   return Object.freeze({
     name,
@@ -177,6 +196,8 @@ function buildApi(name: string, entry: Loaded) {
         );
       },
     }),
+    /** Host components an extension can put in its panels (built with `api.vue.h`). */
+    components: Object.freeze({ SettingsForm: settingsForm }),
     panel(spec: ExtensionPanelSpec): void {
       if (!spec || !isLocalizedText(spec.title) || !spec.component) {
         throw new Error("panel({ title, component }) needs a title and a component");

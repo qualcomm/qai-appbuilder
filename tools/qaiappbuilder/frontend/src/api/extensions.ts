@@ -52,15 +52,20 @@ export interface ExtensionSetting {
   type: SettingType;
   label: string;
   description: string;
+  /** One text per UI locale, when the manifest gave them (else absent). */
+  labels?: Record<string, string>;
+  descriptions?: Record<string, string>;
   required: boolean;
   options?: string[];
   min?: number | null;
   max?: number | null;
   default?: unknown;
-  /** Current value (absent for secrets). */
+  /** Current value (absent for secrets, except a `reveal` one such as a user name). */
   value?: unknown;
   /** Secrets only: whether a value is stored. */
   is_set?: boolean;
+  /** Secrets only: the stored value is shown back as plain text (a user name). */
+  reveal?: boolean;
 }
 
 export interface InstallSummary {

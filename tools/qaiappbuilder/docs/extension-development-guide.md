@@ -224,16 +224,17 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 |---|---|
 | `key` | 必填。小写字母、数字、下划线，字母开头，最长 64，同一扩展内不重复 |
 | `type` | 必填：`text` / `secret` / `bool` / `number` / `select` |
-| `label` | 必填。界面显示的名字 |
-| `description` | 可选。说明文字 |
+| `label` | 必填。界面显示的名字。可以是字符串，也可以是 `{ "en": "...", "zh-CN": "...", "zh-TW": "..." }`，界面按当前语言显示（没有对应语言时用 `en`） |
+| `description` | 可选。说明文字，写法同 `label` |
+| `reveal` | 可选，布尔，**只对 `secret` 有效**。为 `true` 时，已保存的值会像普通文本一样显示出来，适合“用户名”这类不算机密、但想加密保存的值；清空输入框再保存即清除。默认 `false`（密码这类值永远不回显） |
 | `default` | 可选。**`secret` 不允许有默认值** |
 | `required` | 可选，布尔 |
 | `options` | `select` 必填：非空、互不重复的字符串列表；其他类型不能写 |
 | `min` / `max` | 只对 `number` 有效 |
 
-设置项会自动出现在扩展卡片的 **Settings** 里。
+设置项会自动出现在 **设置 → 扩展 → 配置**里，**不需要写任何前端代码**：只要清单里有 `settings[]`，导入后就有一张配置卡。
 
-- `secret` 类型的值**只写不读**：界面永远不会把已保存的值显示出来，只显示“已设置”。它们保存在扩展自己的密钥空间里，用 `ctx.secrets` 读（§6.3）。
+- `secret` 类型的值**默认只写不读**：界面不会把已保存的值显示出来，输入框里显示 `********`；留空保存表示不改，点“清除”再保存才会删除。它们保存在扩展自己的密钥空间里，用 `ctx.secrets` 读（§6.3）。需要回显的（如用户名）加 `"reveal": true`。
 - 其他类型在代码里用 `ctx.settings` 读，**每次访问都读最新值**，用户改了设置不用重载就生效。
 
 ### 4.6 `mcp_servers`：随扩展启停的 MCP 服务器
@@ -759,6 +760,7 @@ ctx.register_route("GET", "status", lambda req: {"items": ["alpha", "beta"]})
 | `api.mcpStatus()` | 读取全局 MCP 状态 |
 | `api.setMcpEnabled(on)` | 开关全局 MCP 总开关 |
 | `api.settings.get()` | 读取用户设置的**非密码**值 |
+| `api.components.SettingsForm` | 宿主的**设置表单**，绑定到本扩展的 `settings[]`，和“设置 → 扩展 → 配置”里的是同一个组件（见 §9.3.1）。只能编辑本扩展自己的设置 |
 | `api.panel({id, title, component})` | 注册面板：选中扩展后，标签右边出现一个以 `title` 命名的按钮，点开是弹窗，里面渲染 `component`。`title` 可以是字符串，也可以是 `{ en, "zh-CN", "zh-TW" }`。**可以调用多次**，每个面板一个按钮、一个弹窗（见下）。`id` 可省略，默认 `default` |
 | `api.toast.success(text)` / `.error(text)` | 提示条 |
 | `api.sendPrompt(text)` | 把 `text` 作为用户的下一条聊天消息发出。**不会关闭面板弹窗**，需要时接着调 `api.closePanel()` |
@@ -779,6 +781,39 @@ api.panel({ id: "submit", title: "Submit",      component: Submit });
 - 用同一个 `id` 再注册一次，会替换原来的面板（位置不变）。
 - 一个扩展最多 8 个面板。
 - 只注册一个、不写 `id` 的旧写法照常工作。
+
+#### 9.3.1 设置表单：`api.components.SettingsForm`
+
+扩展想在聊天框下面放一个“设置”面板时，**不必自己画输入框**：用宿主的表单，它按清单里的 `settings[]` 生成字段，样式、语言、校验、密码的处理（`********`、清除/撤销）和“设置 → 扩展 → 配置”完全一样，保存也走同一条路。
+
+```js
+const { h } = api.vue;
+const SettingsForm = api.components.SettingsForm;
+
+api.panel({
+  id: "settings",
+  title: { en: "Settings", "zh-CN": "设置" },
+  component: {
+    setup() {
+      return () => h(SettingsForm, { onSaved: () => api.toast.success("Saved") }, {
+        // 可选：表单下方、按钮之前的说明
+        default: () => h("p", "The account needs the XYZ role."),
+        // 可选：扩展自己的按钮，放在 保存 旁边
+        actions: ({ busy, dirty }) =>
+          h("button", { type: "button", disabled: busy || dirty, onClick: testConnection }, "Test connection"),
+      });
+    },
+  },
+});
+```
+
+- **属性**：`cancellable`（显示“取消”按钮，默认不显示）、`saveLabel`（改“保存”的文字）。`extension` 不用传，也**传了也无效**：表单固定绑定到当前扩展，不能去改别的扩展的设置。
+- **事件**：`saved`（保存成功）、`cancel`、`loaded`、`error`（读取或保存失败，参数是提示文字）。
+- **插槽**：`default`（字段之后）、`actions`（按钮区，参数 `{ busy, dirty }`：`busy` 表示正在读取或保存，`dirty` 表示有尚未保存的修改）。
+- **`ref`**：`reload()`、`save()`（返回是否成功）、`dirty`。
+- **“测试连接”这类按钮**：它们用的是**已保存的值**，所以建议像上面那样在 `dirty` 时禁用，让用户先保存。动作本身（调用你自己的路由）由扩展实现，表单不关心。
+- **保存只提交改过的项**：没动的密码不会重发；没有改动时“保存”是灰的。
+- 只覆盖清单里能声明的类型（`text`/`secret`/`bool`/`number`/`select`）。更复杂的界面（动态列表、文件选择等）仍然自己写，可以和这个表单放在同一个面板里。
 
 ### 9.4 多语言
 

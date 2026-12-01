@@ -138,7 +138,10 @@ MCP_TRANSPORTS: Final[frozenset[str]] = frozenset({"stdio", "http", "sse"})
 _PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"\$\{([^}]*)\}")
 _PLAIN_PLACEHOLDERS: Final[frozenset[str]] = frozenset({"root", "data_dir", "python"})
 _SETTING_KEYS: Final[frozenset[str]] = frozenset(
-    {"key", "type", "label", "description", "default", "required", "options", "min", "max"}
+    {
+        "key", "type", "label", "description", "default", "required",
+        "options", "min", "max", "reveal",
+    }
 )
 #: ``secret`` values go to the extension's secret space and are write-only.
 SETTING_TYPES: Final[frozenset[str]] = frozenset({"text", "secret", "bool", "number", "select"})
@@ -191,6 +194,13 @@ class SettingDeclaration:
     options: tuple[str, ...] = ()
     min: float | None = None
     max: float | None = None
+    #: ``secret`` only: still stored in the secret space, but shown back in the
+    #: settings card (a user name, not a password).
+    reveal: bool = False
+    #: ``{locale: text}`` when ``label`` / ``description`` were given per language,
+    #: else empty (the plain ``label`` / ``description`` is the English text).
+    labels: Mapping[str, str] = field(default_factory=dict)
+    descriptions: Mapping[str, str] = field(default_factory=dict)
 
     def check(self, value: Any) -> Any:
         """The value normalised, or :class:`ValueError` with a user-facing reason."""
@@ -697,8 +707,16 @@ def _parse_setting(item: Any, *, where: str) -> SettingDeclaration:  # noqa: PLR
     required = entry.get("required", False)
     if not isinstance(required, bool):
         raise ManifestError(f"{where}.required must be true or false")
+    reveal = entry.get("reveal", False)
+    if not isinstance(reveal, bool):
+        raise ManifestError(f"{where}.reveal must be true or false")
+    if reveal and kind != "secret":
+        raise ManifestError(f"{where}.reveal is only valid for type 'secret'")
     decl = SettingDeclaration(
         key=key,
+        reveal=reveal,
+        labels=_texts(entry["label"]),
+        descriptions=_texts(entry["description"]) if "description" in entry else {},
         type=kind,
         label=_text(entry["label"], label=f"{where}.label"),
         description=_text(entry["description"], label=f"{where}.description")

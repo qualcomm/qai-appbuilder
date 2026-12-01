@@ -843,47 +843,31 @@ export function activate(api) {
   });
 
   // ---- Settings -------------------------------------------------------------------------
+  // The fields (user name, password, timeout) are the host's own settings form, the same one as
+  // Settings > Extensions > Configure: look, languages, saving and the password handling are the
+  // host's. Only what is specific to this service lives here: the notes and "Test connection".
   api.panel({
     id: "settings",
     title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
     component: {
       name: "CaseSettings",
       setup() {
+        const SettingsForm = api.components.SettingsForm;
         const set = ref(null);
-        const user = ref("");
-        const savedUser = ref("");
-        const pass = ref("");
         const busy = ref(false);
         const error = ref("");
         const test = ref(null);
 
-        onMounted(async () => {
+        async function loadStatus() {
           try {
             const s = await get("status");
             set.value = Boolean(s && s.credentials_set);
-            savedUser.value = String((s && s.username) || "");
-            user.value = savedUser.value;
           } catch (err) {
             error.value = message(err);
-          }
-        });
-
-        async function save() {
-          if (busy.value || (!user.value.trim() && !pass.value)) return;
-          busy.value = true; error.value = ""; test.value = null;
-          try {
-            const r = await post("credentials", { username: user.value.trim(), password: pass.value });
-            pass.value = ""; // never keep the secret in the page
-            set.value = Boolean(r && r.credentials_set);
-            savedUser.value = String((r && r.username) || "");
-            api.toast.success(tr("已保存", "Saved"));
-          } catch (err) {
-            error.value = message(err);
-            api.toast.error(error.value);
-          } finally {
-            busy.value = false;
           }
         }
+        onMounted(loadStatus);
+
         async function testConn() {
           if (busy.value) return;
           busy.value = true; error.value = ""; test.value = null;
@@ -896,33 +880,33 @@ export function activate(api) {
           }
         }
 
-        const input = (id, value, type, ph, onInput) =>
-          h("input", {
-            id, class: "config-input", type, autocomplete: "off", value, placeholder: ph,
-            disabled: busy.value, "data-testid": id, style: { minWidth: 0 },
-            onInput: (e) => onInput(e.target.value),
-            onKeydown: (e) => { if (e.key === "Enter") save(); },
-          });
-        const field = (label, el) =>
-          h("div", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [h("label", { style: labelStyle }, label), el]);
+        function onSaved() {
+          test.value = null; error.value = "";
+          api.toast.success(tr("已保存", "Saved"));
+          loadStatus();
+        }
+
+        // "Test connection" uses what is SAVED, so it waits until the form has nothing pending.
+        const testButton = ({ busy: formBusy, dirty }) =>
+          h("button", {
+            type: "button", class: "btn btn-ghost btn-sm", "data-testid": "case-set-test",
+            disabled: formBusy || busy.value || dirty || !set.value,
+            title: dirty ? tr("先保存，再测试连接", "Save first, then test the connection") : "",
+            onClick: testConn,
+          }, tr("测试连接", "Test connection"));
 
         return () =>
           h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
-            field(tr("服务账号用户名", "Service account user name"),
-              input("case-set-user", user.value, "text", tr("Case API 用户名", "Case API user name"), (v) => { user.value = v; })),
-            field(tr("密码", "Password"),
-              input("case-set-pass", pass.value, "password",
-                set.value ? tr("已保存；输入新密码可替换", "Saved; enter a new password to replace it") : tr("输入密码", "Enter the password"),
-                (v) => { pass.value = v; })),
-            h("div", { style: muted }, tr(
-              "账号需开通 QCCASE_API_USER 角色（联系 Qualcomm TAM）。加密保存，密码之后不再显示；不要把它发到聊天里。联系人邮箱可以和登录账号不同，提交时单独指定。",
-              "The account needs the QCCASE_API_USER role (ask your Qualcomm TAM). Stored encrypted; the password is never shown again; never paste it into the chat. The contact e-mail of a case may differ from the login and is set per case.")),
-            h("div", { style: { fontWeight: "bold", color: set.value ? success : danger }, "data-testid": "case-set-state" },
-              set.value === null ? "" : set.value ? tr("✓ 已保存账号", "✓ Account saved") : tr("还没有保存完整的账号", "No complete account saved yet")),
-            h("div", { style: { display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
-              h("button", { type: "button", class: cancelBtn, style: btnStyle, disabled: busy.value || !set.value, "data-testid": "case-set-test", onClick: testConn }, tr("测试连接", "Test connection")),
-              h("button", { type: "button", class: okBtn, style: btnStyle, disabled: busy.value || (!user.value.trim() && !pass.value), "data-testid": "case-set-save", onClick: save }, tr("保存", "Save")),
-            ]),
+            h(SettingsForm, { onSaved }, {
+              default: () => [
+                h("div", { style: muted }, tr(
+                  "账号需开通 QCCASE_API_USER 角色（联系 Qualcomm TAM）。不要把密码发到聊天里。联系人邮箱可以和登录账号不同，提交时单独指定。",
+                  "The account needs the QCCASE_API_USER role (ask your Qualcomm TAM). Never paste the password into the chat. The contact e-mail of a case may differ from the login and is set per case.")),
+                h("div", { style: { fontWeight: "bold", color: set.value ? success : danger }, "data-testid": "case-set-state" },
+                  set.value === null ? "" : set.value ? tr("✓ 已保存账号", "✓ Account saved") : tr("还没有保存完整的账号", "No complete account saved yet")),
+              ],
+              actions: testButton,
+            }),
             test.value
               ? h("div", { role: test.value.ok ? "status" : "alert", "data-testid": "case-set-test-result",
                   style: { ...box, marginBottom: 0, borderColor: test.value.ok ? success : danger } },
