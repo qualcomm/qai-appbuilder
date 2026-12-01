@@ -81,8 +81,6 @@ struct ResponseTools
 
     static bool ParseXmlToolCall(const std::string &text, json &out_call);
 
-    static std::string RenderToolCallsAsXml(const std::string &text);
-
     static std::string wrapJsonInToolCall(const std::string &jsonContent)
     {
         return "<tool_call>\n" + jsonContent + "\n</tool_call>";

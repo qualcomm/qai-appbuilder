@@ -321,46 +321,6 @@ bool ResponseTools::ParseXmlToolCall(const std::string &text, json &out_call)
     return true;
 }
 
-std::string ResponseTools::RenderToolCallsAsXml(const std::string &text)
-{
-    static const std::string kOpen = "<tool_call>";
-    static const std::string kClose = "</tool_call>";
-
-    std::string out;
-    size_t pos = 0;
-    while (true)
-    {
-        const size_t open = text.find(kOpen, pos);
-        const size_t close = open == std::string::npos ? std::string::npos : text.find(kClose, open);
-        if (close == std::string::npos) break;
-        const size_t block_end = close + kClose.size();
-        out.append(text, pos, open - pos);
-
-        const json call = json::parse(text.substr(open + kOpen.size(), close - open - kOpen.size()), nullptr, false);
-        json args = call.is_object() && call.contains("arguments") ? call["arguments"] : json::object();
-        if (args.is_string()) args = json::parse(args.get<std::string>(), nullptr, false);
-
-        if (call.is_object() && call.contains("name") && call["name"].is_string() && args.is_object())
-        {
-            out += kOpen + "\n<function=" + call["name"].get<std::string>() + ">\n";
-            for (const auto &item : args.items())
-            {
-                const json &value = item.value();
-                out += "<parameter=" + item.key() + ">\n"
-                       + (value.is_string() ? value.get<std::string>() : value.dump()) + "\n</parameter>\n";
-            }
-            out += "</function>\n" + kClose;
-        }
-        else
-        {
-            out.append(text, open, block_end - open);
-        }
-        pos = block_end;
-    }
-    out.append(text, pos, std::string::npos);
-    return out;
-}
-
 static size_t skipJsonString(const std::string &s, size_t pos)
 {
     if (pos >= s.size() || s[pos] != '"') return pos;
