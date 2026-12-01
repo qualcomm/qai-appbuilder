@@ -4471,7 +4471,7 @@ class StreamChatUseCase:
         #  (3) The user selected a user-extension mode (Composer "Extension" menu;
         #      sent as ``active_extensions`` with an empty ``tool_mode``). That is a
         #      mode the user chose too, exclusive with the built-in ones, so it is
-        #      authoritative as well: e.g. in Qualcomm Skills, asking about "QAIRT
+        #      authoritative as well: e.g. in Qualcomm Skill Manager, asking about "QAIRT
         #      setup" must not yank the toolbar into 模型构建器 (which would also
         #      drop the extension's mode on the front end).
         #

@@ -367,9 +367,11 @@ def test_without_any_mode_a_model_build_prompt_still_switches_the_toolbar(chat: 
 
 
 def test_an_extension_mode_is_not_switched_to_the_model_builder(chat: tuple, conv: Callable) -> None:
-    """An extension chosen by the user (e.g. Qualcomm Skills) is authoritative, like a built-in mode."""
+    """An extension the user chose (e.g. Qualcomm Skill Manager) is authoritative, like a built-in mode."""
     _ob, cl = chat
-    t = run_turn(cl, conv(), "t-ext", _MODEL_BUILD_TEXT, active_extensions='["qualcomm-skills"]')
+    t = run_turn(
+        cl, conv(), "t-ext", _MODEL_BUILD_TEXT, active_extensions='["qualcomm-skill-manager"]'
+    )
     assert t.status == 200 and t.text.startswith("ECHO:")
     assert _mode_changes(t) == [], "an extension mode must not be yanked into the model builder"
 

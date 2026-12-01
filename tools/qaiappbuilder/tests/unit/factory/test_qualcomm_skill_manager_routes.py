@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from test_qualcomm_skills_packages import ROOT, FakePip, delivery
+from test_qualcomm_skill_manager_packages import ROOT, FakePip, delivery
 
 from apps.api._user_extensions_di import extension_skill_roots, wire_user_extensions_into_chat
 from apps.api.di import Container
@@ -37,7 +37,7 @@ from qai.platform.user_extensions import module_name_for
 
 pytestmark = pytest.mark.unit
 
-NAME = "qualcomm-skills"
+NAME = "qualcomm-skill-manager"
 BASE = f"/api/ext/{NAME}"
 SERVER = f"{NAME}-demo-board"
 
@@ -149,7 +149,13 @@ def test_builtin_ui_and_uninstall_refused_without_stopping(env) -> None:
     response = env.client.get("/api/extensions/ui")
     assert response.status_code == 200, response.text
     entry = next(e for e in response.json()["extensions"] if e["name"] == NAME)
-    assert entry["label"] == "Qualcomm Skills" and entry["actions"] == []
+    assert entry["label"] == "Qualcomm Skill Manager" and entry["actions"] == []
+    # the menu shows the name in the UI language; a plain string label would stay English
+    assert entry["labels"] == {
+        "en": "Qualcomm Skill Manager",
+        "zh-CN": "高通 Skill 管理",
+        "zh-TW": "高通 Skill 管理",
+    }
     assert entry["module"].startswith(f"{BASE}/_ui/index.js?v=")
     module = env.client.get(entry["module"])
     assert module.status_code == 200 and module.text
@@ -261,7 +267,7 @@ def test_installing_the_same_version_again_is_refused_with_a_reason(env) -> None
         f"{BASE}/packages/install", json={"token": staged["token"], "allow_network": False}
     )
     body = response.json()
-    assert response.status_code == 409 and body["code"] == "qcskills.already_installed"
+    assert response.status_code == 409 and body["code"] == "skill_ext.already_installed"
     assert body["type"] == "ExtensionRouteError" and "already installed" in body["message"]
     assert env.client.get(f"{BASE}/packages").json() == {"packages": [meta]}
     assert _status(env)["state"] == "loaded" and _status(env)["mcp_servers"] == [SERVER]
@@ -275,7 +281,7 @@ def test_failed_install_restores_existing_mcp_via_runtime_reload(env) -> None:
     response = env.client.post(
         f"{BASE}/packages/install", json={"token": staged["token"], "allow_network": True}
     )
-    assert response.status_code == 400 and response.json()["code"] == "qcskills.pip_failed"
+    assert response.status_code == 400 and response.json()["code"] == "skill_ext.pip_failed"
     # The browser client only surfaces errors in the app's standard envelope.
     assert response.json()["type"] == "ExtensionRouteError" and response.json()["message"]
     assert _status(env)["state"] == "loaded" and _status(env)["mcp_servers"] == [SERVER]

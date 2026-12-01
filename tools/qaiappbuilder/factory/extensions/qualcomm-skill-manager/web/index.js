@@ -35,7 +35,7 @@ export function activate(api) {
   api.panel({
     title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
     component: {
-      name: "QualcommSkillsPanel",
+      name: "QualcommSkillManagerPanel",
       setup() {
         const packages = ref([]);
         const staged = ref(null);

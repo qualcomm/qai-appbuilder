@@ -893,6 +893,6 @@ def activate(ctx):
 | `register_mcp_server` | 运行时添加 MCP 服务器 |
 | `on_unload` | 卸载时清理 |
 
-**一个内置的完整参考**：应用自带的 `Qualcomm Skills` 扩展（`factory/extensions/qualcomm-skills/`）用到了清单、Python 入口、HTTP 路由、动态 MCP 服务器、前端面板、提示词和多语言，可以对照阅读。
+**一个内置的完整参考**：应用自带的 `Qualcomm Skill Manager` 扩展（`factory/extensions/qualcomm-skill-manager/`）用到了清单、Python 入口、HTTP 路由、动态 MCP 服务器、前端面板、提示词和多语言，可以对照阅读。
 
 **一个更小、更容易读的参考**：内置的「本机信息」扩展（`factory/extensions/system-info/`）——一个只读工具、两个不弹窗的按钮、一段模式提示词、三语言的名称，没有前端模块，适合作为第一个要读的例子。

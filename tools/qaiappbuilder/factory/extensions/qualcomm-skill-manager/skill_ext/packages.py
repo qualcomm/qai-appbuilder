@@ -17,7 +17,7 @@ server, so the model looks skills up through it (``search_skills`` ->
 Uses the stdlib and ``packaging`` (plus ``pip`` as a subprocess), so it can
 be tested without the app.
 
-Layout (``<data>/extensions-data/qualcomm-skills/``)::
+Layout (``<data>/extensions-data/qualcomm-skill-manager/``)::
 
     packages/<package id>/
         site/             pip install --target (the wheel + its dependencies)
@@ -127,10 +127,10 @@ def _normalise(text: str) -> str:
 def _safe_name(name: str) -> PurePosixPath | None:
     normalized = name.replace("\\", "/")
     if normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":"):
-        raise PackageError("qcskills.unsafe_archive", f"{name!r} is an absolute path")
+        raise PackageError("skill_ext.unsafe_archive", f"{name!r} is an absolute path")
     parts = [p for p in normalized.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts):
-        raise PackageError("qcskills.unsafe_archive", f"{name!r} escapes the archive")
+        raise PackageError("skill_ext.unsafe_archive", f"{name!r} escapes the archive")
     if not parts or parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
         return None
     return PurePosixPath(*parts)
@@ -144,13 +144,15 @@ class _Budget:
     def add_file(self) -> None:
         self.files += 1
         if self.files > MAX_FILES:
-            raise PackageError("qcskills.too_large", f"more than {MAX_FILES} files in the delivery")
+            raise PackageError(
+                "skill_ext.too_large", f"more than {MAX_FILES} files in the delivery"
+            )
 
     def add_bytes(self, n: int) -> None:
         self.bytes += n
         if self.bytes > MAX_TOTAL_BYTES:
             raise PackageError(
-                "qcskills.too_large", f"more than {MAX_TOTAL_BYTES // (1024 * 1024)} MB unpacked"
+                "skill_ext.too_large", f"more than {MAX_TOTAL_BYTES // (1024 * 1024)} MB unpacked"
             )
 
 
@@ -189,7 +191,7 @@ def _walk(
         if rel is None or info.is_dir():
             continue
         if stat.S_ISLNK(info.external_attr >> 16):
-            raise PackageError("qcskills.unsafe_archive", f"{info.filename!r} is a symbolic link")
+            raise PackageError("skill_ext.unsafe_archive", f"{info.filename!r} is a symbolic link")
         budget.add_file()
         leaf = rel.name
         low = leaf.lower()
@@ -201,7 +203,7 @@ def _walk(
                 continue  # only looks like a zip: ignore it
             if depth + 1 >= MAX_NESTING:
                 raise PackageError(
-                    "qcskills.too_deep", f"ZIP files nested deeper than {MAX_NESTING} levels"
+                    "skill_ext.too_deep", f"ZIP files nested deeper than {MAX_NESTING} levels"
                 )
             seen.append(leaf)
             with inner:
@@ -240,9 +242,9 @@ def unpack(archive: Path | io.BytesIO, dest: Path) -> tuple[list[str], list[str]
         with zipfile.ZipFile(archive) as zf:
             _walk(zf, dest, budget, seen, documents, depth=0)
     except zipfile.BadZipFile as exc:
-        raise PackageError("qcskills.bad_archive", f"not a valid ZIP file: {exc}") from None
+        raise PackageError("skill_ext.bad_archive", f"not a valid ZIP file: {exc}") from None
     except (EOFError, zipfile.LargeZipFile, NotImplementedError, RuntimeError) as exc:
-        raise PackageError("qcskills.bad_archive", f"cannot read the ZIP file: {exc}") from None
+        raise PackageError("skill_ext.bad_archive", f"cannot read the ZIP file: {exc}") from None
     return seen, sorted(documents)
 
 
@@ -254,16 +256,16 @@ def read_wheel(path: Path) -> WheelInfo:
     not a Qualcomm MCP package (no ``<pkg>/server.py``)."""
     match = _WHEEL_RE.match(path.name)
     if not match:
-        raise PackageError("qcskills.not_a_wheel", f"{path.name!r} is not a wheel file name")
+        raise PackageError("skill_ext.not_a_wheel", f"{path.name!r} is not a wheel file name")
     try:
         zf = zipfile.ZipFile(path)
     except zipfile.BadZipFile:
-        raise PackageError("qcskills.not_a_wheel", f"{path.name!r} is not a valid wheel") from None
+        raise PackageError("skill_ext.not_a_wheel", f"{path.name!r} is not a valid wheel") from None
     with zf:
         names = zf.namelist()
         meta_name = next((n for n in names if n.endswith(".dist-info/METADATA")), None)
         if meta_name is None:
-            raise PackageError("qcskills.not_a_wheel", f"{path.name!r} has no METADATA")
+            raise PackageError("skill_ext.not_a_wheel", f"{path.name!r} has no METADATA")
         meta = email.parser.Parser().parsestr(zf.read(meta_name).decode("utf-8", "replace"))
         servers = sorted(
             n
@@ -272,7 +274,7 @@ def read_wheel(path: Path) -> WheelInfo:
         )
         if not servers:
             raise PackageError(
-                "qcskills.not_mcp",
+                "skill_ext.not_mcp",
                 f"{path.name!r} has no MCP server (<package>/server.py): "
                 "not a Qualcomm skill package",
             )
@@ -319,7 +321,7 @@ def find_package(root: Path, nesting: list[str], documents: list[str] | None = N
     if not wheels:
         detail = f" ({'; '.join(errors[:3])})" if errors else ""
         raise PackageError(
-            "qcskills.no_wheel",
+            "skill_ext.no_wheel",
             "no Qualcomm MCP wheel found in the ZIP (expected a .whl with an MCP server)" + detail,
         )
     by_name: dict[str, list[tuple[Path, WheelInfo]]] = {}
@@ -337,7 +339,7 @@ def find_package(root: Path, nesting: list[str], documents: list[str] | None = N
         readme = readme_path.read_text(encoding="utf-8", errors="replace")[:_README_MAX]
     if not _is_qualcomm(info, readme):
         raise PackageError(
-            "qcskills.not_qualcomm",
+            "skill_ext.not_qualcomm",
             f"{info.filename} does not look like a Qualcomm package (author {info.author!r}); "
             "add your own skills through the Skills page instead",
         )
@@ -508,13 +510,13 @@ class Packages:
         same_name = [p["version"] for p in self.installed() if p["name"] == info.name]
         if _change_kind(info.version, same_name) == "same":
             raise PackageError(
-                "qcskills.already_installed",
+                "skill_ext.already_installed",
                 f"{info.name} {info.version} is already installed. Delete it first to "
                 "reinstall, or choose a different version.",
             )
         if not _python_ok(info.requires_python):
             raise PackageError(
-                "qcskills.python",
+                "skill_ext.python",
                 f"{info.name} needs Python {info.requires_python}; the app runs "
                 f"{sys.version_info.major}.{sys.version_info.minor}",
             )
@@ -527,7 +529,7 @@ class Packages:
         if missing and not allow_network:
             shutil.rmtree(tmp, ignore_errors=True)
             raise PackageError(
-                "qcskills.dependencies", "network permission is needed for: " + ", ".join(missing)
+                "skill_ext.dependencies", "network permission is needed for: " + ", ".join(missing)
             )
         proxy = self._proxy_url()
         try:
@@ -540,7 +542,7 @@ class Packages:
         except (OSError, zipfile.BadZipFile) as exc:
             self._rm(tmp)
             raise PackageError(
-                "qcskills.install_failed", f"cannot install the wheel: {exc}"
+                "skill_ext.install_failed", f"cannot install the wheel: {exc}"
             ) from None
         if missing:
             dep_cmd = [
@@ -562,11 +564,11 @@ class Packages:
             except (subprocess.TimeoutExpired, OSError) as exc:
                 self._rm(tmp)
                 raise PackageError(
-                    "qcskills.pip_failed", f"dependency installation failed: {type(exc).__name__}"
+                    "skill_ext.pip_failed", f"dependency installation failed: {type(exc).__name__}"
                 ) from None
             if deps.returncode != 0:
                 self._rm(tmp)
-                raise PackageError("qcskills.pip_failed", _pip_error(deps, proxy))
+                raise PackageError("skill_ext.pip_failed", _pip_error(deps, proxy))
         (tmp / "README.md").write_text(readme, encoding="utf-8")
         meta = {
             "id": info.package_id,
@@ -608,7 +610,7 @@ class Packages:
     def remove(self, package_id: str) -> None:
         d = self._package_dir(package_id)
         if not d.is_dir():
-            raise PackageError("qcskills.unknown_package", f"no installed package {package_id!r}")
+            raise PackageError("skill_ext.unknown_package", f"no installed package {package_id!r}")
         self._rm(d)
 
     def missing_requirements(self, requires: Iterable[str]) -> list[str]:
@@ -622,7 +624,7 @@ class Packages:
                 continue
             if req.url:
                 raise PackageError(
-                    "qcskills.dependencies", "direct-URL dependencies are not supported"
+                    "skill_ext.dependencies", "direct-URL dependencies are not supported"
                 )
             try:
                 version = md.version(req.name)
@@ -637,14 +639,14 @@ class Packages:
 
     def _package_dir(self, package_id: str) -> Path:
         if not _ID_RE.match(package_id):
-            raise PackageError("qcskills.unknown_package", f"no installed package {package_id!r}")
+            raise PackageError("skill_ext.unknown_package", f"no installed package {package_id!r}")
         return self.packages_dir / package_id
 
     def _staged(self, token: str) -> Path:
         work = self.staging_dir / token
         if not _TOKEN_RE.match(token) or not (work / "staged.json").is_file():
             raise PackageError(
-                "qcskills.unknown_token", "this upload has expired; choose the ZIP again"
+                "skill_ext.unknown_token", "this upload has expired; choose the ZIP again"
             )
         return work
 
@@ -712,7 +714,7 @@ def _extract_wheel(wheel: Path, site: Path) -> None:
                 continue
             if stat.S_ISLNK(info.external_attr >> 16):
                 raise PackageError(
-                    "qcskills.unsafe_archive", f"{info.filename!r} is a symbolic link"
+                    "skill_ext.unsafe_archive", f"{info.filename!r} is a symbolic link"
                 )
             budget.add_file()
             dest = site.joinpath(*rel.parts)
@@ -724,7 +726,7 @@ def _extract_wheel(wheel: Path, site: Path) -> None:
 
 
 def _server_name(dist_name: str) -> str:
-    """MCP server name (app-wide ``qualcomm-skills-<this>``): ``a-z0-9`` and
+    """MCP server name (app-wide ``qualcomm-skill-manager-<this>``): ``a-z0-9`` and
     single ``-``; ``-mcp`` dropped (``dragonwing-windows-mcp`` -> ``dragonwing-windows``)."""
     base = re.sub(r"[^a-z0-9]+", "-", dist_name.lower()).strip("-")
     base = re.sub(r"-mcp$", "", base) or "package"

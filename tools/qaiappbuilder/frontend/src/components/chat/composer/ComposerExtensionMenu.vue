@@ -459,8 +459,11 @@ async function run(a: ExtensionUiAction): Promise<void> {
   border-radius: var(--radius-xs, 4px);
 }
 .ext-panel-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+/* Wide enough that the longest built-in name ("Qualcomm Package Manager") stays on one line, but
+   never wider than the window; a longer name from a user extension is cut with an ellipsis. */
 .ext-mode__menu {
-  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 50; min-width: 220px;
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 50;
+  min-width: min(300px, 94vw); max-width: min(420px, 94vw);
   padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px);
   background: var(--bg-secondary); box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.25));
 }
@@ -470,7 +473,8 @@ async function run(a: ExtensionUiAction): Promise<void> {
   font-size: var(--text-sm); text-align: left; cursor: pointer;
 }
 .ext-mode__item:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
-.ext-mode__icon { width: 18px; text-align: center; }
+.ext-mode__item > span:not(.ext-mode__icon) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ext-mode__icon { width: 18px; text-align: center; flex-shrink: 0; }
 .ext-mode__empty { margin: 4px 10px; font-size: var(--text-xs); color: var(--text-secondary); }
 .ext-mode__sep { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
 .ext-field__error { font-size: var(--text-xs); color: var(--error); }

@@ -1,16 +1,20 @@
 {
   "manifest_version": 1,
-  "name": "qualcomm-skills",
+  "name": "qualcomm-skill-manager",
   "version": "1.0.0",
   "description": {
     "en": "Import Qualcomm external skill packages (a ZIP with a README and an MCP wheel) and use them through their MCP servers.",
     "zh-CN": "导入高通外部技能包（含 README 和 MCP wheel 的 ZIP），通过它们的 MCP 服务使用技能。",
     "zh-TW": "匯入高通外部技能包（含 README 與 MCP wheel 的 ZIP），透過其 MCP 服務使用技能。"
   },
-  "entry": "qcskills",
+  "entry": "skill_ext",
   "dynamic_mcp_servers": true,
   "ui": {
-    "label": "Qualcomm Skills",
+    "label": {
+      "en": "Qualcomm Skill Manager",
+      "zh-CN": "高通 Skill 管理",
+      "zh-TW": "高通 Skill 管理"
+    },
     "icon": "🐉",
     "module": "web/index.js"
   },

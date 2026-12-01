@@ -5,7 +5,7 @@
 
 """A selected user-extension mode is never auto-classified as a built-in mode.
 
-Regression: in Qualcomm Skills, a message about "QAIRT development environment
+Regression: in Qualcomm Skill Manager, a message about "QAIRT development environment
 setup" matched the model-build keywords, the backend sent ``tool_mode_changed``
 and the toolbar jumped to 模型构建器 (which also dropped the extension's mode).
 """
@@ -33,7 +33,7 @@ def test_without_a_mode_the_keywords_still_promote_the_turn() -> None:
     assert _build({}) == "model_build"
 
 
-@pytest.mark.parametrize("selected", [["qualcomm-skills"], ["a", "b"]])
+@pytest.mark.parametrize("selected", [["qualcomm-skill-manager"], ["a", "b"]])
 def test_an_extension_mode_is_not_promoted(selected: list[str]) -> None:
     assert _build({"active_extensions": selected}) is None
 
