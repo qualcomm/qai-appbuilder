@@ -1223,7 +1223,7 @@ def _log_prompt_fingerprint(
     branch that produced it (the branches assemble DIFFERENT text, so mixing
     their digests would look like instability).
     """
-    _log.info(
+    _log.debug(
         "chat.diag.system_prompt_fingerprint",
         branch=branch,
         prompt_chars=len(prompt),
@@ -1242,7 +1242,7 @@ def _log_prompt_sections(parts: list[str]) -> None:
     chars — cheap enough for the send path, and no section TEXT is recorded.
     """
     kept = [p for p in parts if p.strip()]
-    _log.info(
+    _log.debug(
         "chat.diag.system_prompt_sections",
         section_count=len(kept),
         section_chars=[len(p) for p in kept],

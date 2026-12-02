@@ -1099,7 +1099,11 @@ class FileGuardFacade:
         # while ``would_ask=True`` + missing collaborators reveals a wiring
         # gap (also no dialog).
         _decision_obj = getattr(result, "decision", None)
-        _log.info(
+        # An ALLOW is the normal case (every read / write / glob of a working tree writes one);
+        # a refusal or a question to the user is what a person reads this log for, so those stay
+        # at INFO and only the ALLOW rows go to DEBUG.
+        _log_decision = _log.debug if result.decision is PolicyAction.ALLOW else _log.info
+        _log_decision(
             "filesec.decision",
             extra={
                 "op": op,

@@ -3119,7 +3119,7 @@ class StreamChatUseCase:
         # registry "saw nothing" can be told apart from one where the gateway
         # reported nothing. Paired with ``chat.diag.cache_capability_mark``
         # (emitted by the registry itself when the turn flushes).
-        _log.info(
+        _log.debug(
             "chat.diag.cache_read_signal",
             agent="main",
             round_no=round_no,
@@ -6580,7 +6580,7 @@ class StreamChatUseCase:
             return
         ckpt = self._compaction_checkpoints.get(self._conv_key(conv))
         _fht_before = getattr(conv, "full_history_tokens", None)
-        _log.info(
+        _log.debug(
             "chat.diag.full_history_update_in",
             conversation_id=conv.id.value,
             model_id=model_hint,
@@ -6649,7 +6649,7 @@ class StreamChatUseCase:
                         )
                     except Exception:  # noqa: BLE001 — never break persistence
                         pass
-        _log.info(
+        _log.debug(
             "chat.diag.full_history_update_out",
             conversation_id=conv.id.value,
             full_history_after=getattr(conv, "full_history_tokens", None),
@@ -6871,7 +6871,7 @@ class StreamChatUseCase:
             # long compacted history, the badge "compacted" number collapses.
             # Surface the per-round vs the cross-round SUM so we can tell which
             # the model actually received. Remove once root-caused.
-            _log.info(
+            _log.debug(
                 "chat.diag.tail_append_usage",
                 conversation_id=conv.id.value,
                 last_round_usage=dict(last_round_usage),
@@ -9785,7 +9785,7 @@ class StreamChatUseCase:
             extra[MEMORY_BLOCK_EXTRA_KEY] = block
         if identity and PERSONA_IDENTITY_EXTRA_KEY not in extra:
             extra[PERSONA_IDENTITY_EXTRA_KEY] = identity
-        _log.info(
+        _log.debug(
             "chat.persona_memory.resolved",
             soul_user_block=bool(block),
             block_chars=len(block) if block else 0,
@@ -11055,7 +11055,7 @@ class StreamChatUseCase:
             # BACKWARDS once the first post-compact turn landed.
             wire_anchor_index=anchor_index,
         )
-        _log.info(
+        _log.debug(
             "chat.compaction.overhead_estimate",
             conversation_id=getattr(
                 getattr(conv, "id", None), "value", None,
@@ -13352,7 +13352,7 @@ class StreamChatUseCase:
                 if isinstance(_round_usage_in, dict):
                     _delta_pt = int(_round_usage_in.get("prompt_tokens") or 0)
                     _delta_tt = int(_round_usage_in.get("total_tokens") or 0)
-                _log.info(
+                _log.debug(
                     "chat.diag.turn_usage_fold",
                     round_no=round_no,
                     is_anthropic=_is_anthropic_family(request.model_hint or ""),
@@ -14063,7 +14063,7 @@ class StreamChatUseCase:
                     # wire size for anthropic (e.g. ~135K, NOT millions). If
                     # ``final_prompt`` still balloons into the millions the fix
                     # did not take; if it tracks the last round it is working.
-                    _log.info(
+                    _log.debug(
                         "chat.diag.turn_usage_finalized",
                         is_anthropic=_is_anthropic_family(
                             request.model_hint or ""

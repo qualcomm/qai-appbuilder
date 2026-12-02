@@ -2750,7 +2750,7 @@ class HttpOpenAICompatibleLLMStream:
         # degrading to the upstream gateway's 4096 default. ``max_tokens=None``
         # in the log = the request carries NO max_tokens (the old sub-agent bug,
         # or an intentionally-unset local model).
-        _log.info(
+        _log.debug(
             "chat.llm_stream.max_tokens_outgoing",
             model_id=model_id,
             max_tokens=resolved.get("max_tokens"),
@@ -3594,7 +3594,7 @@ def _extract_usage(event: dict[str, Any]) -> dict[str, Any] | None:
     # for Claude prompt-cache-hit/write turns. Now also surfaces whether the
     # total-completion correction fired (``prompt_corrected``) and the
     # ``reasoning_tokens`` extracted (CCD-4). Remove once root-caused.
-    _log.info(
+    _log.debug(
         "chat.diag.extract_usage",
         raw_usage=raw,
         raw_keys=sorted(raw.keys()),

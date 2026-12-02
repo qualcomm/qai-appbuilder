@@ -1909,7 +1909,7 @@ def build_router(*, container: "Container") -> APIRouter:
         # this surfaces both numbers + the model window so we can see the ratio
         # the UI computes. ``overhead_tokens`` / ``measured_model_id`` make the
         # caliber and the provenance of the numerator auditable from one line.
-        _log.info(
+        _log.debug(
             "chat.diag.context_badge",
             conversation_id=conversation_id,
             model_id=model_id,
