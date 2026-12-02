@@ -334,7 +334,8 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
             ],
             "stream": False,
             "max_tokens": self.max_tokens,
-            "temperature": self.temperature,
+            # temperature is not sent to cloud models (see CLOUD_UNSENT_SAMPLING_KEYS in model_param_resolver);
+            # ``self.temperature`` is kept only for configuration compatibility.
         }
         _log.info(
             "chat.title_generator.request",
