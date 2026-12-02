@@ -81,9 +81,45 @@ const panelOpen = computed({
     if (!value) openPanelId.value = null;
   },
 });
-watch(current, () => {
+// A slash command asked for one of the extension's panels (`ActionResult.open_panel`). The same
+// command also selects the extension, and selecting one closes any open panel (the watcher below),
+// so the panel to open is remembered here and applied AFTER that reset, whichever runs first.
+const wantedPanel = ref<{ extension: string; panel: string } | null>(null);
+
+function applyWantedPanel(): void {
+  const want = wantedPanel.value;
+  if (!want || current.value?.name !== want.extension) return; // not selected (yet)
+  const found = panels.value.find((p) => p.id === want.panel);
+  if (found) {
+    wantedPanel.value = null;
+    openPanelId.value = found.id;
+  }
+  // Not there (yet): the extension's module may still be loading, so the request stays and
+  // `watch(panels)` retries. An id the extension never registers just never opens a dialog; the
+  // request is dropped at the next one or when the mode ends, so it cannot open a stale panel.
+}
+
+watch(current, (now, before) => {
   openPanelId.value = null;
+  // Leaving the extension (or switching to another) forgets a request that never found its panel.
+  if (wantedPanel.value && now?.name !== wantedPanel.value.extension && before) {
+    wantedPanel.value = null;
+  }
+  applyWantedPanel();
 });
+
+// Only the tab on screen reacts. The panel may not have been registered yet when the extension
+// was just loaded; `watch` on the panels below covers that.
+watch(
+  () => modes.panelRequest.value,
+  (request) => {
+    if (!request || request.tabId !== props.tabId) return;
+    modes.clearPanelRequest();
+    wantedPanel.value = { extension: request.extension, panel: request.panel };
+    applyWantedPanel();
+  },
+);
+watch(panels, applyWantedPanel);
 
 async function toggleMenu(): Promise<void> {
   open.value = !open.value;

@@ -452,6 +452,107 @@ def test_a_disabled_extension_shows_its_fields_but_no_buttons(env) -> None:
     assert body["actions"] == [] and "settings" in body
 
 
+def _with_command(env) -> None:
+    """demo-ext with the slash command ``/demo`` running the action ``hello``."""
+    ext = env.root / "extensions" / "demo-ext"
+    data = json.loads((ext / "extension.json").read_text("utf-8"))
+    data["ui"] = {
+        "label": "Demo",
+        "actions": [{"id": "hello", "label": "Hello"}],
+        "commands": [
+            {"name": "demo", "action": "hello", "description": {"en": "Say hello", "zh-CN": "hi"}}
+        ],
+    }
+    (ext / "extension.json").write_text(json.dumps(data), encoding="utf-8")
+    (ext / "main.py").write_text(
+        textwrap.dedent(
+            """
+            from qai.ext import ActionResult
+
+            def hello(call):
+                return ActionResult(message="hi " + call.arg, open_panel="guide")
+
+            def activate(ctx):
+                ctx.register_tool("demo_ext_tool", lambda call: "x", description="d")
+                ctx.register_action("hello", hello)
+            """
+        ),
+        encoding="utf-8",
+    )
+    env.client.post("/api/extensions/demo-ext/reload")
+
+
+def _commands(env) -> list[str]:
+    entries = env.client.get("/api/extensions/ui").json()["extensions"]
+    return [c["name"] for e in entries for c in e["commands"]]
+
+
+def test_a_slash_command_is_listed_and_runs_through_the_action_route(env) -> None:
+    _with_command(env)
+    (entry,) = env.client.get("/api/extensions/ui").json()["extensions"]
+    assert entry["commands"] == [
+        {
+            "name": "demo",
+            "action": "hello",
+            "description": "Say hello",
+            "descriptions": {"en": "Say hello", "zh-CN": "hi"},
+            "subcommands": [],
+        }
+    ]
+    r = env.client.post(
+        "/api/extensions/demo-ext/actions/hello", json={"values": {}, "arg": "  world "}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "message": "hi world", "prompt": "", "open_panel": "guide"}
+
+
+def test_an_error_in_a_command_is_a_normal_answer_with_no_panel(env) -> None:
+    _with_command(env)
+    ext = env.root / "extensions" / "demo-ext"
+    (ext / "main.py").write_text(
+        "def activate(ctx):\n    def hello(call):\n        raise RuntimeError('nope')\n"
+        "    ctx.register_action('hello', hello)\n",
+        encoding="utf-8",
+    )
+    env.client.post("/api/extensions/demo-ext/reload")
+    r = env.client.post("/api/extensions/demo-ext/actions/hello", json={"values": {}, "arg": "x"})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert "nope" in r.json()["message"] and r.json()["open_panel"] == ""
+
+
+def test_a_slash_command_follows_the_extension_being_disabled_and_enabled(env) -> None:
+    _with_command(env)
+    assert _commands(env) == ["demo"]
+    env.client.post("/api/extensions/demo-ext/disable")
+    assert _commands(env) == []
+    # a command typed just before the switch finds no action: the front end says so
+    gone = env.client.post("/api/extensions/demo-ext/actions/hello", json={"values": {}})
+    assert gone.status_code == 404
+    env.client.post("/api/extensions/demo-ext/enable")
+    assert _commands(env) == ["demo"]
+
+
+def test_a_command_is_listed_only_while_its_extension_exists(env) -> None:
+    _with_command(env)
+    env.client.post("/api/extensions/demo-ext/reload")
+    assert _commands(env) == ["demo"]
+    shutil.rmtree(env.root / "extensions" / "demo-ext")
+    env.client.post("/api/extensions/reload")
+    assert _commands(env) == []
+
+
+def test_a_built_in_command_name_makes_the_extension_fail_to_load(env) -> None:
+    _with_command(env)
+    ext = env.root / "extensions" / "demo-ext"
+    data = json.loads((ext / "extension.json").read_text("utf-8"))
+    data["ui"]["commands"][0]["name"] = "help"
+    (ext / "extension.json").write_text(json.dumps(data), encoding="utf-8")
+    env.client.post("/api/extensions/demo-ext/reload")
+    assert _commands(env) == []
+    status = next(e for e in env.client.get("/api/extensions").json()["extensions"] if e["name"] == "demo-ext")
+    assert status["state"] == "failed" and "built-in chat command" in status["error"]
+
+
 def test_settings_of_unknown_extension_is_404(env) -> None:
     assert env.client.get("/api/extensions/nope/settings").status_code == 404
 

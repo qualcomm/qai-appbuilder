@@ -133,7 +133,7 @@ my-ext/
 | `name` | 是 | 小写字母、数字、连字符，字母开头，如 `my-ext`；最长 64；**必须等于文件夹名** |
 | `version` | 是 | 非空字符串，如 `1.0.0`（用来识别升级） |
 | `description` | 是 | 字符串，或多语言对象 `{"en": "...", "zh-CN": "...", "zh-TW": "..."}` |
-| `entry` | 否 | Python 入口：相对路径，指向一个 `.py` 文件或一个带 `__init__.py` 的目录。声明了 `tools`、`ui.actions`、`routes`、`dynamic_mcp_servers` 就必须有它 |
+| `entry` | 否 | Python 入口：相对路径，指向一个 `.py` 文件或一个带 `__init__.py` 的目录。声明了 `tools`、`ui.actions`、`ui.commands`、`routes`、`dynamic_mcp_servers` 就必须有它 |
 | `tools` | 否 | 见 §4.2 |
 | `skills` | 否 | 见 §4.3 |
 | `prompts` | 否 | 见 §4.4 |
@@ -301,6 +301,7 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 | `label` | 必填。菜单里和标签上显示的名字。可以写成字符串，也可以按语言写成 `{"en": "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊"}`，应用按界面语言显示（没有当前语言就用 `zh-CN`/`zh-TW`/`en` 里能找到的；写成字符串则所有语言都显示它） |
 | `icon` | 可选。一个 emoji，最长 8 个字符 |
 | `actions` | 可选。**最多 8 个**按钮 |
+| `commands` | 可选。**最多 8 个**聊天框斜杠命令（`/名字`），见下面“斜杠命令” |
 | `module` | 可选。前端模块，见 §9 |
 
 `actions[]` 的每一项：
@@ -309,6 +310,7 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 - `label`：按钮上的文字，和 `ui.label` 一样可以写成字符串或按语言的对象；`description`：鼠标悬停说明。
 - `fields`：对话框里的表单字段，写法和 `settings[]` **完全一样**（类型、`required`、`default`、`options`、`min`/`max`）。`secret` 字段不会被保存，只在这一次提交时交给你的函数。
 - `in_settings`：可选，布尔，默认 `false`。为 `true` 时，这个动作**只**作为按钮出现在设置表单里（“设置 → 扩展 → 配置”，以及扩展自己的设置面板），**不会**出现在聊天框下面的动作栏，见下面“设置里的按钮”。**这样的动作不能有 `fields`**（点一下就直接运行），一个扩展最多 4 个。
+- `command_only`：可选，布尔，默认 `false`。为 `true` 时，这个动作**只给斜杠命令用**（见下面“斜杠命令”），不在扩展的按钮栏里显示按钮，也不是设置按钮。适合“只想要 `/名字`、不想多一个按钮”的情况。**不能和 `in_settings` 或 `fields` 同时用**。仍然要用 `register_action` 注册处理函数。
 - `requires_saved`：可选，布尔，**只能和 `in_settings` 一起用**。为 `true` 时，表单里有尚未保存的修改，这个按钮就是灰的，直到用户先保存。适合“测试连接”这类**使用已保存的值**的动作。
 
 点击按钮 → 弹出由 `fields` 生成的表单 → 提交 → 应用先按声明校验输入（不合法直接提示，不会进入你的代码）→ 调用你注册的处理函数（§6.5）。
@@ -361,6 +363,74 @@ def activate(ctx):
 - **一个动作只在一个地方出现**：写了 `in_settings` 就只在设置表单里，不写就只在聊天框的动作栏里。这样同一个按钮不会在两处各出现一次、各显示一份结果。想两处都有，就声明两个动作（`id` 不同），处理函数可以是同一个。有 `fields` 的动作不能设 `in_settings`。
 
 > 没有 `ui.actions` 也可以只写 `ui.label` / `ui.module`。如果只想要 **Settings** 面板（自己画界面），见 §9。
+
+#### 斜杠命令：在聊天框里直接输入 `/名字`
+
+聊天框本来就有 `/help`、`/new`、`/model` 这样的命令。扩展也可以声明自己的命令，比如 `/qpm`。用户**不用先进 Extension 菜单**，在任何对话里输入就能用；**不需要前端模块**（没有 `ui.module` 的扩展也行）。
+
+命令只是“触发一个已经声明的动作”，所以做什么事由你的动作处理函数决定：
+
+```json
+"ui": {
+  "label": "Package Manager",
+  "actions": [
+    { "id": "open_qpm", "label": "Open" }
+  ],
+  "commands": [
+    {
+      "name": "qpm",
+      "action": "open_qpm",
+      "description": { "en": "Open Package Manager", "zh-CN": "打开包管理助手", "zh-TW": "開啟套件管理助手" }
+    }
+  ]
+}
+```
+
+```python
+from qai.ext import ActionCall, ActionResult
+
+def open_qpm(call: ActionCall) -> ActionResult:
+    if call.arg == "settings":                       # 用户输入的是 /qpm settings
+        return ActionResult(open_panel="settings")   # 打开自己的前端面板
+    if call.arg == "help":
+        return ActionResult(message="/qpm  open the guide\n/qpm settings  open settings")
+    return ActionResult(open_panel="guide")
+
+def activate(ctx):
+    ctx.register_action("open_qpm", open_qpm)
+```
+
+`commands[]` 的每一项（**最多 8 个**）：
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 必填。用户输入 `/<name>`。小写字母、数字、`_`、`-`，字母开头，最长 24，同一个扩展里**不能重复** |
+| `action` | 必填。要运行的动作 `id`，必须是同一个清单里 `ui.actions[]` 声明过的，并且**不能是 `in_settings` 的动作**。想让它只能用命令触发、不显示按钮，给这个动作加 `"command_only": true` |
+| `description` | 必填。`/help` 和输入提示里显示的一句话。可以写成字符串，也可以按语言写成 `{ "en", "zh-CN", "zh-TW" }` |
+| `subcommands` | 可选。**最多 12 个**，输入提示用，见下面“输入提示” |
+
+**输入提示：** 用户在聊天框输入 `/`，会弹出命令列表，随着输入逐渐缩小；输入完整的命令名再加一个空格，弹出它的 `subcommands`。每一项是 `{ "name": "settings", "description": "..." }`（`name` 小写字母、数字、`_`、`-`，最长 24，不能重复；`description` 同上，可按语言写）。**它只是提示**：选中后只是把词补到输入框里，真正怎么理解仍然是你的函数看 `call.arg`，用户也可以输入列表之外的内容。
+
+**运行过程：**
+
+- 用户输入 `/qpm settings now`，应用把空格后面的文字（`settings now`，去掉首尾空白）放在 `call.arg` 里，运行 `open_qpm`。点按钮运行时 `call.arg` 总是空字符串。
+- 命令**不会发给模型**，也不会存进对话历史；用户输入的这一行和你的回复只显示在聊天里。
+- 处理函数的返回值决定结果：`message` 显示成对话里的一条回复；`prompt` 作为用户的下一条消息发出（和按钮一样）；`open_panel` 见下面。三个可以同时返回。`ok=False` 时 `message` 按错误显示，`prompt` 不发。
+- 抛异常：对话里显示“/qpm 执行失败：……”，应用不受影响。
+- **`open_panel`**：填你用 `api.panel({ id })` 注册的前端面板 `id`（§9）。应用会**选中你的扩展**，然后打开这个面板。选中后，这个标签页进入你的扩展模式：你的 `active` 提示词（§4.4）会随之后每一轮对话发给模型，直到用户点标签上的 ✕ 退出，或进入内置模式。`id` 不存在，或扩展没有前端，就只选中扩展、不弹窗。
+
+**什么时候可用：** 命令跟着扩展走。扩展**已加载且已启用**，并且 `action` 在代码里用 `register_action` 注册过，命令才会出现；扩展被禁用、卸载、加载失败，命令立刻消失（用户在设置里切换后，聊天框马上更新）。已经输入的命令如果这时才发现扩展没了，对话里会提示“该命令已不可用”，不会当成问题发给模型。**没有处理函数的命令不会出现**，和没有处理函数的按钮一样。
+
+**重名怎么办：**
+
+- **和内置命令重名：不允许。** 内置的命令和简写（`help h new n clear cl reboot r stop st models ms model m compact c list l use u status s rename rn delete del`），以及 `cc`、`oc`、`grant`，都不能用。声明了这些名字，**清单校验失败，扩展加载失败**，错误信息会写明是哪个名字。
+- **和别的扩展重名：** 按**扩展名的字母顺序**，排在前面的扩展拿到这个命令，后面的扩展**继续正常加载**，只是这个命令不可用，扩展的状态里会有一条警告（设置页能看到），告诉你该输入什么。
+- **任何时候都能点名：** `/<扩展名>:<命令名>`，例如 `/qualcomm-package-manager:qpm`，只会匹配这个扩展，不受重名影响。`/help` 里每一行都写着这种完整写法。
+- 拿到命令的扩展被禁用后，下一个重名的扩展会自动拿到它。
+
+**`/help`**：内置的帮助后面会多一节“扩展命令”，列出每个已加载扩展的命令和 `description`，按界面语言显示。
+
+**不支持的：** 微信、飞书等渠道里不识别扩展命令（在渠道里输入 `/qpm` 会当成普通消息）；命令不能带补全或参数声明，`call.arg` 是一整段原文，怎么解析由你的函数决定。
 
 ### 4.8 `routes`：HTTP 接口
 
@@ -496,6 +566,7 @@ ctx.register_action(action_id, handler)
 | `call.values` | 表单的值，**已按清单校验过**，缺省项补了默认值。`secret` 项的值也在里面，宿主不保存 |
 | `call.conversation_id` / `call.tab_id` | 用户点击时所在的对话和标签页（可能为空；从设置表单点的按钮没有对话，两个都是空） |
 | `call.lang` | 界面语言：`en` / `zh-CN` / `zh-TW`，用来写跟随界面语言的提示文字；调用方没说时为空字符串 |
+| `call.arg` | 这个动作是由**斜杠命令**（§4.7）触发时，用户在命令名后面输入的文字（去掉首尾空白，可能为空）；点按钮触发时永远是空字符串 |
 
 返回值：
 
@@ -504,6 +575,7 @@ ctx.register_action(action_id, handler)
 - `ActionResult(message="...", prompt="...", ok=True)`：
   - `message`：提示给用户；
   - `prompt`：**非空时，会作为用户的下一条聊天消息发出**。这是“让按钮触发一次对话”的方法，例如“授权成功，请检查主机 h1”。**设置表单里的按钮（`in_settings`）没有对话，会忽略它**；
+  - `open_panel`：你的一个前端面板的 `id`（§9 的 `api.panel`）。应用会选中这个扩展并打开该面板；`id` 不存在或没有前端就不弹窗。主要给斜杠命令用（§4.7），点按钮时也有效；设置表单里的按钮会忽略它；
   - `ok=False`：把 `message` 当成错误显示。
 - 抛异常：错误信息显示给用户，应用不受影响。
 

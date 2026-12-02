@@ -400,6 +400,85 @@ describe("ComposerExtensionMenu", () => {
     expect(w.emitted("send-prompt")).toBeUndefined();
   });
 
+  describe("a slash command asks for a panel (ActionResult.open_panel)", () => {
+    const panelModule = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
+      export function activate(api) {
+        const { h, defineComponent } = api.vue;
+        for (const id of ["guide", "settings"]) {
+          api.panel({
+            id,
+            title: id,
+            component: defineComponent({ render: () => h("i", { "data-testid": "body-" + id }, id) }),
+          });
+        }
+      }`)}`;
+
+    async function mountWithPanels(tabId = "tab-1") {
+      apiJson.mockImplementation((method: string, path: string) =>
+        method === "GET" && path === "/api/extensions/ui"
+          ? Promise.resolve({ extensions: [{ ...ENTRY, module: panelModule }] })
+          : Promise.reject(new Error(`unexpected ${method} ${path}`)),
+      );
+      const w = mountMenu(tabId);
+      await flushPromises();
+      await vi.waitFor(() => expect(useExtensionModes().entries.value.length).toBe(1));
+      return w;
+    }
+    const request = (panel: string, tabId = "tab-1") => {
+      const modes = useExtensionModes();
+      return modes.openExtensionPanel(tabId, "remote-host", panel, () => undefined);
+    };
+
+    it("selects the extension and opens the named panel, with no menu click", async () => {
+      const w = await mountWithPanels();
+      expect(request("settings")).toBe(true);
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="body-settings"]')).not.toBeNull(),
+      );
+      expect(document.querySelector('[data-testid="body-guide"]')).toBeNull(); // only that one
+      expect(activeExtensionsFor("tab-1")).toEqual(["remote-host"]); // its prompt joins the turns
+      expect(w.find('[data-testid="ext-mode-exit"]').exists()).toBe(true);
+      expect(useExtensionModes().panelRequest.value).toBeNull(); // consumed
+    });
+
+    it("asking again after the dialog was closed opens it again", async () => {
+      await mountWithPanels();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
+      (document.querySelector('[data-testid="ext-panel-close"]') as HTMLElement | null)?.click();
+      useExtensionModes().clearPanelRequest();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
+    });
+
+    it("an unknown panel id still selects the extension but opens no dialog", async () => {
+      const w = await mountWithPanels();
+      request("nope");
+      await flushPromises();
+      await flushPromises();
+      expect(activeExtensionsFor("tab-1")).toEqual(["remote-host"]);
+      expect(w.find('[data-testid="ext-mode-exit"]').exists()).toBe(true);
+      expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+    });
+
+    it("a request for another tab does not open a dialog on this one", async () => {
+      await mountWithPanels("tab-1");
+      request("guide", "tab-2");
+      await flushPromises();
+      await flushPromises();
+      expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+      expect(activeExtensionsFor("tab-1")).toEqual([]);
+    });
+
+    it("refuses an extension that is not loaded (nothing is selected)", async () => {
+      await mountWithPanels();
+      const modes = useExtensionModes();
+      expect(modes.openExtensionPanel("tab-1", "gone-ext", "guide", () => undefined)).toBe(false);
+      expect(activeExtensionsFor("tab-1")).toEqual([]);
+      expect(modes.panelRequest.value).toBeNull();
+    });
+  });
+
   it("picking an extension emits entered; clearExtensionMode leaves the mode", async () => {
     const w = mountMenu();
     await flushPromises();

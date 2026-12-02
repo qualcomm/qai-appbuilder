@@ -58,10 +58,12 @@ __all__ = [
     "MCP_TRANSPORTS",
     "PROMPT_MAX_CHARS",
     "PROMPT_WHEN",
+    "RESERVED_COMMAND_NAMES",
     "ROUTE_METHODS",
     "SETTING_TYPES",
     "UI_MODULE_SUFFIXES",
     "ActionDeclaration",
+    "CommandDeclaration",
     "ExtensionManifest",
     "ManifestError",
     "McpServerDeclaration",
@@ -69,6 +71,7 @@ __all__ = [
     "RouteDeclaration",
     "SettingDeclaration",
     "SkillsDeclaration",
+    "SubcommandDeclaration",
     "ToolDeclaration",
     "UiDeclaration",
     "load_manifest",
@@ -120,12 +123,32 @@ _ROUTE_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(
 )
 _MAX_ROUTES: Final[int] = 32
 _ROUTE_PATH_MAX: Final[int] = 200
-_UI_KEYS: Final[frozenset[str]] = frozenset({"label", "icon", "actions", "module"})
+_UI_KEYS: Final[frozenset[str]] = frozenset({"label", "icon", "actions", "module", "commands"})
+_COMMAND_KEYS: Final[frozenset[str]] = frozenset(
+    {"name", "description", "action", "subcommands"}
+)
+_SUBCOMMAND_KEYS: Final[frozenset[str]] = frozenset({"name", "description"})
+#: The word typed after ``/name``: shown as a hint only, so any short word without spaces.
+_SUBCOMMAND_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+_MAX_SUBCOMMANDS: Final[int] = 12
+#: ``/<name>`` in the chat box: lowercase letters, digits, ``_``, ``-``; starts with a letter.
+_COMMAND_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
+_MAX_COMMANDS: Final[int] = 8
+#: The chat box's own slash commands and their short aliases (``useChatCommands``), plus the
+#: channel-only ``/cc`` / ``/oc`` and ``/grant``. An extension cannot take one of these names:
+#: the built-in always wins, so declaring one is refused instead of being silently ignored.
+RESERVED_COMMAND_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "help", "h", "new", "n", "clear", "cl", "reboot", "r", "stop", "st", "models", "ms",
+        "model", "m", "compact", "c", "list", "l", "use", "u", "status", "s", "rename", "rn",
+        "delete", "del", "cc", "oc", "grant",
+    }
+)
 #: ``ui.module`` must be an ES module in a SUBDIRECTORY (only that directory is
 #: served to the browser; the extension's Python and config stay private).
 UI_MODULE_SUFFIXES: Final[tuple[str, ...]] = (".js", ".mjs")
 _ACTION_KEYS: Final[frozenset[str]] = frozenset(
-    {"id", "label", "description", "fields", "in_settings", "requires_saved"}
+    {"id", "label", "description", "fields", "in_settings", "requires_saved", "command_only"}
 )
 #: At most this many actions may also appear in the settings form (a short row of buttons).
 _MAX_SETTINGS_ACTIONS: Final[int] = 4
@@ -280,6 +303,42 @@ class ActionDeclaration:
     #: With ``in_settings``: the button is off while the form has unsaved changes (the action
     #: works on the SAVED values, e.g. "Test connection").
     requires_saved: bool = False
+    #: Only a slash command (``ui.commands[].action``) runs it: no button in the extension's
+    #: toolbar. It still needs a handler; a command to it is listed as usual.
+    command_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SubcommandDeclaration:
+    """One ``ui.commands[].subcommands[]`` entry: a word offered after ``/name `` in the chat box.
+
+    A hint only. The action still receives the whole text as ``ActionCall.arg`` and decides
+    what it means; a user may type something that is not listed.
+    """
+
+    name: str
+    description: str = ""
+    #: ``{locale: text}`` when the manifest gave one per language, else empty.
+    descriptions: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class CommandDeclaration:
+    """One ``ui.commands[]`` entry: ``/<name> [text]`` in the chat box runs ``action``.
+
+    The text after the name is handed to the action as ``ActionCall.arg``. The command is
+    only listed (and only runs) while the extension is loaded and has a handler for
+    ``action``; it is never sent to the model.
+    """
+
+    name: str
+    #: The ``ui.actions[].id`` it runs.
+    action: str
+    description: str = ""
+    #: ``{locale: text}`` when the manifest gave one per language, else empty.
+    descriptions: Mapping[str, str] = field(default_factory=dict)
+    #: Words offered after the command name (a hint for the chat box).
+    subcommands: tuple[SubcommandDeclaration, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,6 +348,7 @@ class UiDeclaration:
     label: str
     icon: str = ""
     actions: tuple[ActionDeclaration, ...] = ()
+    commands: tuple[CommandDeclaration, ...] = ()
     #: Relative path of the extension's front-end ES module, e.g. ``web/index.js``.
     module: str | None = None
     #: ``{locale: text}`` when ``label`` was given per language, else empty.
@@ -489,7 +549,7 @@ def _parse_routes(  # noqa: PLR0912 - validate each independent route field
     return tuple(out)
 
 
-def _parse_ui(raw: Any) -> UiDeclaration | None:
+def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check per ui field
     if raw is None:
         return None
     obj = _object(raw, "ui")
@@ -525,9 +585,19 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
             fields.append(f)
         in_settings = entry.get("in_settings", False)
         requires_saved = entry.get("requires_saved", False)
-        for flag, value in (("in_settings", in_settings), ("requires_saved", requires_saved)):
+        command_only = entry.get("command_only", False)
+        for flag, value in (
+            ("in_settings", in_settings),
+            ("requires_saved", requires_saved),
+            ("command_only", command_only),
+        ):
             if not isinstance(value, bool):
                 raise ManifestError(f"{where}.{flag} must be true or false")
+        if command_only and (in_settings or fields):
+            raise ManifestError(
+                f"{where}.command_only cannot be combined with in_settings or fields "
+                "(a slash command has no form and no settings button)"
+            )
         if requires_saved and not in_settings:
             raise ManifestError(f"{where}.requires_saved is only valid with in_settings")
         if in_settings and fields:
@@ -539,6 +609,7 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
             ActionDeclaration(
                 in_settings=in_settings,
                 requires_saved=requires_saved,
+                command_only=command_only,
                 id=action_id,
                 label=_text(entry["label"], label=f"{where}.label"),
                 description=_text(entry["description"], label=f"{where}.description")
@@ -556,9 +627,82 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
         label=_text(obj["label"], label="ui.label"),
         icon=icon,
         actions=tuple(actions),
+        commands=_parse_commands(obj.get("commands", []), actions),
         module=_parse_ui_module(obj.get("module")),
         labels=_texts(obj["label"]),
     )
+
+
+def _parse_commands(raw: Any, actions: list[ActionDeclaration]) -> tuple[CommandDeclaration, ...]:
+    """``ui.commands[]``: each one names a declared, non-settings action."""
+    if not isinstance(raw, list):
+        raise ManifestError("ui.commands must be an array")
+    if len(raw) > _MAX_COMMANDS:
+        raise ManifestError(f"ui.commands: at most {_MAX_COMMANDS} commands")
+    by_id = {a.id: a for a in actions}
+    out: list[CommandDeclaration] = []
+    for index, item in enumerate(raw):
+        where = f"ui.commands[{index}]"
+        entry = _object(item, where)
+        _known_keys(entry, _COMMAND_KEYS, where=where)
+        _require(entry, ("name", "description", "action"), where=where)
+        name = entry["name"]
+        if not isinstance(name, str) or not _COMMAND_NAME_RE.match(name):
+            raise ManifestError(
+                f"{where}.name {name!r} must match ^[a-z][a-z0-9_-]{{0,23}}$ (typed as /name)"
+            )
+        if name in RESERVED_COMMAND_NAMES:
+            raise ManifestError(
+                f"{where}.name {name!r} is a built-in chat command and cannot be used"
+            )
+        if any(c.name == name for c in out):
+            raise ManifestError(f"{where}.name {name!r} is declared twice")
+        action_id = entry["action"]
+        target = by_id.get(action_id) if isinstance(action_id, str) else None
+        if target is None:
+            raise ManifestError(f"{where}.action {action_id!r} is not a declared ui.actions[].id")
+        if target.in_settings:
+            raise ManifestError(
+                f"{where}.action {action_id!r} is a settings action; a command cannot run it"
+            )
+        out.append(
+            CommandDeclaration(
+                name=name,
+                action=action_id,
+                description=_text(entry["description"], label=f"{where}.description"),
+                descriptions=_texts(entry["description"]),
+                subcommands=_parse_subcommands(entry.get("subcommands", []), where),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_subcommands(raw: Any, where: str) -> tuple[SubcommandDeclaration, ...]:
+    """``ui.commands[].subcommands[]``: names and descriptions, nothing that runs."""
+    where = f"{where}.subcommands"
+    if not isinstance(raw, list):
+        raise ManifestError(f"{where} must be an array")
+    if len(raw) > _MAX_SUBCOMMANDS:
+        raise ManifestError(f"{where}: at most {_MAX_SUBCOMMANDS} subcommands")
+    out: list[SubcommandDeclaration] = []
+    for index, item in enumerate(raw):
+        here = f"{where}[{index}]"
+        entry = _object(item, here)
+        _known_keys(entry, _SUBCOMMAND_KEYS, where=here)
+        _require(entry, ("name", "description"), where=here)
+        name = entry["name"]
+        if not isinstance(name, str) or not _SUBCOMMAND_NAME_RE.match(name):
+            raise ManifestError(f"{here}.name {name!r} must match ^[a-z0-9][a-z0-9_-]{{0,23}}$")
+        if any(s.name == name for s in out):
+            raise ManifestError(f"{here}.name {name!r} is declared twice")
+        out.append(
+            SubcommandDeclaration(
+                name=name,
+                description=_text(entry["description"], label=f"{here}.description"),
+                descriptions=_texts(entry["description"]),
+            )
+        )
+    return tuple(out)
 
 
 def _parse_ui_module(raw: Any) -> str | None:

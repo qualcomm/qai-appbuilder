@@ -87,6 +87,61 @@
         },
         "in_settings": true,
         "requires_saved": true
+      },
+      {
+        "id": "open_qpm",
+        "command_only": true,
+        "label": { "en": "/qpm", "zh-CN": "/qpm", "zh-TW": "/qpm" },
+        "description": {
+          "en": "Runs the /qpm command: opens a panel of this extension.",
+          "zh-CN": "执行 /qpm 命令：打开这个扩展的面板。",
+          "zh-TW": "執行 /qpm 指令：開啟這個擴充功能的面板。"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "name": "qpm",
+        "action": "open_qpm",
+        "description": {
+          "en": "Open Qualcomm Package Manager (Get started)",
+          "zh-CN": "打开 Qualcomm Package Manager（快速上手）",
+          "zh-TW": "開啟 Qualcomm Package Manager（快速上手）"
+        },
+        "subcommands": [
+          {
+            "name": "settings",
+            "description": {
+              "en": "Open Settings (API key, user ID)",
+              "zh-CN": "打开设置（API key、用户 ID）",
+              "zh-TW": "開啟設定（API key、使用者 ID）"
+            }
+          },
+          {
+            "name": "submit",
+            "description": {
+              "en": "Open Request CR delivery",
+              "zh-CN": "打开 Request CR delivery",
+              "zh-TW": "開啟 Request CR delivery"
+            }
+          },
+          {
+            "name": "guide",
+            "description": {
+              "en": "Open Get started",
+              "zh-CN": "打开快速上手",
+              "zh-TW": "開啟快速上手"
+            }
+          },
+          {
+            "name": "help",
+            "description": {
+              "en": "Show the usage in the chat",
+              "zh-CN": "在聊天里显示用法",
+              "zh-TW": "在聊天中顯示用法"
+            }
+          }
+        ]
       }
     ]
   },

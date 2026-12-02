@@ -44,12 +44,21 @@ export function useChatTurnSubmit(): {
    * Submit a prompt to a SPECIFIC tab (by id), independent of which tab is
    * currently active. Mirrors the former `ChatView.submitToTab`.
    */
-  async function submitToTab(id: string, prompt: string): Promise<void> {
+  async function submitToTab(
+    id: string,
+    prompt: string,
+    /** The text is an extension command's own `prompt`: send it as is, even if it starts with `/`. */
+    fromCommand = false,
+  ): Promise<void> {
     // Slash-command interception (V1 useChat.js:1566-1928). A recognized
     // command is handled entirely on the front end and NEVER sent to the
     // model. Unknown slash tokens fall through to a normal turn.
-    if (chatCommands.isCommand(prompt)) {
-      const handled = await chatCommands.executeCommand(prompt);
+    // A command's answer is never run as a command again (no loop between two commands).
+    if (!fromCommand && chatCommands.isCommand(prompt)) {
+      const handled = await chatCommands.executeCommand(
+        prompt,
+        (text) => void submitToTab(id, text, true),
+      );
       if (handled) {
         return;
       }

@@ -90,6 +90,8 @@ logger = logging.getLogger("qai.platform.user_extensions")
 _MCP_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _MCP_NAME_MAX: Final[int] = 64
 _MCP_TIMEOUT_MAX: Final[float] = 600.0
+#: Start of the status warning for a slash command another extension already owns.
+_LOST_COMMAND: Final[str] = "slash command "
 
 #: ``<ext>/config.toml``: the extension's own read-only defaults.
 CONFIG_FILENAME: Final[str] = "config.toml"
@@ -168,7 +170,9 @@ class ActionCall:
     fields included -- they are never stored by the host). ``conversation_id``
     / ``tab_id``: where the user clicked (may be empty). ``lang``: the UI language
     (``en`` / ``zh-CN`` / ``zh-TW``) for a message the handler writes itself; empty
-    when the caller did not say.
+    when the caller did not say. ``arg``: when the action was started by a slash command
+    (``ui.commands[]``), the text the user typed after the command name (trimmed, may be
+    empty); always empty for a button.
     """
 
     action_id: str
@@ -176,6 +180,7 @@ class ActionCall:
     conversation_id: str
     tab_id: str
     lang: str = ""
+    arg: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,12 +190,15 @@ class ActionResult:
 
     ``message``: shown to the user. ``prompt``: if set, sent as the user's
     next chat message in the current conversation ("do X with what I just
-    entered"). ``ok=False`` shows ``message`` as an error.
+    entered"). ``open_panel``: the id of one of the extension's front-end panels
+    (``api.panel``); the app selects this extension and opens it (an unknown id or an
+    extension without a front end is ignored). ``ok=False`` shows ``message`` as an error.
     """
 
     message: str = ""
     prompt: str = ""
     ok: bool = True
+    open_panel: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1110,8 +1118,15 @@ class UserExtensionHost:
         belong to the settings form (``in_settings``: those are listed by
         :meth:`settings_actions`). Field values are never included (a dialog
         always starts from the declared defaults).
+
+        ``commands``: the extension's slash commands (``ui.commands[]``) that it OWNS: its
+        action has a registered handler, and no extension that sorts before it by name
+        declared the same command name (the first one keeps it; the others get a warning
+        in their status and the command is left out). Built-in chat commands cannot be
+        declared at all (the manifest is refused).
         """
         out: list[dict[str, Any]] = []
+        owners = self._command_owners()
         for status in self.statuses:
             if status.state != "loaded":
                 continue
@@ -1142,11 +1157,67 @@ class UserExtensionHost:
                             "fields": [_field_wire(f) for f in a.fields],
                         }
                         for a in manifest.ui.actions
-                        if a.id in handled and not a.in_settings
+                        if a.id in handled and not a.in_settings and not a.command_only
+                    ],
+                    "commands": [
+                        {
+                            "name": c.name,
+                            "action": c.action,
+                            "description": c.description,
+                            "descriptions": dict(c.descriptions),
+                            "subcommands": [
+                                {
+                                    "name": s.name,
+                                    "description": s.description,
+                                    "descriptions": dict(s.descriptions),
+                                }
+                                for s in c.subcommands
+                            ],
+                        }
+                        for c in manifest.ui.commands
+                        if c.action in handled and owners.get(c.name) == status.name
                     ],
                 }
             )
         return out
+
+    def _command_owners(self) -> dict[str, str]:
+        """Which loaded extension owns each slash-command name.
+
+        Only commands that can run count (their action has a handler). When two extensions
+        declare the same name, the one whose extension name sorts first keeps it; every
+        other one is told so in its status warnings (once). The result depends only on which
+        extensions are loaded, so it is the same on every call and after a reload.
+        """
+        owners: dict[str, str] = {}
+        losers: dict[str, list[str]] = {}
+        for status in sorted(self.statuses, key=lambda s: s.name):
+            if status.state != "loaded":
+                continue
+            ctx = self._contexts.get(status.name)
+            if ctx is None:
+                continue
+            ui = ctx._manifest.ui
+            if ui is None:
+                continue
+            for c in ui.commands:
+                if c.action not in ctx._actions:
+                    continue
+                if c.name not in owners:
+                    owners[c.name] = status.name
+                elif owners[c.name] != status.name:
+                    losers.setdefault(status.name, []).append(c.name)
+        for status in self.statuses:
+            # Warnings of an earlier call are replaced, so a command whose rival was disabled
+            # stops being reported as lost.
+            status.warnings[:] = [w for w in status.warnings if not w.startswith(_LOST_COMMAND)]
+            for name in losers.get(status.name, []):
+                status.warnings.append(
+                    f"{_LOST_COMMAND}/{name} is already used by the extension "
+                    f"{owners[name]!r}; it is not available here. "
+                    f"Type /{owners[name]}:{name} for that one."
+                )
+        return owners
 
     def ui_module_dir(self, name: str) -> Path | None:
         """The directory of a LOADED extension's front-end module (the only
@@ -1669,8 +1740,11 @@ async def run_action(
     conversation_id: str = "",
     tab_id: str = "",
     lang: str = "",
+    arg: str = "",
 ) -> ActionResult:
     """Validate ``values`` against the action's fields, then call ``handler``.
+
+    ``arg`` is the text after a slash command's name (see :class:`ActionCall`).
 
     Raises :class:`ActionValidationError` (bad fields, before any extension
     code runs). The handler's own exception propagates to the caller.
@@ -1697,6 +1771,7 @@ async def run_action(
         conversation_id=conversation_id,
         tab_id=tab_id,
         lang=lang,
+        arg=str(arg or "").strip(),
     )
     is_async = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
         getattr(handler, "__call__", None)  # noqa: B004
