@@ -28,6 +28,12 @@ import { ApiError } from "@/api/errors";
 import { useUiStore } from "@/stores/ui";
 
 export interface ExtensionCommandIo {
+  /**
+   * Show the typed line in the chat. Called once, as soon as the command is known to be an
+   * extension's and BEFORE it runs, so the reply that follows comes after it, like a built-in
+   * command. Not called when the text is not an extension command.
+   */
+  echo: () => void;
   /** Show `text` in the chat as the command's reply. */
   reply: (text: string) => void;
   /** Send `text` as the user's next chat message. */
@@ -77,6 +83,7 @@ export function useExtensionChatCommands() {
     if (found === null) return false;
 
     const { extension, command } = found;
+    io.echo();
     let result;
     try {
       result = await modes.runAction(

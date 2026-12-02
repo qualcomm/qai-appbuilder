@@ -55,8 +55,17 @@ function serve(entries: unknown[], onAction?: (url: string, body: any) => unknow
 }
 
 function io(over: Partial<ExtensionCommandIo> = {}) {
-  const calls = { reply: vi.fn(), sendPrompt: vi.fn(), leave: vi.fn() };
+  // `order` records the visible chat lines in the sequence they were shown
+  const order: string[] = [];
+  const calls = {
+    echo: vi.fn(() => void order.push("echo")),
+    reply: vi.fn((text: string) => void order.push(`reply:${text}`)),
+    sendPrompt: vi.fn(),
+    leave: vi.fn(),
+    order,
+  };
   const value: ExtensionCommandIo = {
+    echo: calls.echo,
     reply: calls.reply,
     sendPrompt: calls.sendPrompt,
     leaveBuiltInMode: calls.leave,
@@ -164,6 +173,45 @@ describe("running a command", () => {
     await useExtensionChatCommands().run("/qpm", value);
     expect(modes.selectedFor("t1")).toBeNull();
     expect(calls.leave).not.toHaveBeenCalled();
+  });
+});
+
+describe("the order of the chat lines", () => {
+  it("shows what the user typed BEFORE the reply", async () => {
+    serve([entry("pkg", "Pkg", [cmd("qpm")])], () => ({
+      ok: true,
+      message: "usage",
+      prompt: "",
+      open_panel: "",
+    }));
+    const { value, calls } = io();
+    await useExtensionChatCommands().run("/qpm help", value);
+    expect(calls.order).toEqual(["echo", "reply:usage"]);
+  });
+
+  it("echoes once even when the answer is an error", async () => {
+    serve([entry("pkg", "Pkg", [cmd("qpm")])], () => {
+      throw new Error("boom");
+    });
+    const { value, calls } = io();
+    await useExtensionChatCommands().run("/qpm", value);
+    expect(calls.order).toEqual(["echo", "reply:FAILED qpm: boom"]);
+  });
+
+  it("echoes before the line that says the command is gone", async () => {
+    serve([entry("pkg", "Pkg", [cmd("qpm")])], () => {
+      throw new ApiError({ type: "not_found", code: "x", message: "x" }, 404);
+    });
+    const { value, calls } = io();
+    await useExtensionChatCommands().run("/qpm", value);
+    expect(calls.order).toEqual(["echo", "reply:GONE qpm"]);
+  });
+
+  it("does not echo a line that is not an extension command (the model gets it as is)", async () => {
+    serve([entry("pkg", "Pkg", [cmd("qpm")])]);
+    const { value, calls } = io();
+    expect(await useExtensionChatCommands().run("/nothing", value)).toBe(false);
+    expect(calls.echo).not.toHaveBeenCalled();
   });
 });
 

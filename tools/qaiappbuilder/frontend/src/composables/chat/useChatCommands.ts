@@ -846,6 +846,7 @@ export function useChatCommands() {
         const handled = await extensionCommands.run(raw, {
           tabId,
           conversationId: tab.conversationId ?? null,
+          echo: () => echoCommand(tabId, raw),
           reply: (text) => reply(tabId, text),
           sendPrompt,
           leaveBuiltInMode: () => store.setActiveMode(tabId, null),
@@ -854,7 +855,6 @@ export function useChatCommands() {
             failed: (name, error) => t("help.extensionCommandFailed", { name, error }),
           },
         });
-        if (handled) echoCommand(tabId, raw);
         return handled;
       }
     }
