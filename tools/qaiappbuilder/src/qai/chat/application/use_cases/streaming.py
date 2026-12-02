@@ -14954,6 +14954,13 @@ class StreamChatUseCase:
                 return
             args = tc_frame.payload.get("arguments") or {}
             if not isinstance(args, dict):
+                # e.g. the model emitted arguments that are not a JSON object:
+                # the spawn preflight then refuses the empty task - say why.
+                _log.warning(
+                    "subagent.spawn.arguments_not_object",
+                    conversation_id=conv.id.value,
+                    arguments_type=type(args).__name__,
+                )
                 args = {}
             spawn_request, extra = self._build_spawn_request_from_tool_call(
                 args=args,

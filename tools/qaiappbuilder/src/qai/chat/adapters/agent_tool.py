@@ -1108,6 +1108,10 @@ class AgentToolHandler:
         # Per-user-task ledger key (set by the main agent's spawn; propagated
         # to nested spawns). ``None`` → rounds are not attributed to a task.
         task_id: str | None = None,
+        # Spawn bridge handshake: called once this run's RUNNING session row is
+        # durable (and its stop flag registered), so the bridge hands out the
+        # handle - and the caller builds the card - only for a run that exists.
+        on_running_persisted: Callable[[], None] | None = None,
     ) -> AsyncIterator[SubAgentEvent]:
         """Run the sub-agent and yield SSE-shaped event dicts.
 
@@ -1183,6 +1187,12 @@ class AgentToolHandler:
         if not description:
             description = request.arguments.get("prompt", "")
         if not description:
+            _log.warning(
+                "chat.agent_tool.subagent_error",
+                reason="missing_description",
+                conversation_id=request.conversation_id.value,
+                argument_keys=sorted(request.arguments),
+            )
             yield {
                 "type": "subagent_error",
                 "index": agent_index,
@@ -1310,6 +1320,7 @@ class AgentToolHandler:
                 parent_consume_cancel_tool=parent_consume_cancel_tool,
                 preassigned_subagent_id=preassigned_subagent_id,
                 task_id=task_id,
+                on_running_persisted=on_running_persisted,
             ):
                 _publish(event)
                 yield event
@@ -1688,6 +1699,10 @@ class AgentToolHandler:
         parent_consume_cancel_tool: Callable[[str], bool] | None = None,
         preassigned_subagent_id: SubAgentSessionId | None = None,
         task_id: str | None = None,
+        # Spawn bridge handshake: called once this run's RUNNING session row is
+        # durable (and its stop flag registered), so the bridge hands out the
+        # handle - and the caller builds the card - only for a run that exists.
+        on_running_persisted: Callable[[], None] | None = None,
     ) -> AsyncIterator[SubAgentEvent]:
         """Run the sub-agent agentic loop and yield SSE events.
 
@@ -1995,6 +2010,11 @@ class AgentToolHandler:
                 "must be injected alongside ``subagent_abort_registry`` "
                 "(InMemorySubAgentAbortRegistry). See apps/api/_chat_di.py.",
             )
+        # The run now exists for the outside world: its RUNNING row is saved (or
+        # this is a resume / an unpersisted wiring, where there is nothing to
+        # wait for) and its stop flag is registered. Release the spawn bridge.
+        if on_running_persisted is not None:
+            on_running_persisted()
         # Fix 2 (immediate parent-Stop perception): a merged cooperative-abort
         # handle that fires when EITHER this sub-agent's own registry event is
         # set (standalone tab ⏹ / manual interrupt endpoint / the Fix-1 owner
