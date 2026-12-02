@@ -1,3 +1,7 @@
+# ---------------------------------------------------------------------
+# Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+# SPDX-License-Identifier: BSD-3-Clause
+# ---------------------------------------------------------------------
 """``AgentToolHandler`` must construct with the arguments the DI passes.
 
 Regression (release/3.2.1): ``_task_ledger`` was assigned in ``__init__`` but missing from
