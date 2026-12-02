@@ -5,16 +5,20 @@
 
 """Qualcomm Package Manager: query Qualcomm Software Center (QSC) from the chat.
 
-Two tools, both for the assistant:
+Tools for the assistant:
 
 * ``qpm_query``          read-only lookups (CRs, builds, releases, diffs, tools);
-* ``qpm_download_diff``  also writes a package to a folder on this computer.
+* ``qpm_download_diff``  also writes a package to a folder on this computer;
+* ``qpm_check_write``    checks a "add CRs to an ST" / "create a Standard Request" request
+                         against QSC and the baseline build. Changes nothing in QSC;
+* ``qpm_submit_write``   sends the request the last check of THIS conversation approved.
 
-Changing QSC (adding CRs to a request, creating a Standard Request) is **not** a tool.
-It lives in the "Submit SR" dialog: the user fills in the form, the dialog asks the
-extension to check it (``POST write/prepare``), shows the result, and only the user's
-click on Confirm sends ``POST write/confirm``. The assistant cannot reach those routes,
-so it can neither submit nor confirm anything.
+Changing QSC is a two-step path in both doors. In the chat: the assistant checks, shows the
+user the summary, and calls ``qpm_submit_write`` only after the user has answered "yes" in a
+later message. In the "Submit SR" dialog: the user fills in the form, the dialog asks the
+extension to check it (``POST write/prepare``) and only the user's click on Confirm sends
+``POST write/confirm``. Either way a write needs a passed check first, runs once, is never
+retried, and is refused if the check is older than the confirm gate's time limit.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ from .skills.st_skills import _handle_qsc_error
 
 _READ = frozenset({"read"})
 _DOWNLOAD = frozenset({"download"})
-_PREPARE = frozenset({"prepare"})  # reachable only from the Submit SR dialog's route
+_PREPARE = frozenset({"prepare"})  # the check step of a write (dialog route and qpm_check_write)
 
 _QUERY_DESCRIPTION = (
     "Read-only lookups in Qualcomm Software Center (QSC). Pick an `intent` and pass its "
@@ -205,6 +209,82 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     raise ExtensionError("Choose what to submit: add CRs to an SR, or create an SR.")
 
 
+_CHECK_DESCRIPTION = (
+    "Check a request to change QSC BEFORE anything is sent. Changes nothing in QSC. "
+    "kind=add_cr: add CRs to an existing ST (needs st_id, cr_ids, base_build). "
+    "kind=create_sr: create a Standard Request (needs sp, cr_ids, base_build; optional "
+    "comments, family). Use only values the user gave you; if one is missing, ask the user "
+    "and do not call this tool. st_id is the ST number, never a Standard Request ID. "
+    "Every CR must be Not Fixed in the baseline build. On success the result is a summary: "
+    "show it to the user and ask them to answer yes to submit. On failure report the reasons "
+    "word for word and ask what to change. Do not call qpm_submit_write in the same turn."
+)
+
+_SUBMIT_DESCRIPTION = (
+    "Send to QSC the request that the LAST qpm_check_write of this conversation approved. "
+    "Call it only after the user, in a message AFTER you showed them the check summary, "
+    "clearly said to submit (e.g. yes / confirm). Never call it in the same turn as the "
+    "check, never on your own initiative, and never because the user's first message asked "
+    "for the change. It is sent once and never retried: on an unknown outcome tell the user to "
+    "check QSC before trying again. Pass the user's confirming words in `user_reply`."
+)
+
+_CHECK_SCHEMA = _obj(
+    kind={"type": "string", "enum": ["add_cr", "create_sr"]},
+    st_id={"type": "integer", "description": "add_cr: the ST number (digits)."},
+    sp={"type": "string", "description": "create_sr: the software product."},
+    family={"type": "string", "description": "create_sr: optional product family."},
+    cr_ids={"type": "array", "items": {"type": "integer"}, "description": "The CR numbers."},
+    base_build={"type": "string", "description": "The baseline build the CRs are checked in."},
+    comments={"type": "string", "description": "create_sr: optional comments."},
+)
+_CHECK_SCHEMA["required"] = ["kind", "cr_ids", "base_build"]
+_SUBMIT_SCHEMA = _obj(
+    user_reply={"type": "string", "description": "The user's own words that confirm submitting."}
+)
+_SUBMIT_SCHEMA["required"] = ["user_reply"]
+
+#: conversation id -> the token of its last passed check. Only the newest check counts: a new
+#: check cancels the earlier one, so "submit" can never run something the user did not see last.
+_pending_by_conversation: dict[str, str] = {}
+
+
+def _check_write(call: ToolCall) -> str:
+    """``qpm_check_write``: validate, check against QSC, register the write. Sends nothing."""
+    conversation = str(call.conversation_id or "")
+    try:
+        intent, params = _write_params(dict(call.arguments))
+    except ExtensionError as exc:
+        return f"ERROR: {exc}"
+    previous = _pending_by_conversation.pop(conversation, "")
+    if previous:
+        confirm_gate.cancel(previous, conversation_id=conversation)
+    result = dispatcher.dispatch(
+        intent, allowed_groups=_PREPARE, conversation_id=conversation, **params
+    )
+    token = str((result.data or {}).get("confirm_token") or "") if result.ok else ""
+    log.info("chat write check intent=%s ok=%s ready=%s", intent, bool(result.ok), bool(token))
+    if not token:
+        return _text(result)
+    _pending_by_conversation[conversation] = token
+    return (
+        f"{_text(result)}\n\nCHECK PASSED. Nothing has been sent to QSC. Show the summary to "
+        "the user and ask whether to submit. Call qpm_submit_write only after they answer yes."
+    )
+
+
+def _submit_write(call: ToolCall) -> str:
+    """``qpm_submit_write``: run the last passed check of this conversation, once."""
+    conversation = str(call.conversation_id or "")
+    if not str(call.arguments.get("user_reply") or "").strip():
+        return "ERROR: Ask the user to confirm first; pass their words in user_reply."
+    token = _pending_by_conversation.pop(conversation, "")
+    if not token:
+        return "ERROR: There is no checked request to submit. Run qpm_check_write first."
+    log.info("chat write submit")
+    return _text(confirm_gate.execute(token, conversation_id=conversation))
+
+
 def _register_routes(ctx: ExtensionContext) -> None:
     """The routes behind the front-end dialogs (web/index.js).
 
@@ -355,6 +435,18 @@ def activate(ctx: ExtensionContext) -> None:
         qpm_download_diff,
         description=_DOWNLOAD_DESCRIPTION,
         parameters=_DOWNLOAD_SCHEMA,
+    )
+    ctx.register_tool(
+        "qpm_check_write",
+        _check_write,
+        description=_CHECK_DESCRIPTION,
+        parameters=_CHECK_SCHEMA,
+    )
+    ctx.register_tool(
+        "qpm_submit_write",
+        _submit_write,
+        description=_SUBMIT_DESCRIPTION,
+        parameters=_SUBMIT_SCHEMA,
     )
     _register_routes(ctx)
     ctx.register_action("test_connection", test_connection)

@@ -97,13 +97,46 @@ describe("Qualcomm Package Manager quick-start panel", () => {
     expect(title).toEqual({ en: "Get started", "zh-CN": "快速上手", "zh-TW": "快速上手" });
   });
 
-  it("no longer offers to change QSC from an example: that is the Submit SR dialog", async () => {
+  it("offers Add CRs to an ST and Create an SR, each asking for the details first", async () => {
     const { wrapper, api } = panel();
     await flushPromises();
-    expect(wrapper.text()).not.toContain("确认提交到 QSC");
-    expect(wrapper.text()).toContain("申请 CR 交付");
-    for (const ex of examples(wrapper)) await ex.trigger("click");
-    for (const call of api.sendPrompt.mock.calls) expect(String(call[0])).not.toMatch(/prepare|submit/i);
+    const text = wrapper.text();
+    expect(text).toContain("把 CR 添加到一个 ST");
+    expect(text).toContain("创建一个 Standard Request (SR)");
+    expect(text).toContain("你确认后才提交");
+    const find = (needle: string) => examples(wrapper).find((e: any) => e.text().includes(needle))!;
+    for (const [needle, must] of [
+      ["把 CR 添加到一个 ST", ["ST 编号", "CR 编号", "基线构建"]],
+      ["创建一个 Standard Request", ["软件产品", "CR 编号", "基线构建"]],
+    ] as const) {
+      api.sendPrompt.mockClear();
+      await find(needle).trigger("click");
+      const sent = String(api.sendPrompt.mock.calls[0][0]);
+      for (const word of must) expect(sent).toContain(word);
+      // the example only starts the conversation: check first, submit after an explicit yes
+      expect(sent).toContain("qpm_check_write");
+      expect(sent).toContain("确认");
+      expect(sent).not.toContain("qpm_submit_write");
+    }
+  });
+
+  it("words the two change examples in English too", async () => {
+    const { wrapper, api, locale } = panel();
+    locale.value = "en";
+    await flushPromises();
+    const sentFor = async (needle: string) => {
+      api.sendPrompt.mockClear();
+      const ex = examples(wrapper).find((e: any) => e.text().includes(needle))!;
+      await ex.trigger("click");
+      return String(api.sendPrompt.mock.calls[0][0]);
+    };
+    const add = await sentFor("Add CRs to an ST");
+    expect(add).toMatch(/ST number.*CR numbers.*baseline build/s);
+    expect(add).toContain("qpm_check_write");
+    const sr = await sentFor("Create a Standard Request");
+    expect(sr).toMatch(/software product.*CR numbers.*baseline build/s);
+    expect(sr).toContain("confirm");
+    expect(wrapper.text()).toContain("sent only after you confirm");
   });
 
   it("shows the flow, the official key steps and the examples without calling any model", async () => {
