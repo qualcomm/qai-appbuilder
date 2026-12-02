@@ -94,6 +94,7 @@ from qai.chat.infrastructure.message_sanitizer import (
     sanitize_tool_messages,
 )
 from qai.chat.infrastructure.model_param_resolver import (
+    CLOUD_UNSENT_SAMPLING_KEYS,
     ModelProfile,
     TUNABLE_KEYS,
     profile_from_config_params,
@@ -116,6 +117,38 @@ __all__ = [
 # recorded / read.  Matches the legacy ``_runtime_limits[model_id]
 # ["max_tokens_max"]`` shape now owned by ``RuntimeLimitStorePort``.
 _MAX_TOKENS_LIMIT_KEY = "max_tokens_max"
+
+#: Qwen3's soft switch: at the end of a user turn it turns thinking off for that reply. Read by the
+#: model's chat template, so it works whatever serves the model (no ``enable_thinking`` body field needed).
+NO_THINK_SWITCH = "/no_think"
+
+
+def append_no_think_switch(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return ``messages`` with ``/no_think`` appended to the LAST user message.
+
+    The message is copied, never mutated in place (callers pass the conversation history). A message
+    that already ends with the switch is left as is; with no user message the list is returned unchanged.
+    """
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            if content.rstrip().endswith(NO_THINK_SWITCH):
+                return messages
+            new_content: Any = (content.rstrip() + "\n\n" if content.strip() else "") + NO_THINK_SWITCH
+        elif isinstance(content, list):
+            texts = [p for p in content if isinstance(p, dict) and p.get("type") == "text"]
+            if texts and str(texts[-1].get("text", "")).rstrip().endswith(NO_THINK_SWITCH):
+                return messages
+            new_content = [*content, {"type": "text", "text": NO_THINK_SWITCH}]
+        else:
+            return messages
+        out = list(messages)
+        out[idx] = {**msg, "content": new_content}
+        return out
+    return messages
 
 
 _log = get_logger(__name__)
@@ -2690,6 +2723,10 @@ class HttpOpenAICompatibleLLMStream:
         if flatten_flag:
             messages = flatten_tool_calls_without_signature(messages)
 
+        # Qwen thinking off (set by ProviderRoutingLLMStream from params.thinking.enabled: false).
+        if bool(extra.pop("__no_think__", False)):
+            messages = append_no_think_switch(messages)
+
         # Anthropic prompt-cache stable-prefix boundary (改动2b): the
         # ``StreamChatUseCase`` maintains a per-conversation MONOTONIC
         # tool-output aging boundary and forwards the COUNT of oldest frozen
@@ -2780,6 +2817,15 @@ class HttpOpenAICompatibleLLMStream:
                     )
 
         payload.update(resolved)
+
+        # Cloud models never get temperature / top_p (product decision): many
+        # current models reject a non-default value (400) or ignore it, and the
+        # per-model toggles were removed from the UI. The service's own
+        # defaults apply. max_tokens is unaffected. Local models keep both.
+        # (Peek, not pop: ``__is_local_model__`` is consumed just below.)
+        if not bool(extra.get("__is_local_model__", False)):
+            for _key in CLOUD_UNSENT_SAMPLING_KEYS:
+                payload.pop(_key, None)
 
         # ---- 3b. Cloud-path tool advertisement (PR-fix-cloud-tools). ----
         # When the streaming use case has populated ``extra["tools_schemas"]``

@@ -192,6 +192,39 @@ def _thought_signature_required(
     return _is_vertex_gemini_family(*model_ids)
 
 
+#: Qwen models whose thinking can be switched off per request (Qwen3 hybrid thinking). The thinking-only
+#: variants (QwQ / QVQ / "...-thinking") always reason and are excluded - same split as the
+#: ``qwen_reasoner`` / ``qwen`` families in ``qai.chat.domain.model_profiles``.
+_QWEN_RE = re.compile(r"qwen", re.I)
+_QWEN_THINKING_ONLY_RE = re.compile(r"qwq|qvq|qwen.*think", re.I)
+
+
+def is_qwen_thinking_switchable(*model_ids: str | None) -> bool:
+    """True when any id names a Qwen model whose thinking can be turned off."""
+    ids = [m for m in model_ids if m]
+    return any(_QWEN_RE.search(m) for m in ids) and not any(
+        _QWEN_THINKING_ONLY_RE.search(m) for m in ids
+    )
+
+
+def _qwen_thinking_disabled(
+    model_params: dict[str, Any] | None,
+    *model_ids: str | None,
+) -> bool:
+    """True when this request must switch Qwen thinking OFF.
+
+    Only an explicit ``params.thinking.enabled: false`` (the cloud-model panel's toggle) does it; absent,
+    thinking stays on (the model's own default). Ignored for non-Qwen / thinking-only models.
+    """
+    if not is_qwen_thinking_switchable(*model_ids):
+        return False
+    if isinstance(model_params, dict):
+        th = model_params.get("thinking")
+        if isinstance(th, dict) and th.get("enabled") is False:
+            return True
+    return False
+
+
 # QGenie's dual-bucket metering lives in the platform shared kernel
 # (``qai.platform.qgenie_user_agent``): the host gate, the stored-preference
 # read and the outbound UA are needed by callers in two bounded contexts
@@ -605,6 +638,13 @@ class ProviderRoutingLLMStream:
             model_params, resolved.model_id, resolved.api_model_id
         ):
             merged_extra["__flatten_no_signature__"] = True
+        # Qwen3 hybrid thinking switched off for this model (cloud-model panel toggle,
+        # ``params.thinking.enabled: false``): the transport appends the "/no_think" soft switch to the
+        # last user message. Works on any serving stack because the model's chat template reads it.
+        if _qwen_thinking_disabled(
+            model_params, resolved.model_id, resolved.api_model_id
+        ):
+            merged_extra["__no_think__"] = True
         # QGenie meters each request into one of two independent quota buckets
         # and picks the bucket from the outbound ``User-Agent`` alone. Thread
         # the user's chosen bucket so the transport can set that header.
