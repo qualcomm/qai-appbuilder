@@ -28,7 +28,12 @@ Instead of opening the Extension menu you can type, in any conversation:
 | `/qpm` | Selects Package Manager and opens **Get started** |
 | `/qpm settings` | Selects it and opens **Settings** (API key, user ID) |
 | `/qpm submit` | Selects it and opens **Request CR delivery** |
+| `/qpm guide` | Same as `/qpm` |
 | `/qpm help` | Shows this list in the chat; opens nothing |
+
+While you type, a hint list above the box shows the matching commands. After `/qpm ` it lists these
+four words (`settings`, `submit`, `guide`, `help`); Tab or Enter fills one in. They are declared as
+`subcommands` in `extension.json` and must match what `open_qpm` understands (a test checks it).
 
 Selecting the extension this way is the same as picking it from the menu: this tab is in
 Package Manager mode, so the extension's prompt is added to the turns that follow, until you

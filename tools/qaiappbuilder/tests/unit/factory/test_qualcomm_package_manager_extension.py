@@ -1791,6 +1791,20 @@ def qpm(world, arg: str = "", lang: str = "en"):
     return asyncio.run(run_action(decl, handler, {}, arg=arg, lang=lang))
 
 
+def test_every_subcommand_the_input_hint_offers_is_understood_by_open_qpm(world) -> None:
+    """The hint is declared in extension.json, the meaning lives in code: keep them in step."""
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    (command,) = entry["commands"]
+    names = [s["name"] for s in command["subcommands"]]
+    assert names == ["settings", "submit", "guide", "help"]
+    for name in names:
+        result = qpm(world, name)
+        assert result.ok is True, name  # not "unknown option"
+        assert result.open_panel or name == "help", name
+    for s in command["subcommands"]:
+        assert set(s["descriptions"]) == {"en", "zh-CN", "zh-TW"}, s["name"]
+
+
 def test_qpm_is_a_command_without_a_toolbar_button(world) -> None:
     (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
     (command,) = entry["commands"]

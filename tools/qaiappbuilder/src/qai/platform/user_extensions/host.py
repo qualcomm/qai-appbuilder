@@ -1165,6 +1165,14 @@ class UserExtensionHost:
                             "action": c.action,
                             "description": c.description,
                             "descriptions": dict(c.descriptions),
+                            "subcommands": [
+                                {
+                                    "name": s.name,
+                                    "description": s.description,
+                                    "descriptions": dict(s.descriptions),
+                                }
+                                for s in c.subcommands
+                            ],
                         }
                         for c in manifest.ui.commands
                         if c.action in handled and owners.get(c.name) == status.name

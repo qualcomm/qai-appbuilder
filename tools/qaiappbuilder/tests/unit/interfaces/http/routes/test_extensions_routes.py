@@ -496,6 +496,7 @@ def test_a_slash_command_is_listed_and_runs_through_the_action_route(env) -> Non
             "action": "hello",
             "description": "Say hello",
             "descriptions": {"en": "Say hello", "zh-CN": "hi"},
+            "subcommands": [],
         }
     ]
     r = env.client.post(

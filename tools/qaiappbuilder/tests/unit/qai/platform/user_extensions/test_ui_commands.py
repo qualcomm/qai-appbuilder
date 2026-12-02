@@ -100,6 +100,36 @@ def test_a_bad_command_is_refused(commands: Any, match: str) -> None:
         _parse(commands)
 
 
+def _sub(name: Any = "go", description: Any = "Go") -> dict[str, Any]:
+    return {"name": name, "description": description}
+
+
+@pytest.mark.parametrize(
+    ("subs", "match"),
+    [
+        ({}, "must be an array"),
+        ([_sub(name="Go")], "must match"),
+        ([_sub(name="a b")], "must match"),
+        ([_sub(name="-x")], "must match"),
+        ([_sub(name="x" * 25)], "must match"),
+        ([_sub(), _sub()], "declared twice"),
+        ([{"name": "go"}], "'description'"),
+        ([{**_sub(), "action": "hello"}], "action"),
+        ([_sub(name=f"s{i}") for i in range(13)], "at most 12"),
+    ],
+)
+def test_a_bad_subcommand_is_refused(subs: Any, match: str) -> None:
+    with pytest.raises(ManifestError, match=match):
+        _parse([{**cmd(), "subcommands": subs}])
+
+
+def test_a_subcommand_may_start_with_a_digit_and_is_optional() -> None:
+    m = _parse([{**cmd(), "subcommands": [_sub(name="2fa")]}, cmd(name="other")])
+    assert m.ui is not None
+    assert [s.name for s in m.ui.commands[0].subcommands] == ["2fa"]
+    assert m.ui.commands[1].subcommands == ()
+
+
 @pytest.mark.parametrize("name", sorted(RESERVED_COMMAND_NAMES))
 def test_a_built_in_command_name_cannot_be_declared(name: str) -> None:
     with pytest.raises(ManifestError, match="built-in chat command"):
@@ -151,8 +181,29 @@ def test_a_loaded_extension_lists_its_commands(make_ext, new_host) -> None:
             "action": "hello",
             "description": "Say hello",
             "descriptions": {"en": "Say hello", "zh-CN": "x"},
+            "subcommands": [],
         }
     ]
+
+
+def test_subcommands_are_listed_in_order_with_per_language_descriptions(
+    make_ext, new_host
+) -> None:
+    subs = [
+        {"name": "settings", "description": {"en": "Open settings", "zh-CN": "打开设置"}},
+        {"name": "help", "description": "Usage"},
+    ]
+    _ext(make_ext, "demo-ext", [{**cmd(), "subcommands": subs}])
+    host = new_host()
+    host.load_all()
+    (c,) = host.ui_entries()[0]["commands"]
+    assert [s["name"] for s in c["subcommands"]] == ["settings", "help"]
+    assert c["subcommands"][0] == {
+        "name": "settings",
+        "description": "Open settings",
+        "descriptions": {"en": "Open settings", "zh-CN": "打开设置"},
+    }
+    assert c["subcommands"][1]["descriptions"] == {}
 
 
 def _command_only_ext(make_ext, flag: Any = True) -> None:

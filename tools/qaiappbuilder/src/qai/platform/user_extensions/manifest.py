@@ -71,6 +71,7 @@ __all__ = [
     "RouteDeclaration",
     "SettingDeclaration",
     "SkillsDeclaration",
+    "SubcommandDeclaration",
     "ToolDeclaration",
     "UiDeclaration",
     "load_manifest",
@@ -123,7 +124,13 @@ _ROUTE_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(
 _MAX_ROUTES: Final[int] = 32
 _ROUTE_PATH_MAX: Final[int] = 200
 _UI_KEYS: Final[frozenset[str]] = frozenset({"label", "icon", "actions", "module", "commands"})
-_COMMAND_KEYS: Final[frozenset[str]] = frozenset({"name", "description", "action"})
+_COMMAND_KEYS: Final[frozenset[str]] = frozenset(
+    {"name", "description", "action", "subcommands"}
+)
+_SUBCOMMAND_KEYS: Final[frozenset[str]] = frozenset({"name", "description"})
+#: The word typed after ``/name``: shown as a hint only, so any short word without spaces.
+_SUBCOMMAND_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+_MAX_SUBCOMMANDS: Final[int] = 12
 #: ``/<name>`` in the chat box: lowercase letters, digits, ``_``, ``-``; starts with a letter.
 _COMMAND_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
 _MAX_COMMANDS: Final[int] = 8
@@ -302,6 +309,20 @@ class ActionDeclaration:
 
 
 @dataclass(frozen=True, slots=True)
+class SubcommandDeclaration:
+    """One ``ui.commands[].subcommands[]`` entry: a word offered after ``/name `` in the chat box.
+
+    A hint only. The action still receives the whole text as ``ActionCall.arg`` and decides
+    what it means; a user may type something that is not listed.
+    """
+
+    name: str
+    description: str = ""
+    #: ``{locale: text}`` when the manifest gave one per language, else empty.
+    descriptions: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class CommandDeclaration:
     """One ``ui.commands[]`` entry: ``/<name> [text]`` in the chat box runs ``action``.
 
@@ -316,6 +337,8 @@ class CommandDeclaration:
     description: str = ""
     #: ``{locale: text}`` when the manifest gave one per language, else empty.
     descriptions: Mapping[str, str] = field(default_factory=dict)
+    #: Words offered after the command name (a hint for the chat box).
+    subcommands: tuple[SubcommandDeclaration, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,6 +670,35 @@ def _parse_commands(raw: Any, actions: list[ActionDeclaration]) -> tuple[Command
                 name=name,
                 action=action_id,
                 description=_text(entry["description"], label=f"{where}.description"),
+                descriptions=_texts(entry["description"]),
+                subcommands=_parse_subcommands(entry.get("subcommands", []), where),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_subcommands(raw: Any, where: str) -> tuple[SubcommandDeclaration, ...]:
+    """``ui.commands[].subcommands[]``: names and descriptions, nothing that runs."""
+    where = f"{where}.subcommands"
+    if not isinstance(raw, list):
+        raise ManifestError(f"{where} must be an array")
+    if len(raw) > _MAX_SUBCOMMANDS:
+        raise ManifestError(f"{where}: at most {_MAX_SUBCOMMANDS} subcommands")
+    out: list[SubcommandDeclaration] = []
+    for index, item in enumerate(raw):
+        here = f"{where}[{index}]"
+        entry = _object(item, here)
+        _known_keys(entry, _SUBCOMMAND_KEYS, where=here)
+        _require(entry, ("name", "description"), where=here)
+        name = entry["name"]
+        if not isinstance(name, str) or not _SUBCOMMAND_NAME_RE.match(name):
+            raise ManifestError(f"{here}.name {name!r} must match ^[a-z0-9][a-z0-9_-]{{0,23}}$")
+        if any(s.name == name for s in out):
+            raise ManifestError(f"{here}.name {name!r} is declared twice")
+        out.append(
+            SubcommandDeclaration(
+                name=name,
+                description=_text(entry["description"], label=f"{here}.description"),
                 descriptions=_texts(entry["description"]),
             )
         )

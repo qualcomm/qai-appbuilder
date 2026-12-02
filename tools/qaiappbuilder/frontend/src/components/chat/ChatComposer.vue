@@ -108,6 +108,8 @@ import ComposerPendingImages from "./composer/ComposerPendingImages.vue";
 import ComposerLightbox from "./composer/ComposerLightbox.vue";
 import DiscussionPanel from "./DiscussionPanel.vue";
 import MentionAutocomplete from "./MentionAutocomplete.vue";
+import SlashCommandMenu from "./SlashCommandMenu.vue";
+import { useSlashCommandMenu } from "@/composables/chat/useSlashCommandMenu";
 import {
   discussionColorToken,
   type DiscussionParticipant,
@@ -805,6 +807,59 @@ const mentionRoster = computed<MentionCandidate[]>(() => {
 });
 const mention = useMentionAutocomplete(mentionRoster);
 
+// `/` hint popover: lists commands, narrows as the user types, then lists the subcommands. A hint
+// only; the text is run by useChatCommands as always. Closed while the @mention popover is open.
+const slash = useSlashCommandMenu();
+const slashOpen = computed(() => slash.open.value && !mention.open.value);
+const slashItems = computed(() => slash.items.value);
+const slashActiveIndex = computed(() => slash.activeIndex.value);
+const slashHeading = computed(() =>
+  text.value.slice(1).includes(" ") ? t("help.menuSubcommands") : t("help.menuCommands"),
+);
+
+function refreshSlash(): void {
+  const ta = textareaEl.value;
+  slash.update(text.value, ta?.selectionStart ?? text.value.length);
+}
+// Also follows changes the user did not type (cleared after send, history recall, a prompt set by
+// an extension), so the popover never stays open over a text that is gone.
+watch(text, refreshSlash);
+
+/** Apply the highlighted row to the textarea, then show what comes next (its subcommands). */
+function acceptSlash(): void {
+  const result = slash.accept();
+  if (result === null) return;
+  text.value = result.text;
+  void nextTick(() => {
+    const el = textareaEl.value;
+    if (el !== null) {
+      el.focus();
+      el.setSelectionRange(result.caret, result.caret);
+    }
+    refreshSlash();
+    autoResize();
+  });
+}
+
+function onSlashPick(idx: number): void {
+  slash.setActive(idx);
+  acceptSlash();
+}
+
+/**
+ * Keyboard wedge for the `/` popover. Arrows move, Tab accepts, Esc closes. Enter accepts too,
+ * EXCEPT when the line already is the complete highlighted command (`/help`): then it falls through
+ * and sends. Never acts during IME composition, and leaves Shift/Ctrl/Meta+Enter alone.
+ */
+function onSlashKeydown(ev: KeyboardEvent): boolean {
+  if (mention.open.value) return false; // the @mention popover has the keys
+  const action = slash.onKey(ev); // the rules are in useSlashCommandMenu (and tested there)
+  if (action === null) return false;
+  ev.preventDefault();
+  if (action === "accept") acceptSlash();
+  return true;
+}
+
 /** Inspect the textarea's current value + caret. Called from `@input`. */
 function refreshMention(): void {
   if (!discussionActive.value) {
@@ -895,6 +950,7 @@ function onMentionPick(idx: number): void {
  */
 function onComposerKeydown(ev: KeyboardEvent): void {
   if (onMentionKeydown(ev)) return;
+  if (onSlashKeydown(ev)) return;
   if (onRecallKeydown(ev)) return;
   onKeydown(ev);
 }
@@ -977,6 +1033,7 @@ function applyRecalled(value: string, caretHint: "start" | "end"): void {
 /** Composite input handler: refresh mention scan, then auto-resize. */
 function onComposerInput(): void {
   refreshMention();
+  refreshSlash();
   autoResize();
 }
 
@@ -1938,9 +1995,19 @@ const {
             @input="onComposerInput"
             @compositionend="autoResize"
             @paste="handlePaste"
-            @blur="mention.close()"
-            @click="refreshMention"
+            @blur="mention.close(); slash.close()"
+            @click="refreshMention(); refreshSlash()"
+            @keyup.left="refreshSlash"
+            @keyup.right="refreshSlash"
           ></textarea>
+          <SlashCommandMenu
+            :open="slashOpen"
+            :items="slashItems"
+            :active-index="slashActiveIndex"
+            :heading="slashHeading"
+            @pick="onSlashPick"
+            @hover="slash.setActive"
+          />
           <!-- @mention autocomplete popover (discussion mode only).
                Anchored to the textarea wrapper above so it sits directly
                above the textarea. Renders nothing when discussion mode is

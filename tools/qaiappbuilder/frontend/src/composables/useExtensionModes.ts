@@ -59,6 +59,8 @@ export interface ExtensionUiCommand {
   description: string;
   /** One text per UI locale, when the manifest gave them (else absent / empty). */
   descriptions?: Record<string, string>;
+  /** Words offered after the name in the input hint (`/name <word>`); a hint only. */
+  subcommands?: { name: string; description: string; descriptions?: Record<string, string> }[];
 }
 
 export interface ExtensionUiEntry {
