@@ -1903,6 +1903,7 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     std::vector<std::string> configured_extra_args;
     int configured_moe_cpu_layers = -1;
     int configured_moe_safety_mib = -1;
+    std::string configured_moe_placement;
     try
     {
         const std::string &config_path = model_config_.i_model_config_.get_config_path();
@@ -1933,6 +1934,10 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                     if (moe_block.contains("safety_mib") && moe_block["safety_mib"].is_number_integer())
                     {
                         configured_moe_safety_mib = moe_block["safety_mib"].get<int>();
+                    }
+                    if (moe_block.contains("placement") && moe_block["placement"].is_string())
+                    {
+                        configured_moe_placement = moe_block["placement"].get<std::string>();
                     }
                 }
                 if (llama_block.contains("extra_args") && llama_block["extra_args"].is_array())
@@ -2264,12 +2269,25 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                                   << (configured_n_batch > 0 || configured_n_ubatch > 0 ? " (from config llama block)" : " (defaults)")
                                   << std::endl;
     int moe_n_cpu_moe = -1;
+    int moe_whole_layer_ngl = -1;
     if (device != "cpu" && !want_npu && !speculative_requested && accelerators.size() == 1 &&
         !llama_moe::UserOverridesPlacement(configured_extra_args))
     {
         moe_n_cpu_moe = PlanMoeCpuLayers(gguf_path, n_ctx, n_ubatch, configured_moe_cpu_layers,
                                          configured_moe_safety_mib, draft_free_requested && spec_mode.mtp,
                                          llama_spec::DraftFreeNMax(draft_config.spec_draft_n_max));
+        if (llama_moe::IsWholeLayerMode(configured_moe_placement))
+        {
+            const uint32_t file_blocks = llama_speculative::ReadGgufBlockCount(gguf_path);
+            moe_whole_layer_ngl = llama_moe::WholeLayerGpuLayers(file_blocks, moe_n_cpu_moe);
+            My_Log{My_Log::Level::kWarning}
+                << "[MoePlacement] placement=layers n_cpu_moe=" << moe_n_cpu_moe << " file_blocks=" << file_blocks
+                << (moe_whole_layer_ngl > 0
+                        ? " -> whole layers on CPU: -ngl " + std::to_string(moe_whole_layer_ngl) +
+                              ", CPU extra buffer types (repack/KleidiAI) enabled"
+                        : std::string(" -> nothing to move off the GPU, placement unchanged"))
+                << std::endl;
+        }
     }
     if (device == "cpu")
     {
@@ -2323,12 +2341,21 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                     << n_gpu_layers << ")" << std::endl;
             }
         }
+        if (moe_whole_layer_ngl > 0)
+        {
+            n_gpu_layers = moe_whole_layer_ngl;
+        }
         arg_strings.insert(arg_strings.end(), {"--device", accelerator_list, "-ngl", std::to_string(n_gpu_layers)});
         if (!tensor_split.empty())
         {
             arg_strings.insert(arg_strings.end(), {"-ts", tensor_split});
         }
-        arg_strings.insert(arg_strings.end(), {"--load-mode", "none", "--no-repack", "--no-host"});
+        arg_strings.insert(arg_strings.end(), {"--load-mode", "none"});
+        if (moe_whole_layer_ngl <= 0)
+        {
+            arg_strings.emplace_back("--no-repack");
+        }
+        arg_strings.emplace_back("--no-host");
     }
     else if (LlamaCppHasHtpDevice())
     {
@@ -2361,7 +2388,7 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
             }
         }
     }
-    if (moe_n_cpu_moe > 0)
+    if (moe_n_cpu_moe > 0 && moe_whole_layer_ngl <= 0)
     {
         arg_strings.insert(arg_strings.end(), {"--n-cpu-moe", std::to_string(moe_n_cpu_moe)});
     }

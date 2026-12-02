@@ -72,7 +72,11 @@ $mutants = @(
     @{ Name = "mtp_rs_not_scaled"; Find = "in.rs_bytes += in.rs_bytes * rollback_rows;"; Replace = "in.rs_bytes += 0;" },
     @{ Name = "mtp_kv_not_added"; Find = "in.kv_bytes += in.kv_bytes / kMtpKvFractionDivisor;"; Replace = "in.kv_bytes += 0;" },
     @{ Name = "mtp_compute_not_added"; Find = "in.compute_bytes += in.compute_bytes / kMtpComputeFractionDivisor;"; Replace = "in.compute_bytes += 0;" },
-    @{ Name = "mtp_negative_n_wraps"; Find = "draft_n_max > 0 ? static_cast<uint64_t>(draft_n_max) : 0"; Replace = "static_cast<uint64_t>(draft_n_max)" }
+    @{ Name = "mtp_negative_n_wraps"; Find = "draft_n_max > 0 ? static_cast<uint64_t>(draft_n_max) : 0"; Replace = "static_cast<uint64_t>(draft_n_max)" },
+    @{ Name = "whole_layer_ngl_off_by_one"; Find = "return static_cast<int>(file_block_count) + 1 - n_cpu_moe;"; Replace = "return static_cast<int>(file_block_count) - n_cpu_moe;" },
+    @{ Name = "whole_layer_block_count_not_guarded"; Find = "if (n_cpu_moe <= 0 || static_cast<uint32_t>(n_cpu_moe) >= file_block_count)"; Replace = "if (n_cpu_moe <= 0)" },
+    @{ Name = "whole_layer_zero_n_applied"; Find = "if (n_cpu_moe <= 0 || static_cast<uint32_t>(n_cpu_moe) >= file_block_count)"; Replace = "if (n_cpu_moe < 0 || static_cast<uint32_t>(n_cpu_moe) >= file_block_count)" },
+    @{ Name = "whole_layer_mode_always_on"; Find = 'return mode == "layers";'; Replace = "return true;" }
 )
 
 $original = [IO.File]::ReadAllText($source)

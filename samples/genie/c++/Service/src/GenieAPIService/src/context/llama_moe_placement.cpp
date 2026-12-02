@@ -234,6 +234,20 @@ bool UserOverridesPlacement(const std::vector<std::string> &extra_args)
     return false;
 }
 
+bool IsWholeLayerMode(const std::string &mode)
+{
+    return mode == "layers";
+}
+
+int WholeLayerGpuLayers(uint32_t file_block_count, int n_cpu_moe)
+{
+    if (n_cpu_moe <= 0 || static_cast<uint32_t>(n_cpu_moe) >= file_block_count)
+    {
+        return -1;
+    }
+    return static_cast<int>(file_block_count) + 1 - n_cpu_moe;
+}
+
 std::string DescribeLedger(const Inputs &in, const Result &result)
 {
     std::string text = "[MoePlacement] layers=" + std::to_string(in.n_layers) +

@@ -484,6 +484,54 @@ void TestMtpLedgerTerms()
     Check(r_explicit.ok && r_explicit.n_cpu_moe == 13 && r_explicit.reason == "explicit_over_budget",
           "explicit N=13 with MTP is flagged over budget", Describe(explicit_in, r_explicit));
 }
+
+int FirstGpuLayer(uint32_t file_block_count, int n_gpu_layers)
+{
+    const int start = static_cast<int>(file_block_count) + 1 - n_gpu_layers;
+    return start > 0 ? start : 0;
+}
+
+void TestWholeLayerPlacement()
+{
+    const llama_moe::Result r = llama_moe::PlanCpuMoe(OrnithInputs());
+    Check(r.ok && r.n_cpu_moe == 13, "whole layer: planner N is 13", Describe(OrnithInputs(), r));
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, r.n_cpu_moe) == 29,
+          "whole layer: N=13 on 41 file blocks gives ngl 29 (the old -ngl 29 layout)");
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, 14) == 28, "whole layer: N=14 gives ngl 28");
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithLayers, 14) == 27,
+          "whole layer: the formula follows the block count it is given");
+
+    bool every_n_keeps_exactly_n_layers_on_cpu = true;
+    for (int n = 1; n < static_cast<int>(kOrnithFileBlocks); ++n)
+    {
+        const int ngl = llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, n);
+        if (ngl <= 0 || FirstGpuLayer(kOrnithFileBlocks, ngl) != n)
+        {
+            every_n_keeps_exactly_n_layers_on_cpu = false;
+        }
+    }
+    Check(every_n_keeps_exactly_n_layers_on_cpu,
+          "whole layer: llama.cpp's first GPU layer (n_layer_all + 1 - ngl) equals N for every N");
+
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, 0) == -1, "whole layer: N=0 means all on GPU, not applicable");
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, -1) == -1, "whole layer: negative N not applicable");
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, static_cast<int>(kOrnithFileBlocks)) == -1,
+          "whole layer: N equal to the block count not applicable");
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, static_cast<int>(kOrnithFileBlocks) + 5) == -1,
+          "whole layer: N above the block count not applicable");
+    Check(llama_moe::WholeLayerGpuLayers(kOrnithFileBlocks, static_cast<int>(kOrnithFileBlocks) - 1) == 2,
+          "whole layer: N one below the block count keeps two GPU slots");
+    Check(llama_moe::WholeLayerGpuLayers(0, 3) == -1, "whole layer: unknown block count not applicable");
+}
+
+void TestPlacementMode()
+{
+    Check(llama_moe::IsWholeLayerMode("layers"), "mode layers is whole layer");
+    Check(!llama_moe::IsWholeLayerMode("experts"), "mode experts is the default");
+    Check(!llama_moe::IsWholeLayerMode(""), "empty mode is the default");
+    Check(!llama_moe::IsWholeLayerMode("Layers"), "mode is case sensitive");
+    Check(!llama_moe::IsWholeLayerMode("layer"), "unknown mode is the default");
+}
 }
 
 int main()
@@ -504,6 +552,8 @@ int main()
     TestUserOverrides();
     TestLedgerText();
     TestMtpLedgerTerms();
+    TestWholeLayerPlacement();
+    TestPlacementMode();
     std::cout << g_total << " checks, " << g_failures << " failures\n";
     return g_failures == 0 ? 0 : 1;
 }

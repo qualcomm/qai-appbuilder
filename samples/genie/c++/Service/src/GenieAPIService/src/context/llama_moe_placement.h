@@ -72,6 +72,10 @@ bool ParseRoutedExpertTensor(const std::string &tensor_name, uint32_t *layer_out
 
 bool UserOverridesPlacement(const std::vector<std::string> &extra_args);
 
+bool IsWholeLayerMode(const std::string &mode);
+
+int WholeLayerGpuLayers(uint32_t file_block_count, int n_cpu_moe);
+
 std::string DescribeLedger(const Inputs &in, const Result &result);
 }
 
