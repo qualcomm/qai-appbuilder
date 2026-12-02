@@ -176,6 +176,7 @@ import { useChatTransports } from "@/composables/chat/useChatTransports";
 // gains no separate chunk (Rollup "dynamic import will not move module into
 // another chunk" warning). It has no import back to this store, so no cycle.
 import { useChatControlChannel } from "@/composables/chat/useChatControlChannel";
+import { isSubAgentGoneError } from "@/utils/subAgentGone";
 // Turn-commit builders (done / abort → committed ChatMessage) — ARCH-1.
 import {
   buildConfirmDoneMessages,
@@ -543,6 +544,28 @@ const BGP_TERMINAL_STATUSES = new Set<string>(["exited", "failed", "stopped"]);
  * (drained set) and by `reset()` so specs start disarmed.
  */
 let _subAgentReconcileTimer: number | null = null;
+
+/**
+ * A card whose sub-agent session does not exist (every GET answers 404
+ * `chat.sub_agent_session_not_found`) is settled as `error` - but only after
+ * {@link SUBAGENT_GONE_STREAK} 404s in a row AND {@link SUBAGENT_GONE_GRACE_MS}
+ * since the poll first saw the id. The grace matters: the internal edition
+ * settled after 2 x 404 and then showed runs that worked as failed, because a
+ * card can reach the UI ~1.5 s before its session row. The backend now holds the
+ * spawn handle until that row is written, so this rule mainly clears cards left
+ * by older builds (restored from history) and the rare slow / failed save.
+ * Any non-404 answer resets the streak; network errors never settle a card.
+ */
+const SUBAGENT_GONE_STREAK = 3;
+const SUBAGENT_GONE_GRACE_MS = 30_000;
+/** After settling a card as gone, re-check it slowly so a late session row
+ *  (a run that DID start) brings the card back to life. */
+const SUBAGENT_GONE_RECHECK_MS = 30_000;
+const SUBAGENT_GONE_RECHECK_MAX = 10;
+/** Per sub-agent id: when the reconcile poll first saw it, and the current 404 streak. */
+const _subAgentGoneWatch = new Map<string, { firstSeenAt: number; streak: number }>();
+/** Pending slow re-check timers, keyed by sub-agent id. */
+const _subAgentGoneRecheck = new Map<string, number>();
 
 /**
  * Persistence key for a SUB-agent tab's session tool / SKILL override.
@@ -4263,6 +4286,11 @@ export const useChatTabsStore = defineStore("chatTabs", {
       const { apiJson } = await import("@/api");
       await Promise.all(
         [...ids].map(async (sid) => {
+          let watch = _subAgentGoneWatch.get(sid);
+          if (watch === undefined) {
+            watch = { firstSeenAt: Date.now(), streak: 0 };
+            _subAgentGoneWatch.set(sid, watch);
+          }
           let status: string;
           try {
             const detail = await apiJson<{ status?: string }>(
@@ -4270,9 +4298,25 @@ export const useChatTabsStore = defineStore("chatTabs", {
               `/api/chat/subagents/${encodeURIComponent(sid)}`,
             );
             status = typeof detail.status === "string" ? detail.status : "";
-          } catch {
-            // Truth unavailable (offline / 404 on an unpersisted spawn) — keep
-            // the card live rather than inventing a terminal state.
+            _subAgentGoneWatch.delete(sid);
+          } catch (err) {
+            if (!isSubAgentGoneError(err)) {
+              // Truth unavailable (offline / 5xx) - keep the card live rather
+              // than inventing a terminal state; this is not a 404 streak.
+              watch.streak = 0;
+              return;
+            }
+            // The session does not exist. Settle only once that is the
+            // sustained answer (see SUBAGENT_GONE_STREAK / _GRACE_MS).
+            watch.streak += 1;
+            if (
+              watch.streak >= SUBAGENT_GONE_STREAK &&
+              Date.now() - watch.firstSeenAt >= SUBAGENT_GONE_GRACE_MS
+            ) {
+              _subAgentGoneWatch.delete(sid);
+              this._settleInlineSubAgentBlocks(sid, "error");
+              this._scheduleSubAgentGoneRecheck(sid, 1);
+            }
             return;
           }
           // Non-terminal per the backend enum: still genuinely working, or
@@ -4288,6 +4332,79 @@ export const useChatTabsStore = defineStore("chatTabs", {
           );
         }),
       );
+    },
+
+    /**
+     * Slow re-check of a card settled as gone (404). A session that appears
+     * after all (the run DID start, its row was just late) revives the card;
+     * a terminal status settles it properly; otherwise retry up to
+     * {@link SUBAGENT_GONE_RECHECK_MAX} times, then stop.
+     */
+    _scheduleSubAgentGoneRecheck(subagentId: string, attempt: number): void {
+      if (typeof window === "undefined" || typeof window.setTimeout !== "function") return;
+      if (attempt > SUBAGENT_GONE_RECHECK_MAX) return;
+      const prev = _subAgentGoneRecheck.get(subagentId);
+      if (prev !== undefined) window.clearTimeout(prev);
+      const handle = window.setTimeout(() => {
+        _subAgentGoneRecheck.delete(subagentId);
+        void (async () => {
+          const { apiJson } = await import("@/api");
+          let status: string;
+          try {
+            const detail = await apiJson<{ status?: string }>(
+              "GET",
+              `/api/chat/subagents/${encodeURIComponent(subagentId)}`,
+            );
+            status = typeof detail.status === "string" ? detail.status : "";
+          } catch {
+            this._scheduleSubAgentGoneRecheck(subagentId, attempt + 1);
+            return;
+          }
+          if (status === "" || status === "running" || status === "user_owned") {
+            this._reviveInlineSubAgentBlocks(subagentId);
+          } else if (status === "done") {
+            this._reviveInlineSubAgentBlocks(subagentId);
+            this._settleInlineSubAgentBlocks(subagentId, "done");
+          }
+        })();
+      }, SUBAGENT_GONE_RECHECK_MS);
+      _subAgentGoneRecheck.set(subagentId, handle);
+    },
+
+    /**
+     * Undo a gone-settle: the card's `error` (set by the 404 rule) goes back to
+     * `background` and the id back into its tab's live set, so the regular
+     * reconcile poll tracks it again.
+     */
+    _reviveInlineSubAgentBlocks(subagentId: string): void {
+      if (subagentId === "") return;
+      let revived = false;
+      for (const tab of this.tabs) {
+        if (tab.kind === "subagent") continue;
+        for (let mi = 0; mi < tab.messages.length; mi++) {
+          const msg = tab.messages[mi];
+          const blocks = msg?.subAgentBlocks;
+          if (blocks === undefined || blocks.length === 0) continue;
+          let mutated = false;
+          const nextBlocks = blocks.map((b) => {
+            if (b.subagent_id === subagentId && b.status === "error") {
+              mutated = true;
+              return { ...b, status: "background" as const };
+            }
+            return b;
+          });
+          if (!mutated) continue;
+          revived = true;
+          tab.activeSubAgentIds.add(subagentId);
+          const nextMsg: ChatMessage = { ...msg!, subAgentBlocks: nextBlocks };
+          this._patchTab(tab.id, {
+            messages: [...tab.messages.slice(0, mi), nextMsg, ...tab.messages.slice(mi + 1)],
+          });
+        }
+      }
+      if (!revived) return;
+      this._updateSubAgentIndexStatus(subagentId, "background");
+      this._ensureSubAgentReconcilePoll();
     },
 
     /**
@@ -4728,8 +4845,12 @@ export const useChatTabsStore = defineStore("chatTabs", {
         // roll back so the UI doesn't show a phantom "stopping…".
         rollback();
         return false;
-      } catch {
+      } catch (err) {
         rollback();
+        // 404: there is no such sub-agent session - nothing can ever be
+        // stopped, so end the card instead of putting it back to "running"
+        // (which made Stop loop on 404 forever).
+        if (isSubAgentGoneError(err)) this._settleInlineSubAgentBlocks(subagentId, "error");
         return false;
       }
     },
@@ -6406,6 +6527,11 @@ export const useChatTabsStore = defineStore("chatTabs", {
       // so a reset that dropped every tab would leave it ticking against an
       // empty store (and leak across specs).
       this._stopSubAgentReconcilePoll();
+      _subAgentGoneWatch.clear();
+      if (typeof window !== "undefined" && typeof window.clearTimeout === "function") {
+        for (const h of _subAgentGoneRecheck.values()) window.clearTimeout(h);
+      }
+      _subAgentGoneRecheck.clear();
       this.tabs = [];
       this.activeTabId = null;
     },
