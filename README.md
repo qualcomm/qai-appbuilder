@@ -1,7 +1,7 @@
 <br>
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/qualcomm/qai-appbuilder/main/docs/images/qai_banner.svg" alt="QAI AppBuilder" width="900" height="150">
+  <img src="https://raw.githubusercontent.com/qualcomm/qai-appbuilder/main/docs/images/qai_banner.svg" alt="QAI Appbuilder" width="900" height="150">
 </div>
 
 <br>
@@ -20,9 +20,9 @@
 
 ---
 
-### Get Started with QAI AppBuilder
+### Get Started with QAI Appbuilder
 
-> **QAI AppBuilder** is the natural-language Agent platform where the App Builder,
+> **QAI Appbuilder** is the natural-language Agent platform where the App Builder,
 > Model Builder, and AI Hub Model Run capabilities all live. Grab the installer or code package
 > below and you'll have a running, on-device AI app builder in minutes. Here is the full
 > introduction — [docs/Introduction.md](docs/Introduction.md).
@@ -41,6 +41,6 @@
 
 > ## 🎁 Sign in and get **10 million free tokens**
 >
-> **Just sign in with your Qualcomm account to unlock a free allocation of 10 million tokens and start using QAI AppBuilder.** No separate API key is required to try the built-in cloud AI experience. 🚀
+> **Just sign in with your Qualcomm account to unlock a free allocation of 10 million tokens and start using QAI Appbuilder.** No separate API key is required to try the built-in cloud AI experience. 🚀
 >
 > ✨ **One account. 10M tokens. Start building.**
