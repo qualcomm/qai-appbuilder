@@ -371,6 +371,8 @@ const chat = {
   modelDropdownSearchPlaceholder: "Search models...",
   modelDropdownLoading: "Loading models...",
   modelDropdownGroupLocal: "LOCAL",
+  modelDropdownDblClickExpand: "Double-click to expand",
+  modelDropdownDblClickCollapse: "Double-click to collapse",
   modelDropdownGroupCloud: "CLOUD MODELS",
   modelDropdownGroupQueryServices: "Query Services",
   modelDropdownQueryServiceBadge: "Query",
