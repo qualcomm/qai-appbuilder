@@ -630,6 +630,10 @@ class AgentToolHandler:
         "_parent_depth",
         "_skill_catalog_rows_provider",
         "_sub_agent_sessions",
+        # Added with the task usage ledger (#349) but left out of the slots:
+        # the constructor then raised AttributeError, the DI swallowed it, and
+        # every sub-agent spawn failed with "agent tool handler is not wired".
+        "_task_ledger",
         "_tool_concurrency",
         "_tool_executor",
         "_tool_result_truncator",
