@@ -2583,7 +2583,7 @@ onBeforeUnmount(() => {
                  query-service adapter's filtered thinking). Absent ⇒ ordinary
                  turn unchanged. -->
             <ReasoningBlock
-              v-if="msg.role === 'assistant' && typeof msg.reasoning === 'string' && msg.reasoning !== ''"
+              v-if="msg.role === 'assistant' && typeof msg.reasoning === 'string' && msg.reasoning.trim() !== ''"
               :text="msg.reasoning"
             />
             <!-- Slash-command reply (V1 index.html:682-683, is_command_reply):

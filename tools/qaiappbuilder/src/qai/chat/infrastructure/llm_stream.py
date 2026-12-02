@@ -118,37 +118,10 @@ __all__ = [
 # ["max_tokens_max"]`` shape now owned by ``RuntimeLimitStorePort``.
 _MAX_TOKENS_LIMIT_KEY = "max_tokens_max"
 
-#: Qwen3's soft switch: at the end of a user turn it turns thinking off for that reply. Read by the
-#: model's chat template, so it works whatever serves the model (no ``enable_thinking`` body field needed).
-NO_THINK_SWITCH = "/no_think"
-
-
-def append_no_think_switch(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return ``messages`` with ``/no_think`` appended to the LAST user message.
-
-    The message is copied, never mutated in place (callers pass the conversation history). A message
-    that already ends with the switch is left as is; with no user message the list is returned unchanged.
-    """
-    for idx in range(len(messages) - 1, -1, -1):
-        msg = messages[idx]
-        if not isinstance(msg, dict) or msg.get("role") != "user":
-            continue
-        content = msg.get("content")
-        if isinstance(content, str):
-            if content.rstrip().endswith(NO_THINK_SWITCH):
-                return messages
-            new_content: Any = (content.rstrip() + "\n\n" if content.strip() else "") + NO_THINK_SWITCH
-        elif isinstance(content, list):
-            texts = [p for p in content if isinstance(p, dict) and p.get("type") == "text"]
-            if texts and str(texts[-1].get("text", "")).rstrip().endswith(NO_THINK_SWITCH):
-                return messages
-            new_content = [*content, {"type": "text", "text": NO_THINK_SWITCH}]
-        else:
-            return messages
-        out = list(messages)
-        out[idx] = {**msg, "content": new_content}
-        return out
-    return messages
+#: Body field that switches Qwen3 thinking off for one request. Verified against qai-service (qwen3.7-max,
+#: qwen3.8-flash, 2026-12-02): ``enable_thinking: false`` -> no reasoning; the ``/no_think`` soft switch in the
+#: prompt was NOT honoured (the model reasoned about the literal text instead).
+THINKING_OFF_FIELD = "enable_thinking"
 
 
 _log = get_logger(__name__)
@@ -2723,9 +2696,9 @@ class HttpOpenAICompatibleLLMStream:
         if flatten_flag:
             messages = flatten_tool_calls_without_signature(messages)
 
-        # Qwen thinking off (set by ProviderRoutingLLMStream from params.thinking.enabled: false).
-        if bool(extra.pop("__no_think__", False)):
-            messages = append_no_think_switch(messages)
+        # Qwen thinking off (set by ProviderRoutingLLMStream from params.thinking.enabled: false); applied to
+        # the body after the generic forward loop below so nothing in ``extra`` can override it.
+        thinking_off = bool(extra.pop("__thinking_off__", False))
 
         # Anthropic prompt-cache stable-prefix boundary (改动2b): the
         # ``StreamChatUseCase`` maintains a per-conversation MONOTONIC
@@ -2898,6 +2871,10 @@ class HttpOpenAICompatibleLLMStream:
                 # "__flatten_no_signature__", ...) never go on the wire.
                 continue
             payload[key] = value
+
+        if thinking_off:
+            payload[THINKING_OFF_FIELD] = False
+            _log.info("chat.llm_stream.qwen_thinking_off", model_id=model_id, field=THINKING_OFF_FIELD)
 
         # P7 — ``tool_choice`` integrity guard. When the caller (use case
         # extra / cloud catalog override) passed an explicit

@@ -95,7 +95,7 @@ const cloudModels = {
   paramsDesc:
     "Turn max_tokens off when this model rejects it (the request would otherwise fail). temperature and top_p are never sent to cloud models; the service's own defaults apply.",
   paramThinkingHint:
-    "Qwen3 thinking. Off: \"/no_think\" is added to the end of each message so the model answers without thinking.",
+    "Qwen3 thinking. Off: requests carry enable_thinking: false, so the model answers without thinking.",
   paramThoughtSigHint:
     "Enable only for Vertex AI thinking models (e.g. Gemini) that require the thought signature to be echoed back.",
   title: "Cloud Models",

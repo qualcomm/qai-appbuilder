@@ -639,12 +639,11 @@ class ProviderRoutingLLMStream:
         ):
             merged_extra["__flatten_no_signature__"] = True
         # Qwen3 hybrid thinking switched off for this model (cloud-model panel toggle,
-        # ``params.thinking.enabled: false``): the transport appends the "/no_think" soft switch to the
-        # last user message. Works on any serving stack because the model's chat template reads it.
+        # ``params.thinking.enabled: false``): the transport sends ``enable_thinking: false``.
         if _qwen_thinking_disabled(
             model_params, resolved.model_id, resolved.api_model_id
         ):
-            merged_extra["__no_think__"] = True
+            merged_extra["__thinking_off__"] = True
         # QGenie meters each request into one of two independent quota buckets
         # and picks the bucket from the outbound ``User-Agent`` alone. Thread
         # the user's chosen bucket so the transport can set that header.

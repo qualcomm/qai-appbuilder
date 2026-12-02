@@ -93,7 +93,7 @@ const cloudModels = {
   paramsDesc:
     "若该模型不支持 max_tokens（发送会导致请求失败），请将其关闭。temperature 和 top_p 不会发送给云端模型，由服务端使用自己的默认值。",
   paramThinkingHint:
-    "Qwen3 思考模式。关闭后会在每条消息末尾加上 \"/no_think\"，模型将不经思考直接回答。",
+    "Qwen3 思考模式。关闭后请求会带上 enable_thinking: false，模型将不经思考直接回答。",
   paramThoughtSigHint:
     "仅在需要回传思考签名的 Vertex AI 思考模型（如 Gemini）上开启。",
   title: "云端模型",

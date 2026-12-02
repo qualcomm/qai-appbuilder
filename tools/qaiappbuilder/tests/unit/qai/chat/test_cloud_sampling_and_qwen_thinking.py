@@ -6,9 +6,9 @@
 
 - ``HttpOpenAICompatibleLLMStream`` drops temperature / top_p for cloud models (whatever the request or the
   model params say) and keeps them for local models; max_tokens is unaffected.
-- ``params.thinking.enabled: false`` on a Qwen3 hybrid model makes the routing layer set ``__no_think__``;
-  the transport then appends the ``/no_think`` soft switch to the last user message (never to the stored
-  history, never as a body field).
+- ``params.thinking.enabled: false`` on a Qwen3 hybrid model makes the routing layer set ``__thinking_off__``;
+  the transport then sends ``enable_thinking: false`` (the prompt is never touched). Verified against
+  qai-service: that field disables reasoning, the ``/no_think`` soft switch did not.
 """
 
 from __future__ import annotations
@@ -24,9 +24,8 @@ from qai.chat.application.ports import LLMStreamRequest
 from qai.chat.domain.content import MessageContent
 from qai.chat.domain.ids import ConversationId, TabId
 from qai.chat.infrastructure.llm_stream import (
-    NO_THINK_SWITCH,
+    THINKING_OFF_FIELD,
     HttpOpenAICompatibleLLMStream,
-    append_no_think_switch,
 )
 from qai.chat.infrastructure.provider_routing_stream import (
     _qwen_thinking_disabled,
@@ -98,34 +97,25 @@ def test_local_models_keep_temperature_and_top_p() -> None:
     assert p["temperature"] == 0.3 and p["top_p"] == 0.9
 
 
-# ── /no_think ───────────────────────────────────────────────────────────────
+# ── thinking off ────────────────────────────────────────────────────────────
 
 
-def test_no_think_flag_appends_the_soft_switch_to_the_last_user_message() -> None:
-    p = _send({"__no_think__": True}, text="explain NPUs")
-    assert _last_user(p) == "explain NPUs\n\n" + NO_THINK_SWITCH
+def test_thinking_off_flag_sends_enable_thinking_false_and_leaves_the_prompt() -> None:
+    p = _send({"__thinking_off__": True}, text="explain NPUs")
+    assert p[THINKING_OFF_FIELD] is False
+    assert _last_user(p) == "explain NPUs"  # no soft switch text in the prompt
     assert not any(k.startswith("__") for k in p)
-    assert "enable_thinking" not in p and "chat_template_kwargs" not in p
 
 
-def test_without_the_flag_the_prompt_is_untouched() -> None:
+def test_thinking_off_cannot_be_overridden_by_extra() -> None:
+    p = _send({"__thinking_off__": True, "enable_thinking": True})
+    assert p[THINKING_OFF_FIELD] is False
+
+
+def test_without_the_flag_no_thinking_field_is_sent() -> None:
     p = _send({}, text="explain NPUs")
+    assert THINKING_OFF_FIELD not in p
     assert _last_user(p) == "explain NPUs"
-
-
-def test_append_handles_parts_is_idempotent_and_does_not_mutate() -> None:
-    history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "a"},
-        {"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "x"}}]},
-    ]
-    out = append_no_think_switch(history)
-    assert out[2]["content"][-1] == {"type": "text", "text": NO_THINK_SWITCH}
-    assert history[2]["content"][-1]["type"] == "image_url"  # caller's list untouched
-    assert out[0] is history[0]  # earlier turns are not touched
-    assert append_no_think_switch(out) == out  # already switched: unchanged
-    assert append_no_think_switch([{"role": "user", "content": "x /no_think"}])[0]["content"] == "x /no_think"
-    assert append_no_think_switch([{"role": "system", "content": "s"}]) == [{"role": "system", "content": "s"}]
 
 
 # ── which models / which config ─────────────────────────────────────────────
@@ -201,12 +191,13 @@ def _route(model_id: str, params: dict[str, Any] | None, text: str = "hello") ->
     return payloads[0]
 
 
-def test_routing_thinking_off_reaches_the_wire_as_no_think() -> None:
+def test_routing_thinking_off_reaches_the_wire_as_enable_thinking_false() -> None:
     p = _route("qai-service::qwen3.7-max", {"thinking": {"enabled": False}}, text="hi")
-    assert _last_user(p) == "hi\n\n" + NO_THINK_SWITCH
+    assert p[THINKING_OFF_FIELD] is False
+    assert _last_user(p) == "hi"
     assert "temperature" not in p and "top_p" not in p  # family defaults are not sent either
 
 
 def test_routing_thinking_default_on_and_non_qwen_untouched() -> None:
-    assert _last_user(_route("qai-service::qwen3.7-max", None, text="hi")) == "hi"
-    assert _last_user(_route("qai-service::deepseek-v3", {"thinking": {"enabled": False}}, text="hi")) == "hi"
+    assert THINKING_OFF_FIELD not in _route("qai-service::qwen3.7-max", None)
+    assert THINKING_OFF_FIELD not in _route("qai-service::deepseek-v3", {"thinking": {"enabled": False}})

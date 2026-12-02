@@ -109,8 +109,8 @@ interface ModelForm {
   // Vertex AI thinking models require the prior tool_calls' thought_signature
   // to be echoed back; turning this on enables the history-flatten safety net.
   param_thought_signature_required: boolean;
-  // Qwen3 hybrid thinking (``params.thinking.enabled``; default true). Off = the backend appends the
-  // "/no_think" soft switch to the last user message. Only shown for switchable Qwen models.
+  // Qwen3 hybrid thinking (``params.thinking.enabled``; default true). Off = the backend sends
+  // ``enable_thinking: false``. Only shown for switchable Qwen models.
   param_thinking_enabled: boolean;
 }
 
