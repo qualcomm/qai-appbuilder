@@ -27,10 +27,12 @@
   that name is installed and ``replace`` is false.
 * ``DELETE /api/extensions/install/{token}`` -- discard a staged install
 * ``GET  /api/extensions/ui`` -- the composer's Extension menu: loaded
-  extensions with ``ui``, their action buttons and dialog fields
+  extensions with ``ui``, their action buttons and dialog fields, and their
+  slash ``commands`` (only the ones the extension owns and can run)
 * ``POST /api/extensions/{name}/actions/{action_id}`` -- ``{"values",
-  "conversation_id", "tab_id"}``: run a dialog's action; returns
-  ``{"ok", "message", "prompt"}``. Bad fields -> ``400
+  "conversation_id", "tab_id", "lang", "arg"}``: run a dialog's action (``arg`` = the text
+  after a slash command's name); returns
+  ``{"ok", "message", "prompt", "open_panel"}``. Bad fields -> ``400
   extensions.invalid_action_values``; an exception in the handler -> 200
   with ``ok: false`` (it is the extension's error, not the request's).
   ``GET .../settings`` also returns ``actions``: the buttons declared with
@@ -104,6 +106,8 @@ class ActionRun(BaseModel):
     tab_id: str = Field(default="", max_length=128)
     #: The UI language, for a message the handler writes itself (empty = not said).
     lang: str = Field(default="", max_length=16)
+    #: The text after a slash command's name (``/name text``); empty for a button.
+    arg: str = Field(default="", max_length=2000)
 
 
 #: Upload cap; the archive is also capped unpacked (installer.MAX_TOTAL_BYTES).
@@ -206,6 +210,7 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
                 conversation_id=body.conversation_id,
                 tab_id=body.tab_id,
                 lang=body.lang,
+                arg=body.arg,
             )
         except ActionValidationError as exc:
             raise ValidationError(
@@ -215,8 +220,18 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             ) from None
         except Exception as exc:  # noqa: BLE001 - the extension's error, shown to the user
             _LOG.warning("user_extensions.action_failed", exc_info=True)
-            return {"ok": False, "message": f"{type(exc).__name__}: {exc}", "prompt": ""}
-        return {"ok": result.ok, "message": result.message, "prompt": result.prompt}
+            return {
+                "ok": False,
+                "message": f"{type(exc).__name__}: {exc}",
+                "prompt": "",
+                "open_panel": "",
+            }
+        return {
+            "ok": result.ok,
+            "message": result.message,
+            "prompt": result.prompt,
+            "open_panel": result.open_panel,
+        }
 
     # -- install ------------------------------------------------------------
 

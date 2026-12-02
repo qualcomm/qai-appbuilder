@@ -58,10 +58,12 @@ __all__ = [
     "MCP_TRANSPORTS",
     "PROMPT_MAX_CHARS",
     "PROMPT_WHEN",
+    "RESERVED_COMMAND_NAMES",
     "ROUTE_METHODS",
     "SETTING_TYPES",
     "UI_MODULE_SUFFIXES",
     "ActionDeclaration",
+    "CommandDeclaration",
     "ExtensionManifest",
     "ManifestError",
     "McpServerDeclaration",
@@ -120,7 +122,21 @@ _ROUTE_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(
 )
 _MAX_ROUTES: Final[int] = 32
 _ROUTE_PATH_MAX: Final[int] = 200
-_UI_KEYS: Final[frozenset[str]] = frozenset({"label", "icon", "actions", "module"})
+_UI_KEYS: Final[frozenset[str]] = frozenset({"label", "icon", "actions", "module", "commands"})
+_COMMAND_KEYS: Final[frozenset[str]] = frozenset({"name", "description", "action"})
+#: ``/<name>`` in the chat box: lowercase letters, digits, ``_``, ``-``; starts with a letter.
+_COMMAND_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
+_MAX_COMMANDS: Final[int] = 8
+#: The chat box's own slash commands and their short aliases (``useChatCommands``), plus the
+#: channel-only ``/cc`` / ``/oc`` and ``/grant``. An extension cannot take one of these names:
+#: the built-in always wins, so declaring one is refused instead of being silently ignored.
+RESERVED_COMMAND_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "help", "h", "new", "n", "clear", "cl", "reboot", "r", "stop", "st", "models", "ms",
+        "model", "m", "compact", "c", "list", "l", "use", "u", "status", "s", "rename", "rn",
+        "delete", "del", "cc", "oc", "grant",
+    }
+)
 #: ``ui.module`` must be an ES module in a SUBDIRECTORY (only that directory is
 #: served to the browser; the extension's Python and config stay private).
 UI_MODULE_SUFFIXES: Final[tuple[str, ...]] = (".js", ".mjs")
@@ -283,12 +299,30 @@ class ActionDeclaration:
 
 
 @dataclass(frozen=True, slots=True)
+class CommandDeclaration:
+    """One ``ui.commands[]`` entry: ``/<name> [text]`` in the chat box runs ``action``.
+
+    The text after the name is handed to the action as ``ActionCall.arg``. The command is
+    only listed (and only runs) while the extension is loaded and has a handler for
+    ``action``; it is never sent to the model.
+    """
+
+    name: str
+    #: The ``ui.actions[].id`` it runs.
+    action: str
+    description: str = ""
+    #: ``{locale: text}`` when the manifest gave one per language, else empty.
+    descriptions: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class UiDeclaration:
     """``ui``: the extension's entry in the composer's Extension menu."""
 
     label: str
     icon: str = ""
     actions: tuple[ActionDeclaration, ...] = ()
+    commands: tuple[CommandDeclaration, ...] = ()
     #: Relative path of the extension's front-end ES module, e.g. ``web/index.js``.
     module: str | None = None
     #: ``{locale: text}`` when ``label`` was given per language, else empty.
@@ -556,9 +590,53 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
         label=_text(obj["label"], label="ui.label"),
         icon=icon,
         actions=tuple(actions),
+        commands=_parse_commands(obj.get("commands", []), actions),
         module=_parse_ui_module(obj.get("module")),
         labels=_texts(obj["label"]),
     )
+
+
+def _parse_commands(raw: Any, actions: list[ActionDeclaration]) -> tuple[CommandDeclaration, ...]:
+    """``ui.commands[]``: each one names a declared, non-settings action."""
+    if not isinstance(raw, list):
+        raise ManifestError("ui.commands must be an array")
+    if len(raw) > _MAX_COMMANDS:
+        raise ManifestError(f"ui.commands: at most {_MAX_COMMANDS} commands")
+    by_id = {a.id: a for a in actions}
+    out: list[CommandDeclaration] = []
+    for index, item in enumerate(raw):
+        where = f"ui.commands[{index}]"
+        entry = _object(item, where)
+        _known_keys(entry, _COMMAND_KEYS, where=where)
+        _require(entry, ("name", "description", "action"), where=where)
+        name = entry["name"]
+        if not isinstance(name, str) or not _COMMAND_NAME_RE.match(name):
+            raise ManifestError(
+                f"{where}.name {name!r} must match ^[a-z][a-z0-9_-]{{0,23}}$ (typed as /name)"
+            )
+        if name in RESERVED_COMMAND_NAMES:
+            raise ManifestError(
+                f"{where}.name {name!r} is a built-in chat command and cannot be used"
+            )
+        if any(c.name == name for c in out):
+            raise ManifestError(f"{where}.name {name!r} is declared twice")
+        action_id = entry["action"]
+        target = by_id.get(action_id) if isinstance(action_id, str) else None
+        if target is None:
+            raise ManifestError(f"{where}.action {action_id!r} is not a declared ui.actions[].id")
+        if target.in_settings:
+            raise ManifestError(
+                f"{where}.action {action_id!r} is a settings action; a command cannot run it"
+            )
+        out.append(
+            CommandDeclaration(
+                name=name,
+                action=action_id,
+                description=_text(entry["description"], label=f"{where}.description"),
+                descriptions=_texts(entry["description"]),
+            )
+        )
+    return tuple(out)
 
 
 def _parse_ui_module(raw: Any) -> str | None:

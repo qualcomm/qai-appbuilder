@@ -32,10 +32,12 @@ import {
 } from "@/api/extensions";
 import { ApiError } from "@/api/errors";
 import ExtensionSettingsForm from "@/components/settings/ExtensionSettingsForm.vue";
+import { useExtensionModes } from "@/composables/useExtensionModes";
 import { useToast } from "@/composables/useToast";
 
 const { t } = useI18n();
 const toast = useToast();
+const modes = useExtensionModes();
 
 const extensions = ref<ExtensionStatus[]>([]);
 const directory = ref("");
@@ -79,7 +81,12 @@ async function run<T>(key: string, op: () => Promise<T>): Promise<T | undefined>
   if (busy.value) return undefined;
   busy.value = key;
   try {
-    return await op();
+    const result = await op();
+    // Enable / disable / reload / install / uninstall change which extensions are loaded, and with
+    // them the slash commands the chat box accepts and the composer's menu: bring both up to date
+    // now instead of at the next page load.
+    void modes.refreshEntries();
+    return result;
   } catch (err) {
     toast.error(errText(err));
     return undefined;
