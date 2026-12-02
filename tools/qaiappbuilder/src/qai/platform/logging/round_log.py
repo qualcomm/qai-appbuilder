@@ -1,0 +1,97 @@
+# ---------------------------------------------------------------------
+# Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+# SPDX-License-Identifier: BSD-3-Clause
+# ---------------------------------------------------------------------
+
+"""One service-log line per model round: what the model asked for, and how long it took.
+
+A chat turn with tools is many rounds: the model answers, asks for tools, gets results,
+answers again. The log used to carry eight lines of token bookkeeping per round and not one
+that said WHAT the model did, so "why did this take 85 minutes?" could not be answered from
+the log: 58 rounds, 75 tool calls, and no way to see which tools or which round was slow.
+
+``chat.round`` is that one line:
+
+    chat.round  round=12 model=qwen3.7-max duration_ms=14210 tools=['exec','read'] finish=tool_calls
+
+Token numbers are NOT here: they are stored with the message (``chat_message.usage_json``,
+``meta_json.task_summary``) and the end-of-turn line carries the turn total. The per-round
+accounting that used to fill the log is still available at DEBUG.
+
+Never raises: a diagnostic must not break the turn it describes.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from qai.platform.logging import get_logger
+
+__all__ = ["MAX_TOOL_NAMES", "log_round", "tool_names"]
+
+_log = get_logger("qai.chat.round")
+
+#: A round that fans out to dozens of calls still logs a short line.
+MAX_TOOL_NAMES = 12
+
+
+def tool_names(tool_calls: Iterable[Mapping[str, Any]] | None) -> list[str]:
+    """The tools a round asked for, in order, ``name`` or ``name xN`` when repeated.
+
+    Accepts the TOOL_CALL frame payloads (``{"tool_name": ...}``) and the OpenAI wire shape
+    (``{"function": {"name": ...}}``), because both reach the callers. Anything it cannot read
+    is counted as ``?`` rather than dropped, so the count stays honest.
+    """
+    names: list[str] = []
+    for call in tool_calls or ():
+        name: Any = None
+        if isinstance(call, Mapping):
+            name = call.get("tool_name") or call.get("name")
+            if not name:
+                fn = call.get("function")
+                if isinstance(fn, Mapping):
+                    name = fn.get("name")
+        names.append(str(name) if name else "?")
+    counts = Counter(names)
+    out: list[str] = []
+    seen: set[str] = set()
+    for n in names:  # first-seen order, one entry per distinct tool
+        if n in seen:
+            continue
+        seen.add(n)
+        out.append(n if counts[n] == 1 else f"{n} x{counts[n]}")
+    if len(out) > MAX_TOOL_NAMES:
+        extra = len(out) - MAX_TOOL_NAMES
+        out = [*out[:MAX_TOOL_NAMES], f"+{extra} more"]
+    return out
+
+
+def log_round(
+    *,
+    round_no: int,
+    model: str | None,
+    duration_ms: int | None,
+    tool_calls: Iterable[Mapping[str, Any]] | None = None,
+    finish: str = "",
+    conversation_id: str | None = None,
+    tab_id: str | None = None,
+) -> None:
+    """Write the ``chat.round`` line. ``finish`` is why the round ended (``tool_calls`` /
+    ``stop`` / ``length`` / ``error``), whatever the provider reported, or ``""``."""
+    try:
+        names = tool_names(tool_calls)
+        _log.info(
+            "chat.round",
+            round=round_no,
+            model=model or "",
+            duration_ms=duration_ms,
+            tool_count=len(list(tool_calls or ())) if tool_calls is not None else 0,
+            tools=names,
+            finish=finish or ("tool_calls" if names else "stop"),
+            conversation_id=conversation_id,
+            tab_id=tab_id,
+        )
+    except Exception:  # noqa: BLE001 - never break the turn
+        return

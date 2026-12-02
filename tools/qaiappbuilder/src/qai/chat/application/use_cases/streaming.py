@@ -242,6 +242,7 @@ from qai.platform.events import EventBus
 from qai.platform.i18n import t as _t
 from qai.platform.ids import IdGenerator
 from qai.platform.logging import bind_log_fields, get_logger, reset_log_fields
+from qai.platform.logging.round_log import log_round as _log_round
 from qai.platform.scheduling.tool_concurrency import ToolConcurrencyManager
 from qai.platform.time import Clock
 
@@ -1582,6 +1583,9 @@ class _TurnBodyState:
     #: Tail-appended to the persisted usage as ``first_round_prompt_tokens``
     #: (AGENTS.md §3.1). Single-round turns: equals ``last_round_usage``.
     first_round_usage: dict[str, Any] | None = None
+    #: When the turn (= round 0) began, so ``chat.round`` can say how long round 0 took.
+    #: Tail-added; ``None`` until ``_drain_main_stream`` sets it.
+    round0_started_ms: int | None = None
     ttft_ms: int | None = None
     frame_count: int = 0
     synth_seq: int = 1_000_000
@@ -1801,8 +1805,15 @@ def _log_turn_end(
             rounds=max(1, len(state.round_request_ids)),
             tool_calls=len(state.tc_frames),
             text_chars=sum(len(p) for p in state.assistant_text_parts),
+            # The turn's token totals, copied from the same dict that is stored with the
+            # message (``chat_message.usage_json``). Together with ``duration_ms`` and
+            # ``rounds`` this one line answers "what did this turn cost" without the
+            # per-round bookkeeping (which is DEBUG).
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            cache_read_tokens=usage.get("cache_read_tokens"),
+            reasoning_tokens=usage.get("reasoning_tokens"),
             llm_error=state.last_error_code,
             **extra,
         )
@@ -3201,6 +3212,7 @@ class StreamChatUseCase:
         # cards). For ordinary cloud/local turns this is False and round 0 is
         # stamped exactly as before.
         _self_contained = _is_self_contained_agent(request.model_hint)
+        state.round0_started_ms = turn_started_ms
         async for frame in self._abortable_frames(stream_frames, handle):
             if handle.is_set():
                 state.aborted = True
@@ -3407,6 +3419,8 @@ class StreamChatUseCase:
                     # Task ledger: round 0 (single-round turn), raw usage
                     # BEFORE the truncated-attempt completion fold below.
                     self._record_task_round(request, dict(_u))
+                    # A turn with no tools: round 0 is the whole turn.
+                    self._log_round0(request, conv, tab, state, tool_calls=())
                     if state.round0_truncated_completion_tokens:
                         # Fold in the completion tokens spent on the
                         # SUPPRESSED round-0 truncated attempt(s) this turn,
@@ -3634,6 +3648,13 @@ class StreamChatUseCase:
                         # Task ledger: round 0 of a tool-calling turn (raw,
                         # before the truncated-attempt completion fold).
                         self._record_task_round(request, dict(_init_u))
+                        self._log_round0(
+                            request, conv, tab, state,
+                            tool_calls=[
+                                f.payload for f in state.tc_frames
+                                if f.payload is not None
+                            ],
+                        )
                         if state.round0_truncated_completion_tokens:
                             # Fold in tokens spent on SUPPRESSED round-0
                             # truncated attempt(s), exactly once — mirrors
@@ -7010,6 +7031,31 @@ class StreamChatUseCase:
         extra = request.extra if isinstance(request.extra, dict) else None
         tid = extra.get("_task_id") if extra else None
         return tid if isinstance(tid, str) and tid else None
+
+    def _log_round0(
+        self,
+        request: "StreamChatInput",
+        conv: Any,
+        tab: Any,
+        state: "_TurnBodyState",
+        *,
+        tool_calls: Any,
+    ) -> None:
+        """The ``chat.round`` line for round 0 (the follow-up rounds log from ``_on_round_end``)."""
+        try:
+            started = state.round0_started_ms
+            _log_round(
+                round_no=0,
+                model=request.model_hint,
+                duration_ms=(
+                    max(0, _now_ms(self._clock) - started) if started is not None else None
+                ),
+                tool_calls=list(tool_calls),
+                conversation_id=str(conv.id),
+                tab_id=str(tab.id),
+            )
+        except Exception:  # noqa: BLE001 - a diagnostic never breaks a turn
+            return
 
     def _record_task_round(
         self, request: "StreamChatInput", usage: dict[str, Any] | None
@@ -12475,6 +12521,8 @@ class StreamChatUseCase:
         # kernel is currently opening (set in ``on_round_open``); the emitter
         # stamps the round's frames with it.
         _round_rid: str | None = None
+        # Wall-clock start of the round the kernel just opened, for the ``chat.round`` line.
+        _round_started_ms: int | None = None
         _no_progress_text: str | None = None
         # Set when the model still answered with nothing after the one-shot
         # empty-completion retry: the turn ends with a visible notice instead
@@ -12907,8 +12955,9 @@ class StreamChatUseCase:
         async def _on_round_open(
             round_no: int, send_wire: list[dict[str, Any]]
         ) -> None:
-            nonlocal _round_rid
+            nonlocal _round_rid, _round_started_ms
             _round_rid = None
+            _round_started_ms = _now_ms(self._clock)
             # ── Old-tool-output aging (prune) ─────────────────────────────────
             # ``send_wire`` is the kernel's ``build_send_wire`` output — a FRESH
             # per-round list of the bytes about to be sent (NOT the growing
@@ -13227,6 +13276,26 @@ class StreamChatUseCase:
             nonlocal _budget_used_at_stop, _budget_max_at_stop
             nonlocal _budget_local_hinted
             nonlocal _pending_integration_count
+            # One line per round: what the model asked for and how long the round took. The
+            # per-round token bookkeeping below is DEBUG; the totals live in the database and
+            # on ``chat.turn.end``.
+            _log_round(
+                round_no=round_no,
+                model=request.model_hint,
+                duration_ms=(
+                    max(0, _now_ms(self._clock) - _round_started_ms)
+                    if _round_started_ms is not None
+                    else None
+                ),
+                tool_calls=tool_calls,
+                finish=(
+                    "length"
+                    if (end_payload or {}).get("truncated")
+                    else ("tool_calls" if tool_calls else "stop")
+                ),
+                conversation_id=str(conv.id),
+                tab_id=str(tab.id),
+            )
             # DIAG (Problem B — turn_usage prompt_tokens explodes to ~10M):
             # ``_accumulate_usage`` SUMs every integer usage key — including
             # ``prompt_tokens`` / ``total_tokens`` — across every agentic round.
