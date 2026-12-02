@@ -3,8 +3,9 @@
 A built-in extension (source in `factory/extensions/qualcomm-package-manager/`). It lets the
 assistant look things up in **Qualcomm Software Center (QSC)** through the QSC Public API:
 change requests (CRs), builds, releases, Diff packages, tools and licenses. It can also
-add CRs to a request or create a Standard Request, but only in the **Request CR delivery** dialog, where
-you fill in a form, check it and confirm it yourself. The assistant cannot submit anything.
+add CRs to an ST or create a Standard Request, in two ways: by chatting (the assistant collects
+the numbers, checks them, and submits only after you answer yes), or in the **Request CR delivery**
+dialog, where you fill in a form, check it and confirm it yourself.
 
 It is a port of the external `qpm-skill`, rebuilt around what an extension offers: the API key
 lives in the app's secret store, requests use the app's proxy and TLS setting, a write
@@ -74,12 +75,27 @@ CR number is **not** a 5xx: QSC answers 200 with an empty list.
 | CR differences between two builds, known issues | `qpm_query` | start a background job and return a `job_id`; ask again later (`check_job`) |
 | Were CRs released with an ST, can a Diff be downloaded | `qpm_query` | read only |
 | Download a Diff package to a folder | `qpm_download_diff` | writes files; needs an absolute folder you named |
-| Add CRs to a request / create a Standard Request | none: the **Request CR delivery** dialog | you confirm; the assistant has no tool for it |
+| Check an add-CRs / create-SR request (nothing is sent) | `qpm_check_write` | asks QSC read-only questions |
+| Send the request that was just checked | `qpm_submit_write` | only after you answered yes; once, never retried |
 
-## Writes: the Request CR delivery dialog
+## Writes: two doors, one rule
 
-Adding CRs and creating a Standard Request change data in QSC, so the assistant has **no tool**
-for them and cannot confirm one. Click **Request CR delivery** under the input box. It has two tabs:
+Adding CRs and creating a Standard Request change data in QSC. **Either way a write needs a passed
+check first and your explicit yes, runs once, and is never retried.**
+
+### In the chat (Get started > Change QSC)
+
+Click **Add CRs to an ST** or **Create a Standard Request (SR)** in **Get started**. The assistant
+tells you what it needs (ST number or software product, CR numbers, baseline build; optional
+comments), runs `qpm_check_write`, and either lists the problems (a CR already `Fixed`, a bad
+number, an unknown build...) or shows what would be sent and asks you. Reply **yes** and it calls
+`qpm_submit_write`. Change anything and it checks again; a new check replaces the old one. A check
+belongs to its conversation, expires after 5 minutes, and runs at most once. The tools take no
+confirmation code, so the model cannot make one up.
+
+### In the dialog
+
+Click **Request CR delivery** under the input box. It has two tabs:
 
 * **Add CRs to ST**: the Service Request / Task (ST) number, the CR numbers (at most 30) and a baseline build.
 * **Create SR**: the software product, the CR numbers (at most 20), a baseline build, and
@@ -91,8 +107,8 @@ for them and cannot confirm one. Click **Request CR delivery** under the input b
 2. The dialog shows what would be sent. If you change any field or tab, the check is withdrawn.
 3. Click **Confirm and submit to QSC**, or **Cancel**. The dialog then shows QSC's answer.
 
-The request to confirm comes from your click in the dialog; the assistant can neither call it
-nor see the token. Guarantees, each covered by a test:
+In the dialog the confirmation is your click; the assistant never sees its token. Guarantees, each
+covered by a test:
 
 * the check is valid for 5 minutes, and its token is random and 128 bits long;
 * the token runs at most once: a second click, or a click while it is still running, is refused;
@@ -100,8 +116,8 @@ nor see the token. Guarantees, each covered by a test:
 * a failed or timed-out write is **never retried automatically**. The outcome is unknown until
   you check QSC.
 
-The assistant can still help beforehand with read-only lookups (is a CR already in a build, what
-are my requests) and tells you to open **Request CR delivery**.
+The assistant can also help beforehand with read-only lookups (is a CR already in a build, what
+are my requests).
 A successful reply from QSC is not proof the data was saved. After adding CRs the extension
 reads QSC back; a CR that does not appear yet is reported as *not yet verified*, not as failed.
 For Create SR, `201` plus a validated resource ID confirms creation. `cr_list_matches` only

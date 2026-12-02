@@ -75,6 +75,27 @@ export function activate(api) {
       ],
     },
     {
+      title: () => tr("修改 QSC（先检查，你确认后才提交）", "Change QSC (checked first, sent only after you confirm)"),
+      items: [
+        {
+          label: () => tr("把 CR 添加到一个 ST", "Add CRs to an ST"),
+          ask: () =>
+            tr(
+              "我想把一些 CR 添加到一个 ST。请先告诉我需要提供哪些信息（ST 编号、CR 编号、基线构建），等我回复后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
+              "I want to add CRs to an ST. First tell me what you need (the ST number, the CR numbers, the baseline build). After I answer, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
+            ),
+        },
+        {
+          label: () => tr("创建一个 Standard Request (SR)", "Create a Standard Request (SR)"),
+          ask: () =>
+            tr(
+              "我想创建一个 Standard Request。请先告诉我需要提供哪些信息（软件产品、CR 编号、基线构建，备注可选），等我回复后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
+              "I want to create a Standard Request. First tell me what you need (the software product, the CR numbers, the baseline build, optional comments). After I answer, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
+            ),
+        },
+      ],
+    },
+    {
       title: () => tr("Diff 包", "Diff packages"),
       items: [
         {

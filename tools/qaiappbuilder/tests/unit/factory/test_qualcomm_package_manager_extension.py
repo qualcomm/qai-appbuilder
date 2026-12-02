@@ -8,8 +8,9 @@
 No test talks to Qualcomm. The QSC client is replaced by a fake that records what it was
 asked, so these tests prove the SAFETY properties of the extension, not the QSC service:
 
-* no tool can reach a write or confirm one: QSC changes only through the Submit SR dialog's
-  routes (check, then confirm), once, before the check expires;
+* QSC changes only after a passed check and an explicit submit, once, before the check expires:
+  through the Submit SR dialog's routes, or the chat tools ``qpm_check_write`` then
+  ``qpm_submit_write`` (the read tool still cannot reach a write);
 * the API key, proxy and TLS setting are read live from the host and never logged.
 """
 
@@ -204,7 +205,12 @@ def test_the_extension_loads_clean_through_the_real_host(world) -> None:
     st = world.host.status(NAME)
     assert st.state == "loaded" and st.error == "" and list(st.warnings) == []
     assert world.host.is_builtin(NAME)
-    assert set(st.tools) == {"qpm_query", "qpm_download_diff"}
+    assert set(st.tools) == {
+        "qpm_query",
+        "qpm_download_diff",
+        "qpm_check_write",
+        "qpm_submit_write",
+    }
     assert st.prompts == {"active": 1}
 
 
@@ -213,18 +219,127 @@ def test_each_tool_has_the_permission_group_it_needs(world) -> None:
     assert group == {
         "qpm_query": "read",  # never changes anything
         "qpm_download_diff": "command",  # writes files on this computer
+        "qpm_check_write": "read",  # asks QSC read-only questions, sends nothing
+        "qpm_submit_write": "command",  # changes QSC
     }
 
 
-def test_there_is_no_tool_that_writes_to_qsc_or_confirms(world) -> None:
+def test_no_tool_takes_a_confirmation_code_or_a_free_intent_to_write(world) -> None:
+    """The only ways to change QSC are the two named tools; none takes a token or an intent."""
     names = set(world.host.status(NAME).tools)
-    assert not any(w in n for n in names for w in ("confirm", "cancel", "prepare", "write", "sr"))
+    writers = {n for n in names if any(w in n for w in ("confirm", "cancel", "prepare", "write"))}
+    assert writers == {"qpm_check_write", "qpm_submit_write"}
     for name in names:
         function = world.sink.tools[name][1]["function"]
         props = function["parameters"].get("properties", {})
         enum = props.get("intent", {}).get("enum", [])
         assert not any(i.startswith(("confirm", "cancel", "prepare")) for i in enum)
-        assert "confirm_token" not in props
+        assert "confirm_token" not in props and "token" not in props
+
+
+# ---- two-stage writes from the chat: qpm_check_write, then qpm_submit_write ---------------
+
+
+def chat_check(world, conversation: str = "c1", **over):
+    args = {"kind": "add_cr", "st_id": 5, "cr_ids": [11, 22], "base_build": "BASE.1", **over}
+    return call(world, "qpm_check_write", conversation, **args)
+
+
+def chat_submit(world, conversation: str = "c1", reply: str = "yes, submit"):
+    return call(world, "qpm_submit_write", conversation, user_reply=reply)
+
+
+def test_a_chat_check_sends_nothing_and_says_so(world, qsc) -> None:
+    out = chat_check(world)
+    assert "CHECK PASSED" in out and "Nothing has been sent" in out
+    assert "11" in out and "22" in out
+    assert qsc.added == []
+
+
+def test_a_chat_submit_sends_what_was_checked_exactly_once(world, qsc) -> None:
+    chat_check(world)
+    assert not chat_submit(world).startswith("ERROR") and qsc.added == [[11, 22]]
+    again = chat_submit(world)
+    assert again.startswith("ERROR") and qsc.added == [[11, 22]]  # nothing left to submit
+
+
+def test_a_chat_submit_without_a_check_sends_nothing(world, qsc) -> None:
+    out = chat_submit(world)
+    assert out.startswith("ERROR") and "qpm_check_write" in out and qsc.added == []
+
+
+def test_a_chat_submit_needs_the_users_own_words(world, qsc) -> None:
+    chat_check(world)
+    out = call(world, "qpm_submit_write", "c1", user_reply="  ")
+    assert out.startswith("ERROR") and qsc.added == []
+    # the refusal did not use up the check: a real confirmation still works
+    assert not chat_submit(world).startswith("ERROR") and qsc.added == [[11, 22]]
+
+
+def test_a_chat_submit_never_runs_a_check_from_another_conversation(world, qsc) -> None:
+    chat_check(world, "c1")
+    assert chat_submit(world, "c2").startswith("ERROR") and qsc.added == []
+    assert not chat_submit(world, "c1").startswith("ERROR") and qsc.added == [[11, 22]]
+
+
+def test_a_new_chat_check_replaces_the_old_one(world, qsc) -> None:
+    chat_check(world, cr_ids=[11])
+    chat_check(world, cr_ids=[33])
+    chat_submit(world)
+    assert qsc.added == [[33]]  # only what the user saw last
+    assert chat_submit(world).startswith("ERROR") and qsc.added == [[33]]
+
+
+def test_a_failed_chat_check_leaves_nothing_to_submit(world, qsc) -> None:
+    qsc.search_status = "Queued"
+    out = chat_check(world)
+    assert "CHECK PASSED" not in out and "clear Not Fixed" in out
+    assert chat_submit(world).startswith("ERROR") and qsc.added == []
+
+
+def test_a_failed_recheck_withdraws_the_earlier_passed_check(world, qsc) -> None:
+    chat_check(world)
+    qsc.search_status = "Queued"
+    chat_check(world)
+    assert chat_submit(world).startswith("ERROR") and qsc.added == []
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"st_id": "abc"}, {"cr_ids": []}, {"cr_ids": ["x"]}, {"base_build": ""}, {"kind": "nope"}],
+)
+def test_a_bad_chat_check_says_why_and_sends_nothing(world, qsc, over) -> None:
+    out = chat_check(world, **over)
+    assert out.startswith("ERROR") and qsc.added == []
+
+
+def test_a_chat_check_expires_like_a_dialog_check(world, qsc, monkeypatch) -> None:
+    chat_check(world)
+    gate = pkg(world, "confirm_gate")
+    real = time.time
+    monkeypatch.setattr(gate.time, "time", lambda: real() + gate.CONFIRM_TTL + 1)
+    out = chat_submit(world)
+    assert "expired" in out and qsc.added == []
+
+
+def test_a_chat_check_can_create_an_sr(world, qsc, monkeypatch) -> None:
+    sent: list[dict] = []
+    ws = pkg(world, "skills.write_skills")
+    monkeypatch.setattr(
+        ws,
+        "_do_create_sr",
+        lambda client, sp, ids, comments="", family=None: (
+            sent.append({"sp": sp, "ids": ids, "comments": comments}),
+            SimpleNamespace(ok=True, message="created", data=None),
+        )[1],
+    )
+    out = chat_check(
+        world, kind="create_sr", st_id=None, sp="SP.1", cr_ids=[11], comments="hello"
+    )
+    assert "CHECK PASSED" in out and "SP.1" in out
+    assert sent == []  # checked, not created
+    assert chat_submit(world) == "created"
+    assert sent == [{"sp": "SP.1", "ids": [11], "comments": "hello"}]
 
 
 def test_the_menu_has_a_name_in_every_language_two_panels_and_no_buttons(world) -> None:

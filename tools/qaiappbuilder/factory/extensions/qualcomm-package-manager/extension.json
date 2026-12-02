@@ -16,6 +16,14 @@
     {
       "name": "qpm_download_diff",
       "group": "command"
+    },
+    {
+      "name": "qpm_check_write",
+      "group": "read"
+    },
+    {
+      "name": "qpm_submit_write",
+      "group": "command"
     }
   ],
   "prompts": [
