@@ -91,7 +91,9 @@ const cloudModels = {
   supportsStreaming: "支援串流輸出",
   paramsTitle: "支援的參數",
   paramsDesc:
-    "若該模型不支援某個參數（傳送會導致請求失敗），請將其關閉。聊天取樣面板仍會顯示對應控制項，但不支援的參數會在請求傳送前被自動剔除。",
+    "若該模型不支援 max_tokens（傳送會導致請求失敗），請將其關閉。temperature 和 top_p 不會傳送給雲端模型，由服務端使用自己的預設值。",
+  paramThinkingHint:
+    "Qwen3 思考模式。關閉後請求會帶上 enable_thinking: false，模型將不經思考直接回答。",
   paramThoughtSigHint:
     "僅在需要回傳思考簽章的 Vertex AI 思考模型（如 Gemini）上開啟。",
   title: "雲端模型",

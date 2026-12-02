@@ -341,35 +341,36 @@ const filteredCloudByProvider = computed<Map<string, CloudEntry[]>>(() => {
 
 /**
  * qai-service ships a growing roster of real models behind one pseudo-model
- * entry point, "Route 1" (server-side smart routing). Showing all of them by
- * default would clutter the dropdown for the vast majority of users who just
- * want Route 1 — so this group starts collapsed to that single entry.
- * Double-clicking the "QAI-SERVICE" group label reveals the rest. No visual
- * affordance is shown on purpose — this is meant to stay an unadvertised
- * gesture, not a discoverable toggle (same convention as the internal
- * qai-mb3 build's route-1/route-2 reveal). Persisted across sessions once
- * revealed.
+ * entry point, "Route 1" (server-side smart routing, always listed first and
+ * the default). The group starts EXPANDED with every model; double-clicking
+ * the "QAI-SERVICE" group label collapses it to Route 1 alone, and again
+ * expands it. The label carries a "double-click to expand / collapse" hint
+ * for the current state. The choice is persisted across sessions.
+ *
+ * A new storage key on purpose: the previous one
+ * (`qai.chat.qaiServiceModelsRevealed`) recorded the old collapsed-by-default
+ * gesture, so it is ignored and everyone starts expanded once.
  */
 const QAI_SERVICE_PROVIDER_KEY = "qai-service";
 const QAI_SERVICE_DEFAULT_MODEL_ID = "qai-service::route-1";
-const QAI_SERVICE_REVEAL_STORAGE_KEY = "qai.chat.qaiServiceModelsRevealed";
+const QAI_SERVICE_COLLAPSED_STORAGE_KEY = "qai.chat.qaiServiceModelsCollapsed";
 
-function readQaiServiceRevealed(): boolean {
+function readQaiServiceCollapsed(): boolean {
   try {
-    return localStorage.getItem(QAI_SERVICE_REVEAL_STORAGE_KEY) === "1";
+    return localStorage.getItem(QAI_SERVICE_COLLAPSED_STORAGE_KEY) === "1";
   } catch {
     return false;
   }
 }
 
-const qaiServiceRevealed = ref(readQaiServiceRevealed());
+const qaiServiceCollapsed = ref(readQaiServiceCollapsed());
 
-function toggleQaiServiceReveal(): void {
-  qaiServiceRevealed.value = !qaiServiceRevealed.value;
+function toggleQaiServiceCollapsed(): void {
+  qaiServiceCollapsed.value = !qaiServiceCollapsed.value;
   try {
     localStorage.setItem(
-      QAI_SERVICE_REVEAL_STORAGE_KEY,
-      qaiServiceRevealed.value ? "1" : "0",
+      QAI_SERVICE_COLLAPSED_STORAGE_KEY,
+      qaiServiceCollapsed.value ? "1" : "0",
     );
   } catch {
     // localStorage unavailable (privacy mode / SSR) — falls back to
@@ -378,13 +379,13 @@ function toggleQaiServiceReveal(): void {
 }
 
 /** Entries actually rendered for one provider group: the qai-service group
- *  is clamped to just Route 1 unless revealed (see above); every other
+ *  is clamped to just Route 1 while collapsed (see above); every other
  *  provider's entries pass through unchanged. */
 function visibleEntriesFor(
   providerKey: string,
   entries: CloudEntry[],
 ): CloudEntry[] {
-  if (providerKey !== QAI_SERVICE_PROVIDER_KEY || qaiServiceRevealed.value) {
+  if (providerKey !== QAI_SERVICE_PROVIDER_KEY || !qaiServiceCollapsed.value) {
     return entries;
   }
   return entries.filter(
@@ -701,7 +702,9 @@ onBeforeUnmount(() => {
         ></div>
         <div
           class="model-group-label"
-          @dblclick="providerKey === QAI_SERVICE_PROVIDER_KEY && toggleQaiServiceReveal()"
+          :class="{ 'model-group-label--toggle': providerKey === QAI_SERVICE_PROVIDER_KEY }"
+          :data-testid="providerKey === QAI_SERVICE_PROVIDER_KEY ? 'qai-service-group-label' : undefined"
+          @dblclick="providerKey === QAI_SERVICE_PROVIDER_KEY && toggleQaiServiceCollapsed()"
         >
           <!-- V1 parity (index.html:991) — pinned providers get a 📌
                prefix. `cloudProviders` comes from
@@ -711,7 +714,11 @@ onBeforeUnmount(() => {
             v-if="cloudProviders[providerKey]?.pinned === true"
             class="cloud-pin"
             aria-hidden="true"
-          >📌</span>{{ providerKey.toUpperCase() }}
+          >📌</span>{{ providerKey.toUpperCase() }}<span
+            v-if="providerKey === QAI_SERVICE_PROVIDER_KEY"
+            class="model-group-hint"
+            data-testid="qai-service-group-hint"
+          >{{ t(qaiServiceCollapsed ? 'chat.modelDropdownDblClickExpand' : 'chat.modelDropdownDblClickCollapse') }}</span>
         </div>
         <div
           v-for="entry in visibleEntriesFor(providerKey, entries)"
@@ -788,5 +795,23 @@ onBeforeUnmount(() => {
  */
 .cloud-pin {
   margin-right: var(--space-1);
+}
+
+/*
+ * The QAI-SERVICE label is a double-click toggle: no text selection on the
+ * double-click, a pointer cursor, and a quiet "double-click to expand /
+ * collapse" hint that keeps its own case (the label itself is uppercase).
+ */
+.model-group-label--toggle {
+  cursor: pointer;
+  user-select: none;
+}
+
+.model-group-hint {
+  margin-left: var(--space-2);
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  opacity: 0.75;
 }
 </style>

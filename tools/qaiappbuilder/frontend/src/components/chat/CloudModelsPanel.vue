@@ -109,6 +109,9 @@ interface ModelForm {
   // Vertex AI thinking models require the prior tool_calls' thought_signature
   // to be echoed back; turning this on enables the history-flatten safety net.
   param_thought_signature_required: boolean;
+  // Qwen3 hybrid thinking (``params.thinking.enabled``; default true). Off = the backend sends
+  // ``enable_thinking: false``. Only shown for switchable Qwen models.
+  param_thinking_enabled: boolean;
 }
 
 //: Raw ``params`` object preserved verbatim across an edit so user-authored
@@ -155,7 +158,35 @@ function emptyForm(): ModelForm {
     param_top_p_supported: true,
     param_max_tokens_supported: true,
     param_thought_signature_required: false,
+    param_thinking_enabled: true,
   };
+}
+
+/**
+ * temperature / top_p are never sent to cloud models any more and thought_signature is decided by the
+ * backend from the model family, so their toggles are hidden. The form fields stay so stored values
+ * round-trip unchanged.
+ */
+const SHOW_RETIRED_PARAM_TOGGLES = false;
+
+// Same split as the backend (provider_routing_stream.is_qwen_thinking_switchable): Qwen models whose
+// thinking can be switched off; thinking-only variants (QwQ / QVQ / "...-thinking") are excluded.
+const QWEN_RE = /qwen/i;
+const QWEN_THINKING_ONLY_RE = /qwq|qvq|qwen.*think/i;
+
+function isQwenThinkingSwitchable(...ids: string[]): boolean {
+  const list = ids.filter((id) => id.trim() !== "");
+  return list.some((id) => QWEN_RE.test(id)) && !list.some((id) => QWEN_THINKING_ONLY_RE.test(id));
+}
+
+/** Read ``params.thinking.enabled``, defaulting to ``true`` (thinking on). */
+function readThinkingEnabled(params: RawParams | undefined): boolean {
+  const slice = params?.thinking;
+  if (slice !== null && typeof slice === "object") {
+    const e = (slice as Record<string, unknown>).enabled;
+    if (typeof e === "boolean") return e;
+  }
+  return true;
 }
 
 /** Read a ``params[key].supported`` flag, defaulting to ``true`` (supported). */
@@ -382,6 +413,7 @@ function openEditForm(providerId: string, model: CloudModel): void {
     param_top_p_supported: readSupported(rawParams, "top_p"),
     param_max_tokens_supported: readSupported(rawParams, "max_tokens"),
     param_thought_signature_required: readThoughtSigRequired(rawParams),
+    param_thinking_enabled: readThinkingEnabled(rawParams),
   };
   panelOpen.value = true;
 }
@@ -411,6 +443,7 @@ function cloneForm(providerId: string, model: CloudModel): void {
     param_top_p_supported: readSupported(rawParams, "top_p"),
     param_max_tokens_supported: readSupported(rawParams, "max_tokens"),
     param_thought_signature_required: readThoughtSigRequired(rawParams),
+    param_thinking_enabled: readThinkingEnabled(rawParams),
   };
   panelOpen.value = true;
 }
@@ -445,9 +478,35 @@ function buildModelFromForm(f: ModelForm): CloudModel {
     "thought_signature",
     f.param_thought_signature_required,
   );
+  applyThinkingToggle(params, f.param_thinking_enabled);
   if (Object.keys(params).length > 0) m.params = params;
   return m;
 }
+
+/**
+ * Overlay the Qwen thinking toggle onto ``params.thinking``: on (the default) removes ``enabled`` and
+ * prunes an empty slice, off stores ``{enabled: false}`` - the stored JSON only records the deviation.
+ */
+function applyThinkingToggle(params: RawParams, enabled: boolean): void {
+  const existing =
+    params.thinking !== null && typeof params.thinking === "object"
+      ? { ...(params.thinking as Record<string, unknown>) }
+      : {};
+  if (enabled) {
+    delete existing.enabled;
+  } else {
+    existing.enabled = false;
+  }
+  if (Object.keys(existing).length > 0) {
+    params.thinking = existing;
+  } else {
+    delete params.thinking;
+  }
+}
+
+const showThinkingToggle = computed(() =>
+  isQwenThinkingSwitchable(form.value.model_id, form.value.api_model_id),
+);
 
 /**
  * Overlay a ``supported`` toggle onto ``params[key]``. ``true`` (the default)
@@ -980,14 +1039,20 @@ function onGlobalKeydown(event: KeyboardEvent): void {
             <div class="config-comment" style="margin-bottom:8px">
               {{ t("cloudModels.paramsDesc") }}
             </div>
-            <label class="cloud-model-param-row">
+            <label
+              v-if="SHOW_RETIRED_PARAM_TOGGLES"
+              class="cloud-model-param-row"
+            >
               <span class="cloud-model-param-name">temperature</span>
               <ToggleSwitch
                 v-model="form.param_temperature_supported"
                 aria-label="temperature"
               />
             </label>
-            <label class="cloud-model-param-row">
+            <label
+              v-if="SHOW_RETIRED_PARAM_TOGGLES"
+              class="cloud-model-param-row"
+            >
               <span class="cloud-model-param-name">top_p</span>
               <ToggleSwitch
                 v-model="form.param_top_p_supported"
@@ -1001,7 +1066,10 @@ function onGlobalKeydown(event: KeyboardEvent): void {
                 aria-label="max_tokens"
               />
             </label>
-            <label class="cloud-model-param-row">
+            <label
+              v-if="SHOW_RETIRED_PARAM_TOGGLES"
+              class="cloud-model-param-row"
+            >
               <span class="cloud-model-param-name">
                 thought_signature
                 <span class="cloud-model-param-hint">{{ t("cloudModels.paramThoughtSigHint") }}</span>
@@ -1009,6 +1077,20 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               <ToggleSwitch
                 v-model="form.param_thought_signature_required"
                 aria-label="thought_signature"
+              />
+            </label>
+            <label
+              v-if="showThinkingToggle"
+              class="cloud-model-param-row"
+              data-testid="cloud-model-param-thinking"
+            >
+              <span class="cloud-model-param-name">
+                thinking
+                <span class="cloud-model-param-hint">{{ t("cloudModels.paramThinkingHint") }}</span>
+              </span>
+              <ToggleSwitch
+                v-model="form.param_thinking_enabled"
+                aria-label="thinking"
               />
             </label>
           </div>

@@ -94,6 +94,7 @@ from qai.chat.infrastructure.message_sanitizer import (
     sanitize_tool_messages,
 )
 from qai.chat.infrastructure.model_param_resolver import (
+    CLOUD_UNSENT_SAMPLING_KEYS,
     ModelProfile,
     TUNABLE_KEYS,
     profile_from_config_params,
@@ -116,6 +117,11 @@ __all__ = [
 # recorded / read.  Matches the legacy ``_runtime_limits[model_id]
 # ["max_tokens_max"]`` shape now owned by ``RuntimeLimitStorePort``.
 _MAX_TOKENS_LIMIT_KEY = "max_tokens_max"
+
+#: Body field that switches Qwen3 thinking off for one request. Verified against qai-service (qwen3.7-max,
+#: qwen3.8-flash, 2026-12-02): ``enable_thinking: false`` -> no reasoning; the ``/no_think`` soft switch in the
+#: prompt was NOT honoured (the model reasoned about the literal text instead).
+THINKING_OFF_FIELD = "enable_thinking"
 
 
 _log = get_logger(__name__)
@@ -2690,6 +2696,10 @@ class HttpOpenAICompatibleLLMStream:
         if flatten_flag:
             messages = flatten_tool_calls_without_signature(messages)
 
+        # Qwen thinking off (set by ProviderRoutingLLMStream from params.thinking.enabled: false); applied to
+        # the body after the generic forward loop below so nothing in ``extra`` can override it.
+        thinking_off = bool(extra.pop("__thinking_off__", False))
+
         # Anthropic prompt-cache stable-prefix boundary (改动2b): the
         # ``StreamChatUseCase`` maintains a per-conversation MONOTONIC
         # tool-output aging boundary and forwards the COUNT of oldest frozen
@@ -2781,6 +2791,15 @@ class HttpOpenAICompatibleLLMStream:
 
         payload.update(resolved)
 
+        # Cloud models never get temperature / top_p (product decision): many
+        # current models reject a non-default value (400) or ignore it, and the
+        # per-model toggles were removed from the UI. The service's own
+        # defaults apply. max_tokens is unaffected. Local models keep both.
+        # (Peek, not pop: ``__is_local_model__`` is consumed just below.)
+        if not bool(extra.get("__is_local_model__", False)):
+            for _key in CLOUD_UNSENT_SAMPLING_KEYS:
+                payload.pop(_key, None)
+
         # ---- 3b. Cloud-path tool advertisement (PR-fix-cloud-tools). ----
         # When the streaming use case has populated ``extra["tools_schemas"]``
         # AND the resolved model is NOT local (i.e. an OpenAI-compatible
@@ -2852,6 +2871,10 @@ class HttpOpenAICompatibleLLMStream:
                 # "__flatten_no_signature__", ...) never go on the wire.
                 continue
             payload[key] = value
+
+        if thinking_off:
+            payload[THINKING_OFF_FIELD] = False
+            _log.info("chat.llm_stream.qwen_thinking_off", model_id=model_id, field=THINKING_OFF_FIELD)
 
         # P7 — ``tool_choice`` integrity guard. When the caller (use case
         # extra / cloud catalog override) passed an explicit
