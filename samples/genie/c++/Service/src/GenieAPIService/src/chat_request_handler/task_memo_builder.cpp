@@ -423,9 +423,26 @@ namespace {
         return pos != std::string::npos && std::strtol(content.c_str() + pos + 11, nullptr, 10) != 0;
     }
 
+    bool HasToolFailurePrefix(const std::string& content) {
+        static const char* kPrefixes[] = { "[tool_error]", "[guardrail_blocked]", "[tool_disabled]" };
+        static const char kWrapper[] = "<tool_response>";
+        const size_t wrapper_len = sizeof(kWrapper) - 1;
+        size_t pos = content.find_first_not_of(" \t\r\n");
+        while (pos != std::string::npos && content.compare(pos, wrapper_len, kWrapper) == 0)
+            pos = content.find_first_not_of(" \t\r\n", pos + wrapper_len);
+        if (pos == std::string::npos)
+            return false;
+        for (const char* prefix : kPrefixes)
+            if (content.compare(pos, strlen(prefix), prefix) == 0)
+                return true;
+        return false;
+    }
+
     bool LooksLikeFailure(const std::string& content) {
         if (task_memo_scan::HasPagedReadFooter(content))
             return false;
+        if (HasToolFailurePrefix(content))
+            return true;
         if (HasNonZeroExitMarker(content))
             return true;
         size_t pos = 0;
@@ -507,6 +524,19 @@ namespace {
     std::string FirstFailureLineImpl(const std::string& content) {
         if (!LooksLikeFailure(content))
             return "";
+        if (HasToolFailurePrefix(content)) {
+            size_t scan = 0;
+            while (scan <= content.size()) {
+                const size_t nl = content.find('\n', scan);
+                const size_t end = (nl == std::string::npos) ? content.size() : nl;
+                const std::string trimmed = task_memo_scan::Trim(content.substr(scan, end - scan));
+                if (!trimmed.empty() && !IsWrapperLine(trimmed))
+                    return safe_utf8_truncate(trimmed, 110, "");
+                if (nl == std::string::npos)
+                    break;
+                scan = nl + 1;
+            }
+        }
         const std::string exception = LastPythonExceptionLine(content);
         if (!exception.empty())
             return safe_utf8_truncate(exception, 110, "");
