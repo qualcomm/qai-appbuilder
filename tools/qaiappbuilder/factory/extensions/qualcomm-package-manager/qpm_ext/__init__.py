@@ -407,23 +407,27 @@ _QPM_TEXT = {
         "en": (
             "/qpm            open Get started\n"
             "/qpm settings   open Settings (API key, user ID)\n"
+            "/qpm guide     open Get started (same as /qpm)\n"
             "/qpm submit     open Request CR delivery\n"
             "/qpm help       show this list\n"
-            "Package Manager mode is on: just ask about CRs, builds and releases."
+            "Opening a panel turns Package Manager mode on for this tab; then just ask "
+            "about CRs, builds and releases."
         ),
         "zh-CN": (
             "/qpm            打开“快速上手”\n"
             "/qpm settings   打开设置（API key、用户 ID）\n"
+            "/qpm guide      打开“快速上手”（同 /qpm）\n"
             "/qpm submit     打开“Request CR delivery”\n"
             "/qpm help       显示这份说明\n"
-            "已进入 Package Manager 模式：直接问 CR、构建、发布即可。"
+            "打开面板后，这个标签页即进入 Package Manager 模式：直接问 CR、构建、发布即可。"
         ),
         "zh-TW": (
             "/qpm            開啟「快速上手」\n"
             "/qpm settings   開啟設定（API key、使用者 ID）\n"
+            "/qpm guide      開啟「快速上手」（同 /qpm）\n"
             "/qpm submit     開啟「Request CR delivery」\n"
             "/qpm help       顯示這份說明\n"
-            "已進入 Package Manager 模式：直接詢問 CR、建置、發佈即可。"
+            "開啟面板後，這個標籤頁即進入 Package Manager 模式：直接詢問 CR、建置、發佈即可。"
         ),
     },
     "unknown": {

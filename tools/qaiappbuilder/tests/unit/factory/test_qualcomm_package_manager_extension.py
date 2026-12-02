@@ -20,6 +20,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import shutil
 import sys
 import threading
@@ -1803,6 +1804,28 @@ def test_every_subcommand_the_input_hint_offers_is_understood_by_open_qpm(world)
         assert result.open_panel or name == "help", name
     for s in command["subcommands"]:
         assert set(s["descriptions"]) == {"en", "zh-CN", "zh-TW"}, s["name"]
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN", "zh-TW"])
+def test_qpm_help_lists_every_declared_subcommand_and_nothing_else(world, lang: str) -> None:
+    """help is written by hand; the hint list comes from extension.json. They must agree."""
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    declared = {s["name"] for s in entry["commands"][0]["subcommands"]}
+    lines = qpm(world, "help", lang).message.splitlines()
+    # the rows are a table: the command column is padded to a fixed width, so a row is
+    # `/qpm <word><padding><text>`. The bare `/qpm` row has only padding before its text.
+    rows = [line for line in lines if line.startswith("/qpm")]
+    listed = {m.group(1) for line in rows if (m := re.match(r"^/qpm ([a-z][a-z0-9_-]*) ", line))}
+    assert listed == declared
+    assert len(rows) == len(declared) + 1  # one row per subcommand, plus the bare /qpm
+
+
+def test_qpm_help_does_not_claim_the_mode_is_on(world) -> None:
+    # /qpm help selects nothing, so it must not say "mode is on" / "已进入"
+    for lang in ("en", "zh-CN", "zh-TW"):
+        text = qpm(world, "help", lang).message
+        assert "mode is on" not in text and "已进入" not in text and "已進入" not in text
+    assert qpm(world, "help").open_panel == ""
 
 
 def test_qpm_is_a_command_without_a_toolbar_button(world) -> None:
