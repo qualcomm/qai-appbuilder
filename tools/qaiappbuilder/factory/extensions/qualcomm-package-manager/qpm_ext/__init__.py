@@ -391,6 +391,75 @@ def test_connection(call: ActionCall) -> ActionResult:
     return ActionResult(message=_test_text("ok", call.lang), ok=True)
 
 
+# ---- the /qpm slash command ----------------------------------------------------------------
+
+#: What follows ``/qpm`` -> the front-end panel it opens (``web/index.js``).
+_QPM_PANELS = {
+    "": "guide",
+    "guide": "guide",
+    "start": "guide",
+    "settings": "settings",
+    "submit": "submit",
+}
+
+_QPM_TEXT = {
+    "usage": {
+        "en": (
+            "/qpm            open Get started\n"
+            "/qpm settings   open Settings (API key, user ID)\n"
+            "/qpm submit     open Request CR delivery\n"
+            "/qpm help       show this list\n"
+            "Package Manager mode is on: just ask about CRs, builds and releases."
+        ),
+        "zh-CN": (
+            "/qpm            打开“快速上手”\n"
+            "/qpm settings   打开设置（API key、用户 ID）\n"
+            "/qpm submit     打开“Request CR delivery”\n"
+            "/qpm help       显示这份说明\n"
+            "已进入 Package Manager 模式：直接问 CR、构建、发布即可。"
+        ),
+        "zh-TW": (
+            "/qpm            開啟「快速上手」\n"
+            "/qpm settings   開啟設定（API key、使用者 ID）\n"
+            "/qpm submit     開啟「Request CR delivery」\n"
+            "/qpm help       顯示這份說明\n"
+            "已進入 Package Manager 模式：直接詢問 CR、建置、發佈即可。"
+        ),
+    },
+    "unknown": {
+        "en": "Unknown option: {arg}",
+        "zh-CN": "不认识的参数：{arg}",
+        "zh-TW": "不認識的參數：{arg}",
+    },
+}
+
+
+def _qpm_text(key: str, lang: str) -> str:
+    texts = _QPM_TEXT[key]
+    text = str(lang or "").strip().lower().replace("_", "-")
+    if text.startswith(("zh-tw", "zh-hk", "zh-mo", "zh-hant")):
+        return texts["zh-TW"]
+    return texts["zh-CN"] if text.startswith("zh") else texts["en"]
+
+
+def open_qpm(call: ActionCall) -> ActionResult:
+    """``/qpm [guide|settings|submit|help]``: select Package Manager and open one panel.
+
+    Selecting it (done by the app for ``open_panel``) also adds this extension's prompt to the
+    turns that follow. Nothing here touches QSC; the argument is only compared, never executed.
+    """
+    arg = call.arg.strip().lower()
+    if arg in ("help", "?"):
+        return ActionResult(message=_qpm_text("usage", call.lang))
+    panel = _QPM_PANELS.get(arg)
+    if panel is None:
+        # Do not echo free text back at length; the usage list is the useful part.
+        shown = arg[:40]
+        text = _qpm_text("unknown", call.lang).format(arg=shown)
+        return ActionResult(message=f"{text}\n{_qpm_text('usage', call.lang)}", ok=False)
+    return ActionResult(open_panel=panel)
+
+
 def activate(ctx: ExtensionContext) -> None:
     log.use(ctx.logger)
 
@@ -450,6 +519,7 @@ def activate(ctx: ExtensionContext) -> None:
     )
     _register_routes(ctx)
     ctx.register_action("test_connection", test_connection)
+    ctx.register_action("open_qpm", open_qpm)
     log.info("activated version=%s", ctx.version)
 
 

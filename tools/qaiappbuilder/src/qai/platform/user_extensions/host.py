@@ -1157,7 +1157,7 @@ class UserExtensionHost:
                             "fields": [_field_wire(f) for f in a.fields],
                         }
                         for a in manifest.ui.actions
-                        if a.id in handled and not a.in_settings
+                        if a.id in handled and not a.in_settings and not a.command_only
                     ],
                     "commands": [
                         {

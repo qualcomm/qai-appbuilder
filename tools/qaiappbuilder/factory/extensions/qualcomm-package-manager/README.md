@@ -19,6 +19,25 @@ the things you can ask; clicking an example closes the dialog and sends it to th
 **Request CR delivery** (changes QSC, see below) and **Settings** (your key and user ID). The text of the
 dialogs is fixed; the model is not involved.
 
+### The `/qpm` command
+
+Instead of opening the Extension menu you can type, in any conversation:
+
+| Type | What happens |
+|---|---|
+| `/qpm` | Selects Package Manager and opens **Get started** |
+| `/qpm settings` | Selects it and opens **Settings** (API key, user ID) |
+| `/qpm submit` | Selects it and opens **Request CR delivery** |
+| `/qpm help` | Shows this list in the chat; opens nothing |
+
+Selecting the extension this way is the same as picking it from the menu: this tab is in
+Package Manager mode, so the extension's prompt is added to the turns that follow, until you
+leave with the ✕ on the tag. The command is never sent to the model and talks to nobody (no QSC
+call, the key is not read). An unknown word shows the list and opens nothing. If another extension
+already uses `/qpm`, the name that sorts first keeps it; this one is then always reachable as
+`/qualcomm-package-manager:qpm`. The command lives in `extension.json` (`ui.commands`, with a
+`command_only` action, so it adds no button) and `open_qpm` in `qpm_ext/__init__.py`.
+
 ```
 [1 Get a key on the QSC site] -> [2 Save it in Settings] -> [3 Click an example or ask]
 ```

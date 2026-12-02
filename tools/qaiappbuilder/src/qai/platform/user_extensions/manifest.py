@@ -141,7 +141,7 @@ RESERVED_COMMAND_NAMES: Final[frozenset[str]] = frozenset(
 #: served to the browser; the extension's Python and config stay private).
 UI_MODULE_SUFFIXES: Final[tuple[str, ...]] = (".js", ".mjs")
 _ACTION_KEYS: Final[frozenset[str]] = frozenset(
-    {"id", "label", "description", "fields", "in_settings", "requires_saved"}
+    {"id", "label", "description", "fields", "in_settings", "requires_saved", "command_only"}
 )
 #: At most this many actions may also appear in the settings form (a short row of buttons).
 _MAX_SETTINGS_ACTIONS: Final[int] = 4
@@ -296,6 +296,9 @@ class ActionDeclaration:
     #: With ``in_settings``: the button is off while the form has unsaved changes (the action
     #: works on the SAVED values, e.g. "Test connection").
     requires_saved: bool = False
+    #: Only a slash command (``ui.commands[].action``) runs it: no button in the extension's
+    #: toolbar. It still needs a handler; a command to it is listed as usual.
+    command_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,7 +526,7 @@ def _parse_routes(  # noqa: PLR0912 - validate each independent route field
     return tuple(out)
 
 
-def _parse_ui(raw: Any) -> UiDeclaration | None:
+def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check per ui field
     if raw is None:
         return None
     obj = _object(raw, "ui")
@@ -559,9 +562,19 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
             fields.append(f)
         in_settings = entry.get("in_settings", False)
         requires_saved = entry.get("requires_saved", False)
-        for flag, value in (("in_settings", in_settings), ("requires_saved", requires_saved)):
+        command_only = entry.get("command_only", False)
+        for flag, value in (
+            ("in_settings", in_settings),
+            ("requires_saved", requires_saved),
+            ("command_only", command_only),
+        ):
             if not isinstance(value, bool):
                 raise ManifestError(f"{where}.{flag} must be true or false")
+        if command_only and (in_settings or fields):
+            raise ManifestError(
+                f"{where}.command_only cannot be combined with in_settings or fields "
+                "(a slash command has no form and no settings button)"
+            )
         if requires_saved and not in_settings:
             raise ManifestError(f"{where}.requires_saved is only valid with in_settings")
         if in_settings and fields:
@@ -573,6 +586,7 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:
             ActionDeclaration(
                 in_settings=in_settings,
                 requires_saved=requires_saved,
+                command_only=command_only,
                 id=action_id,
                 label=_text(entry["label"], label=f"{where}.label"),
                 description=_text(entry["description"], label=f"{where}.description")

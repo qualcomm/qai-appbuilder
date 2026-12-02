@@ -155,6 +155,54 @@ def test_a_loaded_extension_lists_its_commands(make_ext, new_host) -> None:
     ]
 
 
+def _command_only_ext(make_ext, flag: Any = True) -> None:
+    data = ui([cmd()])
+    data["actions"][0]["command_only"] = flag
+    make_ext("demo-ext", manifest_data=manifest("demo-ext", entry="main.py", ui=data), code=CODE)
+
+
+def test_a_command_only_action_runs_from_the_command_but_has_no_toolbar_button(
+    make_ext, new_host
+) -> None:
+    _command_only_ext(make_ext)
+    host = new_host()
+    host.load_all()
+    (entry,) = host.ui_entries()
+    assert entry["actions"] == []  # no button in the extension's toolbar
+    assert [c["name"] for c in entry["commands"]] == ["demo"]  # the command still works
+    assert host.settings_actions("demo-ext") == []  # and it is not a settings button either
+    decl, handler = host.action_handler("demo-ext", "hello")
+    assert asyncio.run(run_action(decl, handler, {}, arg="x")).message == "hi x"
+
+
+def test_an_action_without_the_flag_keeps_its_toolbar_button(make_ext, new_host) -> None:
+    _command_only_ext(make_ext, flag=False)
+    host = new_host()
+    host.load_all()
+    assert [a["id"] for a in host.ui_entries()[0]["actions"]] == ["hello"]
+
+
+@pytest.mark.parametrize(
+    ("patch", "match"),
+    [
+        ({"command_only": "yes"}, "must be true or false"),
+        ({"command_only": True, "in_settings": True}, "cannot be combined"),
+        (
+            {
+                "command_only": True,
+                "fields": [{"key": "k", "type": "text", "label": "K"}],
+            },
+            "cannot be combined",
+        ),
+    ],
+)
+def test_command_only_is_validated(patch: dict[str, Any], match: str) -> None:
+    data = ui()
+    data["actions"][0].update(patch)
+    with pytest.raises(ManifestError, match=match):
+        parse_manifest(manifest(ui=data, entry="main.py"), root=Path("/x/demo-ext"))
+
+
 def test_a_command_without_a_handler_is_not_listed(make_ext, new_host) -> None:
     _ext(make_ext, "demo-ext", [cmd()], code="def activate(ctx):\n    pass\n")
     host = new_host()

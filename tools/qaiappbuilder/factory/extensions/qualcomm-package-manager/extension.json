@@ -87,6 +87,27 @@
         },
         "in_settings": true,
         "requires_saved": true
+      },
+      {
+        "id": "open_qpm",
+        "command_only": true,
+        "label": { "en": "/qpm", "zh-CN": "/qpm", "zh-TW": "/qpm" },
+        "description": {
+          "en": "Runs the /qpm command: opens a panel of this extension.",
+          "zh-CN": "执行 /qpm 命令：打开这个扩展的面板。",
+          "zh-TW": "執行 /qpm 指令：開啟這個擴充功能的面板。"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "name": "qpm",
+        "action": "open_qpm",
+        "description": {
+          "en": "Qualcomm Package Manager: /qpm, /qpm settings, /qpm submit, /qpm help",
+          "zh-CN": "Qualcomm Package Manager：/qpm、/qpm settings、/qpm submit、/qpm help",
+          "zh-TW": "Qualcomm Package Manager：/qpm、/qpm settings、/qpm submit、/qpm help"
+        }
       }
     ]
   },

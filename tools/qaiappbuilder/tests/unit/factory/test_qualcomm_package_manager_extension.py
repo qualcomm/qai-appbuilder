@@ -1783,6 +1783,84 @@ def test_a_diff_download_waits_at_least_60_s_and_follows_a_longer_setting(
 # ---- the Test connection button ---------------------------------------------------------------
 
 
+# ---- /qpm -------------------------------------------------------------------------------
+
+
+def qpm(world, arg: str = "", lang: str = "en"):
+    decl, handler = world.host.action_handler(NAME, "open_qpm")
+    return asyncio.run(run_action(decl, handler, {}, arg=arg, lang=lang))
+
+
+def test_qpm_is_a_command_without_a_toolbar_button(world) -> None:
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    (command,) = entry["commands"]
+    assert (command["name"], command["action"]) == ("qpm", "open_qpm")
+    assert set(command["descriptions"]) == {"en", "zh-CN", "zh-TW"}
+    assert entry["actions"] == []  # no extra button next to the three panel buttons
+    assert [b["id"] for b in world.host.settings_actions(NAME)] == ["test_connection"]
+
+
+@pytest.mark.parametrize(
+    ("arg", "panel"),
+    [
+        ("", "guide"),
+        ("guide", "guide"),
+        ("start", "guide"),
+        ("settings", "settings"),
+        ("SETTINGS", "settings"),
+        ("  submit  ", "submit"),
+    ],
+)
+def test_qpm_opens_the_panel_the_argument_names(world, arg: str, panel: str) -> None:
+    result = qpm(world, arg)
+    assert result.open_panel == panel and result.ok is True and result.message == ""
+
+
+def test_qpm_opens_only_panels_the_front_end_really_has(world) -> None:
+    source = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    for arg in ("", "settings", "submit"):
+        assert f'id: "{qpm(world, arg).open_panel}"' in source
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN", "zh-TW", ""])
+def test_qpm_help_lists_every_form_and_opens_nothing(world, lang: str) -> None:
+    for arg in ("help", "?"):
+        result = qpm(world, arg, lang)
+        assert result.open_panel == "" and result.ok is True
+        for word in ("/qpm settings", "/qpm submit", "/qpm help"):
+            assert word in result.message
+
+
+def test_qpm_help_follows_the_ui_language(world) -> None:
+    assert "Get started" in qpm(world, "help", "en").message
+    assert "快速上手" in qpm(world, "help", "zh-CN").message
+    assert "快速上手" in qpm(world, "help", "zh-TW").message
+
+
+def test_qpm_with_an_unknown_argument_says_so_opens_nothing_and_shows_the_usage(world) -> None:
+    result = qpm(world, "frobnicate")
+    assert result.ok is False and result.open_panel == ""
+    assert "frobnicate" in result.message and "/qpm settings" in result.message
+
+
+def test_qpm_does_not_echo_a_long_argument(world) -> None:
+    result = qpm(world, "x" * 500)
+    assert "x" * 41 not in result.message and result.ok is False
+
+
+def test_qpm_never_touches_qsc_or_the_key(world, qsc) -> None:
+    world.store.set("ext." + NAME, "qsc_api_key", KEY)
+    for arg in ("", "settings", "submit", "help", "nope"):
+        qpm(world, arg)
+    assert qsc.requests == []
+
+
+def test_qpm_does_not_clash_with_a_built_in_chat_command() -> None:
+    from qai.platform.user_extensions import RESERVED_COMMAND_NAMES
+
+    assert "qpm" not in RESERVED_COMMAND_NAMES
+
+
 def test_test_connection_is_a_settings_button_and_not_a_chat_box_action(world) -> None:
     buttons = world.host.settings_actions(NAME)
     assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
