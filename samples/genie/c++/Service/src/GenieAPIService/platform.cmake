@@ -378,7 +378,8 @@ if (MSVC)
         )
 
         ExternalProject_Add(AdrenoOpenCLKernels
-                URL https://apigwx-aws.qualcomm.com/qsc/public/v1/api/download/software/tools/Adreno_Kernel_Library_GGML/Windows/0.0.7/adreno-opencl-kernels-0.0.7.zip
+                URL https://softwarecenter.qualcomm.com/api/download/software/tools/Adreno_Kernel_Library_GGML/Windows/0.0.15/adreno-opencl-kernels-0.0.15.zip
+                URL_HASH SHA256=325c89a3bce51abe95f40c6bacece005d5ca9cf6166eb5f17d33592cd13ab795
                 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
                 SOURCE_DIR ${CMAKE_BINARY_DIR}/adreno-opencl-kernels-src
                 CONFIGURE_COMMAND ""
@@ -427,6 +428,7 @@ if (MSVC)
                 -DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON
                 # fork README 第7节要求的 Adreno OpenCL 运行时 kernel 支持(与上面预编译 bin kernel 并存)
                 -DGGML_OPENCL_USE_ADRENO_KERNELS=ON
+                -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=OFF
                 -DGGML_OPENCL_EMBED_KERNELS=ON
                 -DGGML_OPENCL_TARGET_VERSION=300
                 -DLLAMA_CURL=OFF
