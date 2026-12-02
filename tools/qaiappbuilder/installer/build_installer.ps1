@@ -126,7 +126,9 @@ if (-not $Version) {
     $Version = [string]$bi.version
 }
 if ($Version -notmatch '^\d+(\.\d+){1,3}') { Fail "bad version '$Version'" }
-Info "version: $Version"
+# VersionInfo (exe properties) must be numeric x.y.z[.w]; a suffix like ".beta.1" stays in AppVersion / file name only.
+$VersionNumeric = ([regex]::Match($Version, '^\d+(\.\d+){1,3}')).Value
+Info "version: $Version (file version $VersionNumeric)"
 
 # ---- QAIRT version --------------------------------------------------------
 # qairt_release.json is the single source of truth; qai_appbuilder is released with the SDK, so its tag is the first three
@@ -395,7 +397,7 @@ foreach ($a in $arches) {
     [IO.File]::WriteAllLines($skillInc, [string[]]$skillLines, (New-Object Text.UTF8Encoding($false)))
     Info "built-in skills cleaned on upgrade: $($skillLines.Count)"
     Info "compiling installer ($a) ..."
-    & $IsccPath /Q "/DAppVersion=$Version" "/DArch=$a" "/DQairtTag=$AbTag" "/DStageDir=$stage" "/DOutDir=$OutDir" "/DDesktopIdentifier=$DesktopId" "/DInstallDeleteSkills=$skillInc" $iss
+    & $IsccPath /Q "/DAppVersion=$Version" "/DVersionNumeric=$VersionNumeric" "/DArch=$a" "/DQairtTag=$AbTag" "/DStageDir=$stage" "/DOutDir=$OutDir" "/DDesktopIdentifier=$DesktopId" "/DInstallDeleteSkills=$skillInc" $iss
     if ($LASTEXITCODE -ne 0) { Fail "ISCC failed for $a (exit $LASTEXITCODE)" }
     if (-not $KeepStage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }

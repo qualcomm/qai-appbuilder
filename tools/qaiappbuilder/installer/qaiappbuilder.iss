@@ -1,4 +1,4 @@
-﻿; ---------------------------------------------------------------------
+; ---------------------------------------------------------------------
 ; Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
 ; SPDX-License-Identifier: BSD-3-Clause
 ; ---------------------------------------------------------------------
@@ -13,6 +13,9 @@
 
 #ifndef AppVersion
   #error Pass /DAppVersion=x.y.z
+#endif
+#ifndef VersionNumeric
+  #define VersionNumeric AppVersion
 #endif
 #ifndef Arch
   #error Pass /DArch=x64 or /DArch=arm64
@@ -48,7 +51,7 @@ AppId={{6E3B1F52-8C0A-4D57-9B1E-3A7C5D2F8E14}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Qualcomm Technologies, Inc.
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#VersionNumeric}
 ; Layout: the wizard picks the PARENT folder ({app}, default %LOCALAPPDATA%\QAIAppBuilder); every program file goes
 ; one level down into {app}\app. So {app}\app only ever holds what this product put there (installed files plus what
 ; it writes at run time: data\, models\, vendor\ ...), and the uninstaller can simply delete {app}\app as a whole
