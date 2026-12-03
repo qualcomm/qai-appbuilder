@@ -2094,14 +2094,31 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
         "--no-warmup",
         "-s", "42",
     };
+    bool target_fa_on = false;
     if (plan)
     {
+        target_fa_on = llama_runtime::FlashAttnEnabled(plan->fa_target);
         arg_strings.insert(arg_strings.end(),
-                           {"-fa", llama_runtime::FlashAttnEnabled(plan->fa_target) ? "on" : "off"});
+                           {"-fa", target_fa_on ? "on" : "off"});
     }
     else if (!draft_config.flash_attn.empty())
     {
+        target_fa_on = (draft_config.flash_attn == "on");
         arg_strings.insert(arg_strings.end(), {"-fa", draft_config.flash_attn});
+    }
+
+    if (target_fa_on && (speculative_requested || draft_free_requested) &&
+        draft_config.spec_type.find("dflash") != std::string::npos)
+    {
+        if (std::getenv("GGML_OPENCL_FA_KQ_INT8") == nullptr)
+        {
+#if defined(_WIN32)
+            _putenv_s("GGML_OPENCL_FA_KQ_INT8", "0");
+#else
+            setenv("GGML_OPENCL_FA_KQ_INT8", "0", 1);
+#endif
+            My_Log{} << "[Env] GGML_OPENCL_FA_KQ_INT8=0 set\n";
+        }
     }
     if (!speculative_requested)
     {
