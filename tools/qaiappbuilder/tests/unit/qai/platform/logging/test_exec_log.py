@@ -16,12 +16,14 @@ import asyncio
 import io
 import json
 import logging
+import time
 
 import pytest
 
 from qai.platform.logging import configure_logging
 from qai.platform.logging.exec_log import ExecCallLog, classify_outcome
 from qai.platform.logging.redact_command import MAX_COMMAND_CHARS, redact_command
+from qai.platform.logging.redact_log import redact_log_text
 
 pytestmark = [pytest.mark.unit]
 
@@ -80,6 +82,15 @@ class Clock:
         ("sshpass -p hunter2 ssh host", "hunter2"),
         ("curl -u admin:pw0rd http://host", "pw0rd"),
         ("curl -s --user 'admin:pw0rd' http://host", "pw0rd"),
+        ("curl -uadmin:pw0rd http://host", "pw0rd"),  # attached to the flag
+        ("curl --user=admin:pw0rd http://host", "pw0rd"),
+        # the credential of an Authorization header is the word AFTER the scheme
+        ('curl -H "Authorization: Basic dXNlcjpwYXNzd29yZA==" https://h', "dXNlcjpwYXNzd29yZA"),
+        ('git -c http.extraheader="AUTHORIZATION: basic dXNlcjpwYXNz" fetch', "dXNlcjpwYXNz"),
+        # names the suffix rule missed
+        ("PGPASSWORD=hunter2 psql -h db", "hunter2"),
+        ("set OPENAI_KEY=abc123def456", "abc123def456"),
+        ("$env:GITLAB_PAT=glpat-abc123def456", "abc123def456"),
     ],
 )
 def test_a_credential_in_a_command_never_reaches_the_log_text(command: str, secret: str) -> None:
@@ -105,6 +116,10 @@ def test_a_credential_in_a_command_never_reaches_the_log_text(command: str, secr
         "set TOKENIZER=bert && run",  # not a secret word, just starts like one
         "python x.py max_tokens=4096 prompt_tokens=10",  # token COUNTS
         "set HAS_API_KEY=True",  # a flag's state
+        "mysql -h host -P3306 -u root",  # capital -P is the PORT, only -p is a password
+        "python x.py --max-token 512 --num-tokens 8",  # token COUNTS
+        "python x.py checkpoint_key=a dedup_key=b month_key=c",  # *_key that is not a secret
+        "echo Basic configuration loaded",  # "Basic" without the Authorization header
     ],
 )
 def test_an_ordinary_command_is_left_alone(command: str) -> None:
@@ -315,3 +330,27 @@ def test_a_broken_logger_never_raises(monkeypatch) -> None:
     call.output(stdout=1)
     call.end(exit_code=0)  # and so does the end
     assert call.ended
+
+
+@pytest.mark.parametrize("unit", ["a-", "a.", "a+", "a_", "x=", "authorization: ", "password"])
+def test_masking_a_long_hostile_line_is_linear(unit: str) -> None:
+    """A long run with no ``://`` and no secret used to be retried from every ``-`` (quadratic:
+    40 KB took 4 s, on the event loop, for every exec.start). Quadrupling the input must not
+    take 16x as long. Compared as a ratio with a generous bound, so a slow CI box does not
+    flake it."""
+
+    def best(n: int) -> float:
+        text = unit * n
+        runs = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            redact_log_text(text)
+            runs.append(time.perf_counter() - t0)
+        return min(runs)
+
+    # 2 000 / 8 000 repeats (4-16 KB): small enough that the OLD quadratic code still finishes
+    # in a few seconds, so a regression FAILS the test instead of hanging the suite.
+    small, large = best(2_000), best(8_000)  # 4x the input
+    # linear -> ~4x the time, quadratic -> ~16x. 9x sits between with room on both sides.
+    assert large < max(small * 9, 0.05), f"{unit!r}: {small:.4f}s -> {large:.4f}s for 4x input"
+    assert large < 0.5  # and an absolute ceiling

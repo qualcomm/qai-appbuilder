@@ -39,9 +39,12 @@ _FLAG_NAMES = (
     r"password|passwd|pwd|pass|token|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
     r"session[_-]?token|private[_-]?key|credential|credentials|authorization|cookie"
 )
+# ``--max-token 512`` / ``--num-tokens`` / ``--total-token``: a token COUNT, not a credential.
+_COUNT_WORDS = r"max|min|num|total|prompt|completion|cache|reasoning"
 _FLAG_VALUE = re.compile(
     rf"""(?ix)
-    (?P<flag>(?<![\w-])--?(?:[a-z0-9]+[_-])*(?:{_FLAG_NAMES}))   # --token  --db-password  -token
+    (?P<flag>(?<![\w-])--?(?!(?:{_COUNT_WORDS})[_-])
+        (?:[a-z0-9]+[_-])*(?:{_FLAG_NAMES}))   # --token  --db-password  -token
     (?P<sep>\s+|=)
     (?P<value>"[^"]*"|'[^']*'|[^\s"'][^\s]*)
     """
@@ -54,13 +57,14 @@ _SAME_COMMAND = r"[^;&|\n]*?"
 #: ``curl -u user:pw`` / ``curl --user user:pw`` (also wget / http): the part after ``:``.
 _USER_PASS = re.compile(
     rf"""(?ix)
-    (?P<head>\b(?:curl|wget|http|https){_SAME_COMMAND}(?<![\w-])(?:-u|--user|--proxy-user)(?:\s+|=))
+    (?P<head>\b(?:curl|wget|http|https){_SAME_COMMAND}(?<![\w-])(?:-u|--user|--proxy-user)(?:\s*=?\s*))
     (?P<q>["']?)(?P<user>[^\s:"']+):(?P<pw>[^\s"']+)(?P=q)
     """
 )
 #: ``mysql -pS3cret`` (attached: ``-p secret`` would be the database name, mysql prompts).
+#: Only the lower-case ``-p``: ``-P3306`` is the PORT.
 _MYSQL_P = re.compile(
-    rf"(?i)(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump){_SAME_COMMAND}(?<![\w-])-p)"
+    rf"(?i)(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump){_SAME_COMMAND}(?<![\w-])(?-i:-p))"
     r"(?P<pw>\"[^\"]*\"|'[^']*'|[^\s\"']+)"
 )
 #: ``docker login -p x`` / ``sshpass -p x`` (also podman / nerdctl / helm registry login).
