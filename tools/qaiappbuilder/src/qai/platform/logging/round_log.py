@@ -82,9 +82,14 @@ def log_round(
     finish: str = "",
     conversation_id: str | None = None,
     tab_id: str | None = None,
+    event: str = "chat.round",
+    extra: Mapping[str, Any] | None = None,
 ) -> None:
     """Write the ``chat.round`` line. ``finish`` is why the round ended (``tool_calls`` /
-    ``stop`` / ``length`` / ``error``), whatever the provider reported, or ``""``."""
+    ``stop`` / ``length`` / ``error``), whatever the provider reported, or ``""``.
+
+    ``event`` / ``extra`` let a sub-agent write the same line shape under its own name
+    (``subagent.round``) with its id; ``extra`` never overrides the standard fields."""
     try:
         names = tool_names(tool_calls)
         fields: dict[str, Any] = {
@@ -99,6 +104,8 @@ def log_round(
         }
         if selected_model and selected_model != model:
             fields["selected_model"] = selected_model
-        _log.info("chat.round", **fields)
+        for key, value in (extra or {}).items():
+            fields.setdefault(key, value)
+        _log.info(event, **fields)
     except Exception:  # noqa: BLE001 - never break the turn
         return

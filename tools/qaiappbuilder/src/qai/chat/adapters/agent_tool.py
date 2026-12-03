@@ -171,6 +171,7 @@ from qai.chat.domain.sub_agent_error import SubAgentError, SubAgentErrorKind
 from qai.chat.domain.sub_agent_spawn_request import SubAgentSpawnRequest
 from qai.platform.ids import IdGenerator, UlidGenerator
 from qai.platform.logging import get_logger
+from qai.platform.logging.subagent_log import SubAgentRunLog
 from qai.platform.scheduling.tool_concurrency import ToolConcurrencyManager
 from qai.platform.time import Clock, SystemClock
 
@@ -1299,6 +1300,15 @@ class AgentToolHandler:
             except Exception:  # noqa: BLE001 — never block the run on fan-out
                 pass
 
+        # The run's service-log lines (subagent.start / .round / .end). Created here so the
+        # error and cancel exits below can close it too: exactly one subagent.end per run.
+        run_log = SubAgentRunLog(
+            conversation_id=request.conversation_id.value,
+            tab_id=str(request.tab_id),
+            agent_index=agent_index,
+            now_ms=lambda: int(self._clock.now().timestamp() * 1000),
+        )
+
         try:
             async for event in self._iter_loop(
                 description=description,
@@ -1325,6 +1335,7 @@ class AgentToolHandler:
                 preassigned_subagent_id=preassigned_subagent_id,
                 task_id=task_id,
                 on_running_persisted=on_running_persisted,
+                run_log=run_log,
             ):
                 _publish(event)
                 yield event
@@ -1334,6 +1345,7 @@ class AgentToolHandler:
                 error=str(exc),
                 error_type=type(exc).__name__,
             )
+            run_log.end("error", error=f"{type(exc).__name__}: {exc}")
             err_event: SubAgentEvent = {
                 "type": "subagent_error",
                 "index": agent_index,
@@ -1356,6 +1368,9 @@ class AgentToolHandler:
             # carries the resolved id (== ``session.id.value`` == ``abort_id``,
             # set at ``agent_tool.py`` ~1254). Best-effort — never let cleanup
             # mask the exception being unwound.
+            # A run the parent cancelled (Stop cascade / aclose) never reached its own end
+            # line: write it here, so every run that started has one. No-op otherwise.
+            run_log.end("cancelled")
             _abort_id = broadcast.get("id")
             # Task ledger: this run is no longer in flight (every exit path).
             if self._task_ledger is not None and task_id:
@@ -1707,6 +1722,9 @@ class AgentToolHandler:
         # durable (and its stop flag registered), so the bridge hands out the
         # handle - and the caller builds the card - only for a run that exists.
         on_running_persisted: Callable[[], None] | None = None,
+        # Service-log lines of this run (``iter_events`` owns it so its error / cancel
+        # exits can close it). ``None`` -> a private one.
+        run_log: SubAgentRunLog | None = None,
     ) -> AsyncIterator[SubAgentEvent]:
         """Run the sub-agent agentic loop and yield SSE events.
 
@@ -1950,6 +1968,26 @@ class AgentToolHandler:
         # behaviour; the same bug the field fixes).
         if parent_round_index is not None:
             start_event["round"] = parent_round_index
+        if run_log is None:
+            run_log = SubAgentRunLog(
+                conversation_id=conversation_id.value,
+                tab_id=str(tab_id),
+                agent_index=agent_index,
+                now_ms=lambda: int(self._clock.now().timestamp() * 1000),
+            )
+        run_log.start(
+            subagent_id=session.id.value if session is not None else None,
+            subagent_type=(
+                session.subagent_type if session is not None else profile.name
+            ),
+            model=model_hint,
+            depth=spawn_depth,
+            parent_subagent_id=(
+                parent_subagent_id.value if parent_subagent_id is not None else None
+            ),
+            resumed=bool(prior_wire),
+            max_rounds=effective_max_rounds or None,  # 0 = no cap
+        )
         yield start_event
 
         # Persist the RUNNING session NOW (early), so the conversation's
@@ -2139,6 +2177,9 @@ class AgentToolHandler:
         accumulated_text: list[str] = []
         rounds_done = 0
         interrupted = False
+        # For subagent.end: the round error message, and whether the run hit its ceiling.
+        _end_error: str | None = None
+        _hit_max_rounds = False
         # Block 4 — rounds accumulate ACROSS resumes (the persisted ``rounds``
         # is the cumulative total of all runs of this sub-agent, not just the
         # current run). The loop budget (``self._max_rounds``) still resets to
@@ -2328,6 +2369,11 @@ class AgentToolHandler:
             _anchor = _sub_cache_anchor if _sub_cache_anchor > 0 else _aged_run
 
             sub_extra: dict[str, Any] = {"messages": send_wire}
+            # The transport writes the model it actually sent into this box (a control
+            # key, never posted); subagent.round reports it.
+            _box = run_log.round_box()
+            if _box is not None:
+                sub_extra["__sent_model_out__"] = _box
             if _anchor > 0:
                 sub_extra["__cache_stable_aged_prefix__"] = _anchor
             if sub_tools:
@@ -2976,6 +3022,7 @@ class AgentToolHandler:
             # persisted assistant turn after the loop). No-op when the store is
             # unwired (legacy/stub parity). Best-effort: a failure never blocks
             # the run.
+            run_log.round_opened(round_no)  # the subagent.round line's start time
             if self._prompt_snapshot_store is None:
                 return
             rid = await self._save_sub_round_snapshot(
@@ -3062,6 +3109,17 @@ class AgentToolHandler:
             # loops; see the tail of this function for the retry / stop
             # decision logic).
             _usage = end_payload.get("usage")
+            # One subagent.round line per ended round (what it asked for, how long).
+            run_log.round_ended(
+                round_no,
+                tool_calls=tool_calls,
+                usage=_usage if isinstance(_usage, dict) else None,
+                finish=(
+                    "length"
+                    if end_payload.get("truncated")
+                    else ("tool_calls" if tool_calls else "stop")
+                ),
+            )
             # Task ledger: exactly once per ended sub-agent round, attributed
             # to THIS run's session under the spawning task.
             if self._task_ledger is not None and task_id:
@@ -3257,7 +3315,7 @@ class AgentToolHandler:
                 # domain ``last_prompt_tokens`` so the next run pins the truth
                 # (and DISTINGUISHES sub-agent rounds from the parent's, which
                 # share the parent ``conversation_id`` in ``extract_usage`` logs).
-                _log.info(
+                _log.debug(
                     "chat.diag.subagent_usage",
                     subagent_id=session.id.value,
                     round_no=round_no,
@@ -3342,6 +3400,7 @@ class AgentToolHandler:
             # the run anyway). Same allow-overshoot-then-stop rule as the main
             # agent.
             if _budget_break["triggered"] and has_pending:
+                _budget_break["stopped"] = True  # subagent.end: reason=token_budget
                 return RoundEndDecision(
                     stop=True,
                     final_text=(
@@ -3425,6 +3484,9 @@ class AgentToolHandler:
                     }
                 elif isinstance(ev, KernelError):
                     rounds_done = ev.round_no
+                    # The round ended on an error frame (no END, so no on_round_end): it is
+                    # still open in run_log, and subagent.end closes it with finish=error.
+                    _end_error = ev.message
                     accumulated_text.append(
                         f"[sub-agent round {ev.round_no} error: {ev.message}]"
                     )
@@ -3534,6 +3596,7 @@ class AgentToolHandler:
                     break
                 elif isinstance(ev, KernelMaxRoundsReached):
                     rounds_done = ev.round_no
+                    _hit_max_rounds = True
                     round_text = ev.last_text
                     # Explicit "did NOT finish" marker (Fix: V1/v0.5 returned a
                     # half-result with no clear signal). The ``[sub-agent
@@ -3548,7 +3611,7 @@ class AgentToolHandler:
                 elif isinstance(ev, KernelAborted):
                     # Cooperative interrupt fired before a round opened (V1 parity:
                     # the in-flight round, if any, already ran to completion).
-                    interrupted = True
+                    interrupted = True  # a round aborted mid-stream is closed by subagent.end
                     rounds_done = ev.round_no - 1
                     accumulated_text.append(
                         "[sub-agent INTERRUPTED — stopped by user before "
@@ -3667,6 +3730,26 @@ class AgentToolHandler:
         if _live_used_tokens["used"] is not None:
             done_event["used_tokens"] = _live_used_tokens["used"]
             done_event["context_limit"] = _context_limit
+        # subagent.end, before the terminal frame (the consumer may stop iterating at it).
+        # Same precedence as the typed failure below: a user stop wins over an error.
+        if interrupted:
+            _outcome, _reason = "interrupted", None
+        elif had_error:
+            _outcome, _reason = "error", None
+        elif _hit_max_rounds:
+            _outcome, _reason = "incomplete", "max_rounds"
+        elif _no_progress_break["triggered"]:
+            _outcome, _reason = "stopped", "no_progress"
+        elif _budget_break.get("stopped"):
+            _outcome, _reason = "stopped", "token_budget"
+        else:
+            _outcome, _reason = "ok", None
+        run_log.end(
+            _outcome,
+            result_chars=len(final),
+            error=_end_error if had_error else None,
+            reason=_reason,
+        )
         # ``subagent_id`` is the resumable handle (optional appended field,
         # §3.1) — present only when the session was persisted. The main agent
         # re-passes it as ``resume_subagent_id`` to wake this sub-agent; the

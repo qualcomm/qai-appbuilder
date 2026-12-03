@@ -55,6 +55,7 @@ DEMOTED_EVENTS = (
     "chat.llm_stream.max_tokens_outgoing",
     "chat.compaction.overhead_estimate",
     "persistence.write_batch_coalesced",
+    "chat.diag.subagent_usage",  # agent_tool.py: replaced by subagent.round / .end
 )
 
 #: What a person reads the default log for. These must keep their level.
@@ -127,6 +128,7 @@ def test_each_demoted_event_is_still_emitted_and_only_at_debug(event: str) -> No
         "src/qai/chat/adapters/system_prompt_builder.py",
         "src/qai/chat/adapters/conversation_write_queue.py",
         "src/qai/chat/infrastructure/llm_stream.py",
+        "src/qai/chat/adapters/agent_tool.py",
         "interfaces/http/routes/chat/_rest.py",
     ):
         for m in re.finditer(
