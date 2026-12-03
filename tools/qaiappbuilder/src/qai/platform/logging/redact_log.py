@@ -39,6 +39,26 @@ _KEY_VALUE = re.compile(
     """
 )
 
+# A prefixed variable / field name ENDING in a secret word: ``HF_TOKEN=``, ``DB_PASSWORD=``,
+# ``AWS_SECRET_ACCESS_KEY=``, ``$env:QAI_API_KEY = "..."``. ``_KEYS`` above needs a word
+# boundary before the secret word, and ``_`` is a word character, so it never sees these.
+# Only the LAST segment counts and it is singular: ``max_tokens=`` / ``prompt_tokens=`` (token
+# COUNTS, all over this log) and ``token_backend=`` stay readable.
+_SECRET_SUFFIX = (
+    r"token|secret|secret[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|apikey|"
+    r"password|passwd|pwd|private[_-]?key|credential|credentials|auth"
+)
+_PREFIXED_KEY_VALUE = re.compile(
+    rf"""(?ix)
+    (?P<key>["']?(?<![A-Za-z0-9_-])[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*[_-](?:{_SECRET_SUFFIX})
+      (?![A-Za-z0-9_-])["']?)                  # optionally quoted (a JSON key)
+    (?P<sep>\s*[:=]\s*)
+    (?P<value>"[^"]*"|'[^']*'|[^\s,;&}}\]]+)
+    """
+)
+#: Values that are a flag's state, not a secret (``has_api_key=True``).
+_NOT_SECRET = frozenset({"true", "false", "none", "null", ""})
+
 # Provider-style secret keys (OpenAI / Anthropic / DashScope "sk-...", GitHub, Slack, AWS).
 _PROVIDER_KEYS = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
@@ -53,6 +73,8 @@ _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@"
 
 def _mask_value(match: re.Match[str]) -> str:
     value = match.group("value")
+    if value.strip("\"'").lower() in _NOT_SECRET or value.strip("\"'") == MASK:
+        return match.group(0)
     masked = value[0] + MASK + value[0] if value[:1] in "\"'" else MASK
     return f"{match.group('key')}{match.group('sep')}{masked}"
 
@@ -66,4 +88,5 @@ def redact_log_text(text: str) -> str:
     text = _JWT.sub(MASK, text)
     text = _PROVIDER_KEYS.sub(MASK, text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {MASK}", text)
+    text = _PREFIXED_KEY_VALUE.sub(_mask_value, text)
     return _KEY_VALUE.sub(_mask_value, text)

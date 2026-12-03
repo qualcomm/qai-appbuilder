@@ -48,6 +48,10 @@ _FAKE_ANTHROPIC_KEY = "sk-" + "ant-api03-ABCDEFGHIJKLMNOPQRSTUV"
         (f"id {_FAKE_JWT} end", _FAKE_JWT_PAYLOAD),
         ("proxy http://alice:pa55word@proxy.example:8080/x", "pa55word"),
         ("GET https://x.blob.core.windows.net/a?sv=2018&sig=AbC%2Bdef%3D&jwt=eyJ0", "AbC%2Bdef%3D"),
+        # a prefixed name: ``_`` is a word character, so the plain key rule never saw these
+        ("env HF_TOKEN=hf_abcdefghijklmnop", "hf_abcdefghijklmnop"),
+        ("AWS_SECRET_ACCESS_KEY: wJalrXUtnFEMIK7MDENG", "wJalrXUtnFEMIK7MDENG"),
+        ('{"DB_PASSWORD": "hunter2hunter2"}', "hunter2hunter2"),
     ],
 )
 def test_credentials_are_masked(raw: str, secret: str) -> None:
@@ -63,6 +67,9 @@ def test_credentials_are_masked(raw: str, secret: str) -> None:
         "chat.token_backend backend=pure prompt_tokens=120 completion_tokens=33",
         "auth.callback.login_ok username=jingweif email=jingweif@qti.qualcomm.com",
         "Basic configuration loaded from C:\\Users\\x\\data\\config",
+        # token COUNTS and flags named like secrets are not secrets
+        "chat.turn.end prompt_tokens=10 total_tokens=12 cache_read_tokens=3 max_tokens=None",
+        "chat.title_generator.resolved has_api_key=True token_backend=pure",
     ],
 )
 def test_ordinary_log_lines_are_left_alone(line: str) -> None:

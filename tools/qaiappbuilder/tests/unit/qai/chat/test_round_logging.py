@@ -12,6 +12,7 @@ round the log skips is exactly the gap that made an 85-minute turn impossible to
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from collections.abc import AsyncIterator
@@ -111,7 +112,9 @@ def events(stream: io.StringIO, name: str) -> list[dict]:
     return out
 
 
-async def run_turn(plan: list[list[str]], wire_model=None) -> _Script:
+async def run_turn(
+    plan: list[list[str]], wire_model=None, *, llm: _Script | None = None, registry=None
+) -> _Script:
     repo, tabs = FakeConversationRepository(), FakeTabSessionStore()
     clock, ids = FakeClock(), FakeIdGenerator()
     conv = await CreateConversationUseCase(
@@ -119,13 +122,13 @@ async def run_turn(plan: list[list[str]], wire_model=None) -> _Script:
     ).execute(CreateConversationInput(title="t"))
     tab = ConversationTab.open(tab_id=TabId("tab-1"), conversation_id=conv.id, now=clock.now())
     await tabs.save(tab)
-    llm = _Script(plan, wire_model)
+    llm = llm or _Script(plan, wire_model)
     uc = StreamChatUseCase(
         conversations=repo,
         tabs=tabs,
         llm=llm,
         tools=_Tools(),
-        abort_registry=FakeStreamAbortRegistry(),
+        abort_registry=registry or FakeStreamAbortRegistry(),
         clock=clock,
         ids=ids,
         guardrail_factory=lambda: InMemoryGuardrailController(),
@@ -209,3 +212,74 @@ async def test_a_round_line_never_carries_token_numbers(log_stream) -> None:
     await run_turn([["exec"], ["read"]])
     for r in events(log_stream, "chat.round"):
         assert not [k for k in r if "token" in k], r
+
+
+class _Failing(_Script):
+    """Like ``_Script``, but round ``fail_at`` (1-based model call) ends as ``how``:
+    ``error`` (an error frame), ``stop`` (the user presses Stop mid-stream) or ``cancel``
+    (the turn's task is cancelled mid-stream: page refresh / disconnect)."""
+
+    def __init__(self, plan, fail_at: int, how: str, registry=None) -> None:
+        super().__init__(plan, wire_model=lambda n: f"wire-{n}")
+        self.fail_at, self.how, self.registry = fail_at, how, registry
+
+    async def _iter(self, n: int):
+        if n != self.fail_at:
+            async for f in super()._iter(n):
+                yield f
+            return
+        yield StreamFrame.chunk(frame_id=f"c-{n}", sequence=0, text="partial")
+        if self.how == "error":
+            yield StreamFrame.error(
+                frame_id=f"x-{n}", sequence=1, code="chat.llm.http_error", message="upstream 500"
+            )
+            return
+        if self.how == "stop":
+            self.registry.abort(TabId("tab-1"))
+            yield StreamFrame.chunk(frame_id=f"c2-{n}", sequence=1, text="more")
+            return
+        raise asyncio.CancelledError  # what a cancelled task sees inside the stream
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+async def test_the_round_that_errors_still_has_its_line(log_stream, fail_at: int) -> None:
+    # Before: the failed round (the one worth looking at) had no chat.round at all.
+    llm = _Failing([["exec"], ["read"]], fail_at, "error")
+    await run_turn([], llm=llm)
+    rounds = events(log_stream, "chat.round")
+    assert [r["round"] for r in rounds] == list(range(fail_at))  # one per model call
+    assert len(rounds) == llm.calls
+    last = rounds[-1]
+    assert last["finish"] == "error" and last["tools"] == []
+    assert last["model"] == f"wire-{fail_at}"  # the model it was sent to, as for any round
+    assert last["duration_ms"] is not None
+    assert all(r["finish"] == "tool_calls" for r in rounds[:-1])
+    (end,) = events(log_stream, "chat.turn.end")
+    assert end["outcome"] == "llm_error"
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+async def test_a_round_stopped_mid_stream_has_its_line(log_stream, fail_at: int) -> None:
+    registry = FakeStreamAbortRegistry()
+    llm = _Failing([["exec"], ["read"]], fail_at, "stop", registry)
+    await run_turn([], llm=llm, registry=registry)
+    rounds = events(log_stream, "chat.round")
+    assert [r["round"] for r in rounds] == list(range(fail_at))
+    assert rounds[-1]["finish"] == "aborted"
+    (end,) = events(log_stream, "chat.turn.end")
+    assert end["outcome"] == "aborted"
+
+
+async def test_a_cancelled_turn_closes_its_round(log_stream) -> None:
+    llm = _Failing([["exec"], ["read"]], 2, "cancel")
+    with pytest.raises(asyncio.CancelledError):
+        await run_turn([], llm=llm)
+    rounds = events(log_stream, "chat.round")
+    assert [(r["round"], r["finish"]) for r in rounds] == [(0, "tool_calls"), (1, "cancelled")]
+
+
+async def test_a_normal_round_is_never_logged_twice(log_stream) -> None:
+    # the fallback is for rounds that did NOT end normally; a finished turn adds nothing
+    llm = await run_turn([["exec"], ["read"]])
+    rounds = events(log_stream, "chat.round")
+    assert [r["round"] for r in rounds] == [0, 1, 2] and len(rounds) == llm.calls

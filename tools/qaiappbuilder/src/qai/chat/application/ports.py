@@ -804,12 +804,6 @@ class ToolStreamChunk:
     truncated: bool | None = None
     backgrounded: bool | None = None
     background_process_id: str | None = None
-    #: DONE only, tail-appended: how the process ended, for the service log. ``None`` when the
-    #: producer does not know (a failure before the child started, an adopted child).
-    exit_code: int | None = None
-    timed_out: bool | None = None
-    #: DONE only: the call was stopped by the user.
-    aborted: bool | None = None
 
 
 @runtime_checkable

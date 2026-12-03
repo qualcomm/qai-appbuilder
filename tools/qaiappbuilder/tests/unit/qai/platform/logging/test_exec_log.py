@@ -63,6 +63,23 @@ class Clock:
         ("pip install x --index-url https://user:pw0rd@host/simple", "pw0rd"),
         ("git clone https://ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/a/b", "ghp_abcdef"),
         ("echo a\nset TOKEN=abcdefgh\necho b", "abcdefgh"),
+        # a variable NAME with a prefix: the review found every one of these logged in clear
+        ("export HF_TOKEN=abcdefghijklmnop", "abcdefghijklmnop"),
+        ("set AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCY", "wJalrXUtnFEMIK7"),
+        ("set QAI_API_KEY=abc123def456", "abc123def456"),
+        ('$env:DB_PASSWORD="hunter2"', "hunter2"),
+        ("$env:DB_PASSWORD = 'hunter2'; python app.py", "hunter2"),
+        ("DB_PASSWORD=hunter2 python app.py", "hunter2"),
+        ("set AZURE_CLIENT_SECRET=xyz789 && az login", "xyz789"),
+        ("set HF_TOKEN=abc123&& python x.py", "abc123"),
+        ("set GITHUB-TOKEN=abc123", "abc123"),
+        # short flags that are a password for one command only
+        ("mysql -u root -pS3cret db", "S3cret"),
+        ("mysqldump -p'S3 cret' db", "S3 cret"),
+        ("docker login -u me -p hunter2 registry.io", "hunter2"),
+        ("sshpass -p hunter2 ssh host", "hunter2"),
+        ("curl -u admin:pw0rd http://host", "pw0rd"),
+        ("curl -s --user 'admin:pw0rd' http://host", "pw0rd"),
     ],
 )
 def test_a_credential_in_a_command_never_reaches_the_log_text(command: str, secret: str) -> None:
@@ -79,6 +96,15 @@ def test_a_credential_in_a_command_never_reaches_the_log_text(command: str, secr
         "python x.py -p 8080 --port 9",  # -p is a port / path far more often than a password
         "python x.py --passenger 5",  # not a credential name
         "python x.py --token --verbose",  # the next word is a flag, not the value
+        # the new rules must not eat ordinary text
+        "ssh -p 2222 host",
+        "docker run -p 80:80 img",
+        "echo done && ssh -p 22 host",  # -p of ANOTHER command in the chain
+        "mysql -p db",  # mysql prompts; 'db' is the database
+        "curl -o out.bin http://host",
+        "set TOKENIZER=bert && run",  # not a secret word, just starts like one
+        "python x.py max_tokens=4096 prompt_tokens=10",  # token COUNTS
+        "set HAS_API_KEY=True",  # a flag's state
     ],
 )
 def test_an_ordinary_command_is_left_alone(command: str) -> None:

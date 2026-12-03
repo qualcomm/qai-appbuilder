@@ -13,8 +13,10 @@ value must not reach it.
 
 :func:`redact_log_text` (the "copy log" masker) already covers ``key=value``, bearer
 tokens, provider keys, JWTs and URL credentials. What it misses, and this module adds, is
-the SPACE-separated flag form: ``--token abc``, ``--password abc``, ``-p abc`` is NOT
-handled on purpose (``-p`` means a port or a path far more often than a password).
+the SPACE-separated flag form: ``--token abc``, ``--password abc``, and the short flags
+that are a password only for one command: ``curl -u user:pw``, ``mysql -pS3cret``,
+``docker login -p x``, ``sshpass -p x``. A bare ``-p abc`` elsewhere is NOT masked on
+purpose (``-p`` means a port or a path far more often than a password).
 
 Over-eager on purpose: a false positive hides a harmless value; a miss leaks a secret.
 """
@@ -46,6 +48,35 @@ _FLAG_VALUE = re.compile(
 )
 
 
+# Short flags that ARE a password, but only for the command that defines them (``-p`` is a port
+# or a path everywhere else). Scoped to one command of a pipeline / ``&&`` chain.
+_SAME_COMMAND = r"[^;&|\n]*?"
+#: ``curl -u user:pw`` / ``curl --user user:pw`` (also wget / http): the part after ``:``.
+_USER_PASS = re.compile(
+    rf"""(?ix)
+    (?P<head>\b(?:curl|wget|http|https){_SAME_COMMAND}(?<![\w-])(?:-u|--user|--proxy-user)(?:\s+|=))
+    (?P<q>["']?)(?P<user>[^\s:"']+):(?P<pw>[^\s"']+)(?P=q)
+    """
+)
+#: ``mysql -pS3cret`` (attached: ``-p secret`` would be the database name, mysql prompts).
+_MYSQL_P = re.compile(
+    rf"(?i)(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump){_SAME_COMMAND}(?<![\w-])-p)"
+    r"(?P<pw>\"[^\"]*\"|'[^']*'|[^\s\"']+)"
+)
+#: ``docker login -p x`` / ``sshpass -p x`` (also podman / nerdctl / helm registry login).
+_LOGIN_P = re.compile(
+    rf"(?i)(\b(?:(?:docker|podman|nerdctl|buildah)\s+login|helm\s+registry\s+login|sshpass)"
+    rf"{_SAME_COMMAND}(?<![\w-])-p(?:\s+|=))"
+    r"(?P<pw>\"[^\"]*\"|'[^']*'|[^\s\"']+)"
+)
+
+
+def _mask_pw(match: re.Match[str]) -> str:
+    pw = match.group("pw")
+    masked = pw[0] + MASK + pw[0] if pw[:1] in "\"'" else MASK
+    return f"{match.group(1)}{masked}"
+
+
 def _mask_flag(match: re.Match[str]) -> str:
     value = match.group("value")
     # keep a leading flag-looking word (``--token --verbose``): it is not the value
@@ -63,6 +94,12 @@ def redact_command(command: str, *, max_chars: int = MAX_COMMAND_CHARS) -> str:
     try:
         text = redact_log_text(str(command))
         text = _FLAG_VALUE.sub(_mask_flag, text)
+        text = _USER_PASS.sub(
+            lambda m: f"{m.group('head')}{m.group('q')}{m.group('user')}:{MASK}{m.group('q')}",
+            text,
+        )
+        text = _MYSQL_P.sub(_mask_pw, text)
+        text = _LOGIN_P.sub(_mask_pw, text)
         text = " ".join(text.split())  # a multi-line script becomes one log line
         if len(text) > max_chars:
             return f"{text[:max_chars]}…(+{len(text) - max_chars})"

@@ -1304,7 +1304,7 @@ class AgentToolHandler:
         # error and cancel exits below can close it too: exactly one subagent.end per run.
         run_log = SubAgentRunLog(
             conversation_id=request.conversation_id.value,
-            tab_id=str(request.tab_id),
+            tab_id=request.tab_id.value,
             agent_index=agent_index,
             now_ms=lambda: int(self._clock.now().timestamp() * 1000),
         )
@@ -1971,7 +1971,7 @@ class AgentToolHandler:
         if run_log is None:
             run_log = SubAgentRunLog(
                 conversation_id=conversation_id.value,
-                tab_id=str(tab_id),
+                tab_id=tab_id.value,
                 agent_index=agent_index,
                 now_ms=lambda: int(self._clock.now().timestamp() * 1000),
             )

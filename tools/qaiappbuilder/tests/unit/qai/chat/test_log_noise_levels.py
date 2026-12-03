@@ -139,8 +139,65 @@ def test_each_demoted_event_is_still_emitted_and_only_at_debug(event: str) -> No
     assert {level for _, level in hits} == {"debug"}, hits
 
 
-def test_file_guard_allow_is_debug_but_a_refusal_stays_visible() -> None:
+def test_filesec_decision_has_a_single_emitter() -> None:
     src = _source("apps/api/_file_guard_bridge.py")
-    assert "_log.debug if result.decision is PolicyAction.ALLOW else _log.info" in src
-    # and it is the only emitter of the event, so there is no second, noisy path
+    # the only emitter of the event, so there is no second, noisy path
     assert len(re.findall(r"\"filesec\.decision\"", src)) == 1
+
+
+def _decision_level(*, allow: bool, audit_only_override: bool = False) -> str | None:
+    """Run the real FileGuard bridge's path check against a scripted PolicyCenter answer and
+    return the level ``filesec.decision`` was written at (``None``: not at INFO or above)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from apps.api._file_guard_bridge import FileGuardFacade
+    from qai.ai_coding.infrastructure.tools.errors import ToolGuardDenied
+    from qai.security.domain.value_objects import PolicyAction
+
+    class _Check:
+        async def execute(self, **_: object) -> object:
+            return SimpleNamespace(
+                decision=PolicyAction.ALLOW if allow else PolicyAction.DENY,
+                would_ask=False,
+                ask_block_reason=None,
+                matched_rule_id="r1",
+                matched_grant_id=None,
+                audit_id="a1",
+                audit_only_override=audit_only_override,
+            )
+
+    stream = _capture("INFO")
+    guard = FileGuardFacade(
+        file_guard_enabled=True, allow_exec_tool=True, check_permission_use_case=_Check()
+    )
+    try:
+        asyncio.run(
+            guard._enforce_path(  # noqa: SLF001
+                path="C:/x/y.txt", read=True, write=False, error_code="denied"
+            )
+        )
+    except ToolGuardDenied:
+        pass
+    for line in stream.getvalue().splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("event") == "filesec.decision":
+            return rec.get("level")
+    return None
+
+
+def test_a_routine_file_guard_allow_is_debug() -> None:
+    assert _decision_level(allow=True) is None
+
+
+def test_a_file_guard_refusal_stays_at_info() -> None:
+    assert _decision_level(allow=False) == "INFO"
+
+
+def test_an_audit_only_violation_stays_at_info() -> None:
+    # audit-only mode turns a DENY into an ALLOW and sets audit_only_override: that is a
+    # violation the mode promises to record, not a routine allow
+    assert _decision_level(allow=True, audit_only_override=True) == "INFO"
