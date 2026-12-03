@@ -224,3 +224,104 @@ def test_host_manifest_works_for_a_disabled_extension(make_ext, new_host) -> Non
     host = new_host(is_disabled=lambda _n: True)
     host.load_all()
     assert [s.key for s in host.manifest("demo-ext").settings][:2] == ["endpoint", "token"]
+
+class _IndexedStore(FakeSecretStore):
+    """A store like the real keyring one: ``exists`` / ``get`` ask the keyring, but
+    ``list_keys`` reads a side index that can miss a key the keyring really holds (index file
+    lost or cleaned, a key written by an older build)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.index: dict[str, set[str]] = {}
+
+    def set(self, service: str, key: str, value: str) -> None:
+        super().set(service, key, value)
+        self.index.setdefault(service, set()).add(key)
+
+    def list_keys(self, service: str) -> list[str]:
+        return sorted(self.index.get(service, set()))
+
+
+@pytest.fixture
+def unindexed(tmp_path: Path):
+    """``(state, secrets, store)``: ``token`` is in the store but NOT in its index."""
+    store = _IndexedStore()
+    store.data[("ext.demo-ext", "token")] = "s3cret"  # written behind the index's back
+    assert store.list_keys("ext.demo-ext") == []
+    return (
+        ExtensionStateStore(tmp_path / "extensions.json"),
+        ExtensionSecrets(store, "demo-ext"),
+        store,
+    )
+
+
+def test_a_saved_secret_is_set_even_when_the_store_index_misses_it(unindexed) -> None:
+    # Seen in the Settings dialog of qualcomm-package-manager: the field said "Not set" while
+    # "Test connection" said "the saved API key works". The extension reads the key with
+    # ``get`` (which asks the store), the dialog used ``list_keys`` (the index).
+    state, secrets, _store = unindexed
+    assert secrets.get("token") == "s3cret"  # what the extension sees
+    view = {i["key"]: i for i in settings_view(_m(), state, secrets)}
+    assert view["token"]["is_set"] is True  # what the dialog must say too
+
+
+def test_a_revealed_secret_is_shown_when_the_index_misses_it(unindexed) -> None:
+    state, secrets, store = unindexed
+    store.data[("ext.demo-ext", "user")] = "svc-account"
+    settings = [{"key": "user", "type": "secret", "label": "User", "reveal": True}]
+    view = {i["key"]: i for i in settings_view(_m(settings), state, secrets)}
+    assert view["user"]["is_set"] is True and view["user"]["value"] == "svc-account"
+
+
+def test_a_secret_that_is_not_stored_is_not_set(unindexed) -> None:
+    state, secrets, store = unindexed
+    del store.data[("ext.demo-ext", "token")]
+    view = {i["key"]: i for i in settings_view(_m(), state, secrets)}
+    assert view["token"]["is_set"] is False
+
+
+def test_saving_other_fields_does_not_demand_a_required_secret_again(unindexed) -> None:
+    # ``token`` is required and already stored (but not indexed): updating only ``limit`` must
+    # not fail with "token is required" because the validation also used the index.
+    state, secrets, _store = unindexed
+    update_settings(_m(), state, secrets, {"limit": 5})
+    assert state.settings("demo-ext")["limit"] == 5
+
+
+def test_an_unavailable_store_means_nothing_is_set(tmp_path: Path) -> None:
+    secrets = ExtensionSecrets(None, "demo-ext")  # no secret store in this host
+    state = ExtensionStateStore(tmp_path / "e.json")
+    view = {i["key"]: i for i in settings_view(_m(), state, secrets)}
+    assert view["token"]["is_set"] is False
+
+def test_with_the_real_keyring_store_a_key_missing_from_the_index_is_still_set(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The same thing through the real ``KeyringSecretStore`` class (the OS credential store is
+    replaced by a dict, so no real keyring is touched): its ``list_keys`` reads a side index file
+    that does not exist here, while ``exists`` / ``get`` ask the credential store."""
+    import types
+
+    from qai.platform.config.paths import DataPaths
+    from qai.platform.persistence.secrets.keyring_backend import KeyringSecretStore
+
+    os_store: dict[tuple[str, str], str] = {}
+    errors = types.SimpleNamespace(KeyringError=type("KeyringError", (Exception,), {}))
+    fake_keyring = types.SimpleNamespace(
+        get_password=lambda s, k: os_store.get((s, k)),
+        set_password=lambda s, k, v: os_store.__setitem__((s, k), v),
+        delete_password=lambda s, k: os_store.pop((s, k)),
+        errors=errors,
+    )
+    monkeypatch.setitem(sys.modules, "keyring", fake_keyring)
+    monkeypatch.setitem(sys.modules, "keyring.errors", errors)
+
+    store = KeyringSecretStore(data_paths=DataPaths(tmp_path / "data"))
+    os_store[("ext.demo-ext", "token")] = "s3cret"  # in the credential store, never indexed
+    assert store.list_keys("ext.demo-ext") == []  # what the dialog used to ask
+    assert store.exists("ext.demo-ext", "token") is True  # what the extension effectively asks
+
+    secrets = ExtensionSecrets(store, "demo-ext")
+    state = ExtensionStateStore(tmp_path / "e.json")
+    view = {i["key"]: i for i in settings_view(_m(), state, secrets)}
+    assert view["token"]["is_set"] is True

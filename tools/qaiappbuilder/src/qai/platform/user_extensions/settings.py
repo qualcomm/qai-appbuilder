@@ -45,7 +45,7 @@ def settings_view(
 ) -> list[dict[str, Any]]:
     """Every declared setting with its current value (secrets: only ``is_set``)."""
     stored = state.settings(manifest.name)
-    secret_keys = _secret_keys(secrets)
+    secret_keys = _secret_keys(secrets, manifest)
     out: list[dict[str, Any]] = []
     for s in manifest.settings:
         item: dict[str, Any] = {
@@ -97,7 +97,7 @@ def update_settings(  # noqa: PLR0912 - validate-all, then write-all
         except ValueError as exc:
             errors[key] = str(exc)
     stored = state.settings(manifest.name)
-    secret_keys = _secret_keys(secrets)
+    secret_keys = _secret_keys(secrets, manifest)
     for decl in manifest.settings:
         if decl.required and not _will_have_value(decl, values, normalised, stored, secret_keys):
             errors.setdefault(decl.key, "is required")
@@ -144,8 +144,23 @@ def _reveal(secrets: ExtensionSecrets, key: str) -> str:
         return ""
 
 
-def _secret_keys(secrets: ExtensionSecrets) -> frozenset[str]:
+def _secret_keys(secrets: ExtensionSecrets, manifest: ExtensionManifest) -> frozenset[str]:
+    """Which declared ``secret`` settings hold a value.
+
+    Asked per declared key, through ``secrets.get`` - the very call the extension makes to
+    read the value. Not through ``secrets.keys()``: that is the store's ``list_keys``, which
+    the keyring backend serves from a side index file, and that index can miss a key the
+    keyring really holds (index lost or cleaned, a key written by an older build). The dialog
+    then said "Not set" for a key the extension was using ("Test connection": the saved API
+    key works). Only declared keys are asked, so nothing else is read.
+    """
+    return frozenset(
+        s.key for s in manifest.settings if s.type == "secret" and _holds_value(secrets, s.key)
+    )
+
+
+def _holds_value(secrets: ExtensionSecrets, key: str) -> bool:
     try:
-        return frozenset(secrets.keys())
-    except Exception:  # noqa: BLE001 - no secret store: nothing is set
-        return frozenset()
+        return secrets.get(key) is not None
+    except Exception:  # noqa: BLE001 - no secret store, or it failed: nothing is set
+        return False
