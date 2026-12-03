@@ -209,7 +209,7 @@ export function looksLikeQuotaExhaustion(message: string): boolean {
  *  An unrecognised kind (a backend newer than this client) returns `undefined`
  *  so the card degrades to the plain `error` string rather than rendering an
  *  unstyled slot keyed by a value `ERROR_STYLES` has no entry for. */
-function _asSubAgentErrorKind(raw: unknown): SubAgentErrorKind | undefined {
+export function _asSubAgentErrorKind(raw: unknown): SubAgentErrorKind | undefined {
   return typeof raw === "string" && raw in _SUB_AGENT_ERROR_KINDS
     ? (raw as SubAgentErrorKind)
     : undefined;

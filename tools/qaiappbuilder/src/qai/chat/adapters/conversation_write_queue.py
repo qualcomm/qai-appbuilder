@@ -822,7 +822,7 @@ class ConversationWriteQueue:
             for op in ops:
                 self._resolve(op.future)
             now = self._now()
-            _log.info(
+            _log.debug(
                 "persistence.write_batch_coalesced",
                 conv_id=conv_id,
                 submitted=len(ops),

@@ -13119,6 +13119,12 @@ export interface components {
              * @default 1
              */
             depth: number;
+            /** Error Kind */
+            error_kind?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** Recovery Hint */
+            recovery_hint?: string | null;
         };
         /**
          * SubAgentInterruptResponse

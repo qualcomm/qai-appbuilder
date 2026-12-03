@@ -46,10 +46,11 @@ need in-memory stubs construct them inside the test module itself
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from qai.platform.config import DataPaths, Settings
 from qai.platform.events import EventBus
@@ -1083,9 +1084,19 @@ class _StreamingToolInvocationBridge:
         # spawn proceeds.
         from qai.ai_coding.infrastructure.tools.errors import ToolGuardDenied
 
+        # The service-log record of this call (start / heartbeat / end): a chat exec does not pass
+        # the wrapper that logs read / write / glob, so without this a 23-minute command left no
+        # line at all. Created AFTER the guard decision is possible but BEFORE it runs, so a
+        # refused command is logged too (outcome=denied).
+        from qai.platform.logging.exec_log import ExecCallLog
+
+        call_log = ExecCallLog(
+            command=command, cwd=cwd, timeout=timeout, shell=str(args.get("shell") or "auto")
+        )
         try:
             await self._enforce_exec_guard(command=command, cwd=cwd)
         except ToolGuardDenied as exc:
+            call_log.end(exit_code=None, denied=True)
             # Route through the universal FileGuard hint injector as
             # ``confirmed_fileguard`` (2026-07-23): we caught the exception
             # from ``_enforce_exec_guard`` (FileGuard bridge), so the denial
@@ -1112,9 +1123,13 @@ class _StreamingToolInvocationBridge:
         # ``finally`` once the stream has fully drained. ``(None, [])`` for
         # single-line / powershell / sh → normal ``_select_shell``.
         resolved_shell = _resolve_shell(command, shell)
-        rewritten_argv, _tmp_paths = rewrite_multiline_to_argv(
-            command, resolved_shell
-        )
+        try:
+            rewritten_argv, _tmp_paths = rewrite_multiline_to_argv(
+                command, resolved_shell
+            )
+        except BaseException as exc:
+            call_log.end(exit_code=None, error=exc)
+            raise
         if rewritten_argv is not None:
             argv = rewritten_argv
         else:
@@ -1142,6 +1157,7 @@ class _StreamingToolInvocationBridge:
                 argv=argv, command=command, cwd=cwd, timeout=timeout,
                 spawn_started_at=spawn_started_at,
                 resolved_shell=resolved_shell,
+                call_log=call_log,
             )
         else:
             branch = self._exec_stream_bare(
@@ -1157,11 +1173,23 @@ class _StreamingToolInvocationBridge:
                     getattr(getattr(request, "tab_id", None), "value", "")
                     or ""
                 ),
+                call_log=call_log,
             )
         try:
             async for chunk in branch:
                 yield chunk
+        except (GeneratorExit, asyncio.CancelledError):
+            # the user pressed Stop or the turn was torn down: the consumer went away
+            call_log.end(exit_code=None, aborted=True)
+            raise
+        except BaseException as exc:
+            call_log.end(exit_code=None, error=exc)
+            raise
         finally:
+            # Safety net only: the branches record their own end (with the exit code). This
+            # catches a path that returned without one, so no call is ever left open.
+            if not call_log.ended:
+                call_log.end(exit_code=None, error="finished without a recorded result")
             cleanup_temp_scripts(_tmp_paths)
 
     async def _exec_stream_bare(
@@ -1177,6 +1205,7 @@ class _StreamingToolInvocationBridge:
         # the per-turn soft-steer context from the tab-keyed registry.
         # Empty string / absent → auto-background stays off (safe default).
         tab_id_value: str = "",
+        call_log: Any = None,
     ):
         """Legacy streaming exec via ``stream_exec`` (no injected runner).
 
@@ -1307,6 +1336,10 @@ class _StreamingToolInvocationBridge:
         _adopted_bgp_id: str | None = None
         _race_outcome = ""
         _aborted_by_user = False
+        # How the process ended, for the service log (``call_log.end`` below).
+        _final_exit_code: int | None = None
+        _final_timed_out = False
+        _final_error: BaseException | None = None
         # Resolved by the drain loop below so the race's completion arm can
         # win; the race runs on a peer task because the drain itself yields
         # chunks to OUR consumer and therefore cannot be wrapped in a task.
@@ -1377,16 +1410,22 @@ class _StreamingToolInvocationBridge:
             async for frame in frames:
                 if frame.kind is ExecStreamFrameKind.STDOUT:
                     if frame.data:
+                        if call_log is not None:
+                            call_log.output(stdout=len(frame.data))
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDOUT, text=frame.data
                         )
                 elif frame.kind is ExecStreamFrameKind.STDERR:
                     if frame.data:
+                        if call_log is not None:
+                            call_log.output(stderr=len(frame.data))
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDERR, text=frame.data
                         )
                 elif frame.kind is ExecStreamFrameKind.STARTED:
                     child_pid = frame.meta.get("pid") or None
+                    if call_log is not None:
+                        call_log.started(child_pid)
                 elif frame.kind is ExecStreamFrameKind.ADOPTED:
                     # M5: adopt the still-running child into the bg-process
                     # manager.  The generator has already released our
@@ -1491,6 +1530,8 @@ class _StreamingToolInvocationBridge:
                 ok = True
             else:
                 ok = (result.exit_code == 0) and not result.timed_out
+                _final_exit_code = result.exit_code
+                _final_timed_out = bool(result.timed_out)
                 # 2026-07-20 architectural fix: strip CLIXML from stderr ONLY.
                 stdout_str = result.stdout
                 stderr_str = result.stderr
@@ -1533,6 +1574,7 @@ class _StreamingToolInvocationBridge:
         except Exception as exc:  # noqa: BLE001 — surface as failed DONE
             consolidated = f"[tool_error] {exc}"
             ok = False
+            _final_error = exc
         finally:
             # Reap the race task on EVERY exit path (natural end, adopted,
             # abort, error).  Resolving ``_drain_done`` first lets a race
@@ -1551,6 +1593,14 @@ class _StreamingToolInvocationBridge:
                 with _ctxlib.suppress(asyncio.CancelledError, Exception):
                     await _race_task
 
+        if call_log is not None:
+            call_log.end(
+                exit_code=None if _adopted or _aborted_by_user else _final_exit_code,
+                timed_out=_final_timed_out,
+                backgrounded=_adopted,
+                aborted=_aborted_by_user,
+                error=_final_error,
+            )
         yield ToolStreamChunk(
             kind=ToolStreamChunkKind.DONE,
             result=self._store_consolidated(consolidated),
@@ -1576,6 +1626,7 @@ class _StreamingToolInvocationBridge:
         timeout: float,
         spawn_started_at: datetime,
         resolved_shell: str,
+        call_log: Any = None,
     ):
         """Streaming exec routed through an injected ``ProcessRunnerPort``.
 
@@ -1655,6 +1706,8 @@ class _StreamingToolInvocationBridge:
                     text = frame.data.decode("utf-8", errors="replace")
                     if text:
                         stdout_collected.append(text)
+                        if call_log is not None:
+                            call_log.output(stdout=len(frame.data))
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDOUT, text=text
                         )
@@ -1662,6 +1715,8 @@ class _StreamingToolInvocationBridge:
                     text = frame.data.decode("utf-8", errors="replace")
                     if text:
                         stderr_collected.append(text)
+                        if call_log is not None:
+                            call_log.output(stderr=len(frame.data))
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDERR, text=text
                         )
@@ -1670,11 +1725,15 @@ class _StreamingToolInvocationBridge:
                     timed_out = frame.status.timed_out
                 elif isinstance(frame, ProcessStartedFrame):
                     child_pid = frame.pid
+                    if call_log is not None:
+                        call_log.started(child_pid)
                 # STARTED carries no user text.
         except Exception as exc:  # noqa: BLE001 — fail-closed, never bare-run
             # Mid-stream runner error.  Fail-closed semantics: refuse to
             # silently degrade to a bare un-routed run; surface the error
             # to the model instead.
+            if call_log is not None:
+                call_log.end(exit_code=None, error=exc)
             yield ToolStreamChunk(
                 kind=ToolStreamChunkKind.DONE,
                 result=f"[tool_error] routed exec failed: {exc}",
@@ -1730,6 +1789,8 @@ class _StreamingToolInvocationBridge:
         if _exec_error_channel_has_denial(stderr=stderr_str, exit_code=exit_code):
             consolidated = _maybe_append_fileguard_hint(consolidated)
 
+        if call_log is not None:
+            call_log.end(exit_code=_code, timed_out=timed_out)
         yield ToolStreamChunk(
             kind=ToolStreamChunkKind.DONE,
             result=self._store_consolidated(consolidated),

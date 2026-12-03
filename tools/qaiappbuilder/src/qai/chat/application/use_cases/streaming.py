@@ -242,6 +242,7 @@ from qai.platform.events import EventBus
 from qai.platform.i18n import t as _t
 from qai.platform.ids import IdGenerator
 from qai.platform.logging import bind_log_fields, get_logger, reset_log_fields
+from qai.platform.logging.round_log import log_round as _log_round
 from qai.platform.scheduling.tool_concurrency import ToolConcurrencyManager
 from qai.platform.time import Clock
 
@@ -1582,6 +1583,12 @@ class _TurnBodyState:
     #: Tail-appended to the persisted usage as ``first_round_prompt_tokens``
     #: (AGENTS.md §3.1). Single-round turns: equals ``last_round_usage``.
     first_round_usage: dict[str, Any] | None = None
+    #: When the turn (= round 0) began, so ``chat.round`` can say how long round 0 took.
+    #: Tail-added; ``None`` until ``_drain_main_stream`` sets it.
+    round0_started_ms: int | None = None
+    #: The box the transport writes the model it actually sent into, for round 0 (follow-up
+    #: rounds read theirs from the round's own request). Tail-added.
+    round0_sent_model_box: dict[str, Any] | None = None
     ttft_ms: int | None = None
     frame_count: int = 0
     synth_seq: int = 1_000_000
@@ -1801,8 +1808,15 @@ def _log_turn_end(
             rounds=max(1, len(state.round_request_ids)),
             tool_calls=len(state.tc_frames),
             text_chars=sum(len(p) for p in state.assistant_text_parts),
+            # The turn's token totals, copied from the same dict that is stored with the
+            # message (``chat_message.usage_json``). Together with ``duration_ms`` and
+            # ``rounds`` this one line answers "what did this turn cost" without the
+            # per-round bookkeeping (which is DEBUG).
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            cache_read_tokens=usage.get("cache_read_tokens"),
+            reasoning_tokens=usage.get("reasoning_tokens"),
             llm_error=state.last_error_code,
             **extra,
         )
@@ -3108,7 +3122,7 @@ class StreamChatUseCase:
         # registry "saw nothing" can be told apart from one where the gateway
         # reported nothing. Paired with ``chat.diag.cache_capability_mark``
         # (emitted by the registry itself when the turn flushes).
-        _log.info(
+        _log.debug(
             "chat.diag.cache_read_signal",
             agent="main",
             round_no=round_no,
@@ -3201,6 +3215,7 @@ class StreamChatUseCase:
         # cards). For ordinary cloud/local turns this is False and round 0 is
         # stamped exactly as before.
         _self_contained = _is_self_contained_agent(request.model_hint)
+        state.round0_started_ms = turn_started_ms
         async for frame in self._abortable_frames(stream_frames, handle):
             if handle.is_set():
                 state.aborted = True
@@ -3407,6 +3422,8 @@ class StreamChatUseCase:
                     # Task ledger: round 0 (single-round turn), raw usage
                     # BEFORE the truncated-attempt completion fold below.
                     self._record_task_round(request, dict(_u))
+                    # A turn with no tools: round 0 is the whole turn.
+                    self._log_round0(request, conv, tab, state, tool_calls=())
                     if state.round0_truncated_completion_tokens:
                         # Fold in the completion tokens spent on the
                         # SUPPRESSED round-0 truncated attempt(s) this turn,
@@ -3439,6 +3456,10 @@ class StreamChatUseCase:
                 # published above via ``_publish``).
                 state.had_llm_error = True
                 state.last_error_code = str(frame.payload.get("code") or "unknown")
+                # round 0 failed: its chat.round (no END frame, so nothing else writes it)
+                self._log_round0(
+                    request, conv, tab, state, tool_calls=(), finish="error"
+                )
             elif frame.frame_type in _SUBAGENT_FRAME_TYPES:
                 # V1 parity (useChat.js:62 / 2404): fold the relayed
                 # sub-agent frame into a persistable block so a reload
@@ -3588,12 +3609,25 @@ class StreamChatUseCase:
         yield initial_tc_r0
         state.synth_seq += 1
         extra_initial_tcs: list[StreamFrame] = []
+        _r0_error_logged = False
         try:
             async for tail_frame in stream_frames:
                 if handle.is_set():
                     state.aborted = True
                     state.abort_reason = handle.reason or "user_requested"
                     break
+                if tail_frame.frame_type is StreamFrameType.ERROR and not _r0_error_logged:
+                    # The stream failed AFTER round 0's tool call (the flow below is unchanged:
+                    # the frame is forwarded and the tool call still runs). Round 0 will not
+                    # get its END-frame line, so write it here, with the error as its finish.
+                    _r0_error_logged = True
+                    self._log_round0(
+                        request, conv, tab, state,
+                        tool_calls=[
+                            f.payload for f in state.tc_frames if f.payload is not None
+                        ],
+                        finish="error",
+                    )
                 if tail_frame.frame_type is StreamFrameType.TOOL_CALL:
                     # Batched initial tool calls from the SAME LLM turn ⇒
                     # still agentic round 0.
@@ -3634,6 +3668,14 @@ class StreamChatUseCase:
                         # Task ledger: round 0 of a tool-calling turn (raw,
                         # before the truncated-attempt completion fold).
                         self._record_task_round(request, dict(_init_u))
+                        if not _r0_error_logged:  # an error already wrote round 0's line
+                            self._log_round0(
+                                request, conv, tab, state,
+                                tool_calls=[
+                                    f.payload for f in state.tc_frames
+                                    if f.payload is not None
+                                ],
+                            )
                         if state.round0_truncated_completion_tokens:
                             # Fold in tokens spent on SUPPRESSED round-0
                             # truncated attempt(s), exactly once — mirrors
@@ -4575,6 +4617,7 @@ class StreamChatUseCase:
                         conv=conv, tab=tab, request=request,
                         round_request_ids=state.round_request_ids,
                         handle=handle,
+                        sent_model_holder=state,
                     )
                     # ``stream_frames`` is an AsyncIterator already drained one
                     # frame ahead by ``_open_initial_stream`` when retry policy is
@@ -6559,7 +6602,7 @@ class StreamChatUseCase:
             return
         ckpt = self._compaction_checkpoints.get(self._conv_key(conv))
         _fht_before = getattr(conv, "full_history_tokens", None)
-        _log.info(
+        _log.debug(
             "chat.diag.full_history_update_in",
             conversation_id=conv.id.value,
             model_id=model_hint,
@@ -6628,7 +6671,7 @@ class StreamChatUseCase:
                         )
                     except Exception:  # noqa: BLE001 — never break persistence
                         pass
-        _log.info(
+        _log.debug(
             "chat.diag.full_history_update_out",
             conversation_id=conv.id.value,
             full_history_after=getattr(conv, "full_history_tokens", None),
@@ -6850,7 +6893,7 @@ class StreamChatUseCase:
             # long compacted history, the badge "compacted" number collapses.
             # Surface the per-round vs the cross-round SUM so we can tell which
             # the model actually received. Remove once root-caused.
-            _log.info(
+            _log.debug(
                 "chat.diag.tail_append_usage",
                 conversation_id=conv.id.value,
                 last_round_usage=dict(last_round_usage),
@@ -7010,6 +7053,38 @@ class StreamChatUseCase:
         extra = request.extra if isinstance(request.extra, dict) else None
         tid = extra.get("_task_id") if extra else None
         return tid if isinstance(tid, str) and tid else None
+
+    def _log_round0(
+        self,
+        request: "StreamChatInput",
+        conv: Any,
+        tab: Any,
+        state: "_TurnBodyState",
+        *,
+        tool_calls: Any,
+        finish: str = "",
+    ) -> None:
+        """The ``chat.round`` line for round 0 (the follow-up rounds log from ``_on_round_end``).
+
+        ``finish`` is empty for a round that ended (derived from its tool calls) and ``error``
+        for one whose stream returned an error frame."""
+        try:
+            started = state.round0_started_ms
+            _box = state.round0_sent_model_box or {}
+            _log_round(
+                round_no=0,
+                model=_box.get("model") or request.model_hint,
+                selected_model=request.model_hint,
+                duration_ms=(
+                    max(0, _now_ms(self._clock) - started) if started is not None else None
+                ),
+                tool_calls=list(tool_calls),
+                finish=finish,
+                conversation_id=conv.id.value,
+                tab_id=tab.id.value,
+            )
+        except Exception:  # noqa: BLE001 - a diagnostic never breaks a turn
+            return
 
     def _record_task_round(
         self, request: "StreamChatInput", usage: dict[str, Any] | None
@@ -7666,6 +7741,7 @@ class StreamChatUseCase:
         request: "StreamChatInput",
         round_request_ids: dict[int, str] | None = None,
         handle: StreamAbortHandle | None = None,
+        sent_model_holder: "_TurnBodyState | None" = None,
     ) -> AsyncIterator[StreamFrame]:
         """Yield LLM frames, retrying on prompt-too-long / throttling.
 
@@ -7693,6 +7769,10 @@ class StreamChatUseCase:
                 conv=conv, tab=tab, request=request,
                 compressed_history=_presend,
             )
+            if sent_model_holder is not None:
+                sent_model_holder.round0_sent_model_box = (llm_req.extra or {}).get(
+                    "__sent_model_out__"
+                )
             await self._capture_round_zero_snapshot(
                 conv=conv, request=request, llm_req=llm_req,
                 round_request_ids=round_request_ids,
@@ -7704,6 +7784,7 @@ class StreamChatUseCase:
             conv=conv, tab=tab, request=request,
             round_request_ids=round_request_ids,
             handle=handle,
+            sent_model_holder=sent_model_holder,
         ):
             yield frame
 
@@ -7715,6 +7796,7 @@ class StreamChatUseCase:
         request: "StreamChatInput",
         round_request_ids: dict[int, str] | None = None,
         handle: StreamAbortHandle | None = None,
+        sent_model_holder: "_TurnBodyState | None" = None,
     ) -> AsyncIterator[StreamFrame]:
         """Generator that yields LLM frames after applying retry policy.
 
@@ -7793,6 +7875,11 @@ class StreamChatUseCase:
                 request=request,
                 compressed_history=compressed_history,
             )
+            if sent_model_holder is not None:
+                # the LAST attempt is the one that answered
+                sent_model_holder.round0_sent_model_box = (llm_req.extra or {}).get(
+                    "__sent_model_out__"
+                )
             stream = self._llm.stream(llm_req)
             stream_iter = stream.__aiter__()
             try:
@@ -8903,6 +8990,11 @@ class StreamChatUseCase:
         extra = dict(request.extra) if request.extra else {}
         if extra_overrides:
             extra.update(extra_overrides)
+        # A fresh box per request: the transport writes the model it actually sent into it
+        # (``llm_stream`` / ``local_model_stream``), and ``chat.round`` reads it back. Per
+        # request, not on ``self``: this use case is shared by every tab. A ``__`` key never
+        # reaches the wire.
+        extra["__sent_model_out__"] = {}
 
         # R12 dealign: resolve a selected code persona (id → prompt +
         # display name + groups) into ``extra`` BEFORE tool schemas are
@@ -9739,7 +9831,7 @@ class StreamChatUseCase:
             extra[MEMORY_BLOCK_EXTRA_KEY] = block
         if identity and PERSONA_IDENTITY_EXTRA_KEY not in extra:
             extra[PERSONA_IDENTITY_EXTRA_KEY] = identity
-        _log.info(
+        _log.debug(
             "chat.persona_memory.resolved",
             soul_user_block=bool(block),
             block_chars=len(block) if block else 0,
@@ -11009,7 +11101,7 @@ class StreamChatUseCase:
             # BACKWARDS once the first post-compact turn landed.
             wire_anchor_index=anchor_index,
         )
-        _log.info(
+        _log.debug(
             "chat.compaction.overhead_estimate",
             conversation_id=getattr(
                 getattr(conv, "id", None), "value", None,
@@ -12475,6 +12567,8 @@ class StreamChatUseCase:
         # kernel is currently opening (set in ``on_round_open``); the emitter
         # stamps the round's frames with it.
         _round_rid: str | None = None
+        # Wall-clock start of the round the kernel just opened, for the ``chat.round`` line.
+        _round_started_ms: int | None = None
         _no_progress_text: str | None = None
         # Set when the model still answered with nothing after the one-shot
         # empty-completion retry: the turn ends with a visible notice instead
@@ -12907,8 +13001,9 @@ class StreamChatUseCase:
         async def _on_round_open(
             round_no: int, send_wire: list[dict[str, Any]]
         ) -> None:
-            nonlocal _round_rid
+            nonlocal _round_rid, _round_started_ms
             _round_rid = None
+            _round_started_ms = _now_ms(self._clock)
             # ── Old-tool-output aging (prune) ─────────────────────────────────
             # ``send_wire`` is the kernel's ``build_send_wire`` output — a FRESH
             # per-round list of the bytes about to be sent (NOT the growing
@@ -13227,6 +13322,28 @@ class StreamChatUseCase:
             nonlocal _budget_used_at_stop, _budget_max_at_stop
             nonlocal _budget_local_hinted
             nonlocal _pending_integration_count
+            # One line per round: what the model asked for and how long the round took. The
+            # per-round token bookkeeping below is DEBUG; the totals live in the database and
+            # on ``chat.turn.end``.
+            _sent = ((_round_req.get("req") or None) and (_round_req["req"].extra or {})) or {}
+            _log_round(
+                round_no=round_no,
+                model=(_sent.get("__sent_model_out__") or {}).get("model") or request.model_hint,
+                selected_model=request.model_hint,
+                duration_ms=(
+                    max(0, _now_ms(self._clock) - _round_started_ms)
+                    if _round_started_ms is not None
+                    else None
+                ),
+                tool_calls=tool_calls,
+                finish=(
+                    "length"
+                    if (end_payload or {}).get("truncated")
+                    else ("tool_calls" if tool_calls else "stop")
+                ),
+                conversation_id=conv.id.value,
+                tab_id=tab.id.value,
+            )
             # DIAG (Problem B — turn_usage prompt_tokens explodes to ~10M):
             # ``_accumulate_usage`` SUMs every integer usage key — including
             # ``prompt_tokens`` / ``total_tokens`` — across every agentic round.
@@ -13283,7 +13400,7 @@ class StreamChatUseCase:
                 if isinstance(_round_usage_in, dict):
                     _delta_pt = int(_round_usage_in.get("prompt_tokens") or 0)
                     _delta_tt = int(_round_usage_in.get("total_tokens") or 0)
-                _log.info(
+                _log.debug(
                     "chat.diag.turn_usage_fold",
                     round_no=round_no,
                     is_anthropic=_is_anthropic_family(request.model_hint or ""),
@@ -13833,6 +13950,26 @@ class StreamChatUseCase:
                 # every-4th-round compaction and the per-round tool-output
                 # aging) are what cover this case instead. Give the user an
                 # ACTIONABLE next step rather than a bare failure.
+                #
+                # The round whose stream returned this error never reaches
+                # ``_on_round_end`` (no END frame), so its ``chat.round`` is written here.
+                _failed_sent = (
+                    (_round_req["req"].extra or {}) if _round_req.get("req") else {}
+                )
+                _log_round(
+                    round_no=kev.round_no,
+                    model=(_failed_sent.get("__sent_model_out__") or {}).get("model")
+                    or request.model_hint,
+                    selected_model=request.model_hint,
+                    duration_ms=(
+                        max(0, _now_ms(self._clock) - _round_started_ms)
+                        if _round_started_ms is not None
+                        else None
+                    ),
+                    finish="error",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                )
                 if (
                     kev.frame is not None
                     and kev.frame.payload.get("code") == "prompt_too_long"
@@ -13994,7 +14131,7 @@ class StreamChatUseCase:
                     # wire size for anthropic (e.g. ~135K, NOT millions). If
                     # ``final_prompt`` still balloons into the millions the fix
                     # did not take; if it tracks the last round it is working.
-                    _log.info(
+                    _log.debug(
                         "chat.diag.turn_usage_finalized",
                         is_anthropic=_is_anthropic_family(
                             request.model_hint or ""

@@ -106,6 +106,7 @@ from qai.chat.infrastructure.notice_text import (
 )
 from qai.platform.ids import IdGenerator
 from qai.platform.logging import get_logger
+from qai.platform.logging.llm_request_log import log_llm_request as _log_llm_request
 
 
 __all__ = [
@@ -1221,6 +1222,23 @@ class HttpOpenAICompatibleLLMStream:
             (request.extra or {}).get("__defer_length_notice__")
         )
         if self._base_url is None:
+            # A sub-agent (opt-in flag) gets a real ERROR instead of the notice text: the
+            # notice would become its "answer" and the run would end as DONE / outcome=ok
+            # while nothing ran. The main agent keeps the notice (its existing UX).
+            if (request.extra or {}).get("__no_endpoint_as_error__"):
+                async for frame in self._error_then_end(
+                    sequence=sequence,
+                    code="chat.llm.invalid_base_url",
+                    message=(
+                        f"No LLM endpoint is configured for model "
+                        f"'{request.model_hint or self._model}'. Check Settings > "
+                        "Cloud Models or the sub-agent model setting."
+                    ),
+                    retryable=False,
+                    model_id=request.model_hint or self._model,
+                ):
+                    yield frame
+                return
             yield StreamFrame.chunk(
                 frame_id=self._ids.new_id(),
                 sequence=sequence,
@@ -1280,6 +1298,15 @@ class HttpOpenAICompatibleLLMStream:
         payload = self._build_payload(request)
         headers = self._build_headers(traffic_class=traffic_class)
         model_id = payload.get("model", self._model) or self._model
+        # The model actually sent, once per request (the turn lines carry the model the user
+        # picked, and the HTTP line names none). Shape only: no message, header or key.
+        _log_llm_request(
+            payload=payload, url=url, requested_model=request.model_hint, kind="chat"
+        )
+        _sent_model_box = (request.extra or {}).get("__sent_model_out__")
+        if isinstance(_sent_model_box, dict):
+            # Tell the turn which model went out (``chat.round`` logs it).
+            _sent_model_box["model"] = model_id
 
         # Arm the tool-call-truncation retry only when a retry could actually
         # help: tools were offered, a max_tokens was sent, and the routing
@@ -2750,7 +2777,7 @@ class HttpOpenAICompatibleLLMStream:
         # degrading to the upstream gateway's 4096 default. ``max_tokens=None``
         # in the log = the request carries NO max_tokens (the old sub-agent bug,
         # or an intentionally-unset local model).
-        _log.info(
+        _log.debug(
             "chat.llm_stream.max_tokens_outgoing",
             model_id=model_id,
             max_tokens=resolved.get("max_tokens"),
@@ -3594,7 +3621,7 @@ def _extract_usage(event: dict[str, Any]) -> dict[str, Any] | None:
     # for Claude prompt-cache-hit/write turns. Now also surfaces whether the
     # total-completion correction fired (``prompt_corrected``) and the
     # ``reasoning_tokens`` extracted (CCD-4). Remove once root-caused.
-    _log.info(
+    _log.debug(
         "chat.diag.extract_usage",
         raw_usage=raw,
         raw_keys=sorted(raw.keys()),

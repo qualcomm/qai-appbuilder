@@ -59,6 +59,7 @@ from qai.chat.infrastructure.notice_text import (
 from qai.platform.i18n import t as _t
 from qai.platform.ids import IdGenerator
 from qai.platform.logging import get_logger
+from qai.platform.logging.llm_request_log import log_llm_request as _log_llm_request
 
 
 __all__ = ["LocalModelStreamAdapter"]
@@ -465,6 +466,12 @@ class LocalModelStreamAdapter:
             stats.update(_request_size(payload))
         except Exception:  # noqa: BLE001 - diagnostics must never break a stream
             pass
+        _log_llm_request(
+            payload=payload, url=url, requested_model=request.model_hint, kind="chat_local"
+        )
+        _sent_model_box = (request.extra or {}).get("__sent_model_out__")
+        if isinstance(_sent_model_box, dict):
+            _sent_model_box["model"] = payload.get("model")
 
         sequence = 0
         content_buffer = ""
