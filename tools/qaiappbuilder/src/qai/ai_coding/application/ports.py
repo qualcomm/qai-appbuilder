@@ -34,7 +34,7 @@ implementation details to the use cases.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -635,6 +635,8 @@ class ToolResultStorePort(Protocol):
         tool_name: str = "",
         context_hint: str = "",
         force: bool = False,
+        preview_sections: Sequence[str] | None = None,
+        preview_fixed_tail: str = "",
     ) -> ToolResultPreview:
         """Persist ``output`` when oversized; return the preview outcome.
 
@@ -646,6 +648,15 @@ class ToolResultStorePort(Protocol):
         16 KB store threshold: those matches must still be persisted so the
         model gets a ``read(path=...)`` hint for the elided rows. Disk
         failures still degrade gracefully to a preview-only result.
+
+        ``preview_sections`` / ``preview_fixed_tail`` (default-empty, so existing
+        callers are unaffected) are for an ``output`` that is really several
+        separate texts joined together (a command's stdout and stderr). The FULL
+        ``output`` is still what is persisted; only the preview changes: each
+        section is cut on its own, so a long one cannot push the end of another
+        out of the preview. ``preview_fixed_tail`` (exit code, hints) is kept
+        first. Callers pass sections whose newline-join plus tail equals
+        ``output``.
         """
         ...
 

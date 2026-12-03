@@ -43,6 +43,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from qai.ai_coding.application.ports import ToolResultPreview, ToolResultStorePort
@@ -79,6 +80,7 @@ __all__ = [
     "PREVIEW_THRESHOLD_BYTES",
     "FileSystemToolResultStore",
     "build_preview",
+    "build_sectioned_preview",
     "should_store",
 ]
 
@@ -158,6 +160,96 @@ def build_preview(
     return preview, total_bytes, omitted_bytes
 
 
+def _slice_bytes(text: str, start: int, stop: int | None) -> str:
+    """``text`` sliced on UTF-8 byte offsets, never splitting a character."""
+    return text.encode("utf-8")[start:stop].decode("utf-8", errors="ignore")
+
+
+def _cut_section(text: str, budget: int) -> tuple[str, int]:
+    """Fit ``text`` into ``budget`` bytes, keeping its head and (mostly) its tail.
+
+    A quarter of the budget goes to the head, the rest to the tail: what a command
+    prints LAST (the result, the error) matters more than what it printed first.
+    Returns ``(rendered, omitted_bytes)``; ``omitted_bytes`` is 0 when it fits.
+    """
+    encoded = text.encode("utf-8")
+    total = len(encoded)
+    if total <= budget:
+        return text, 0
+    head = max(budget // 4, 0)
+    tail = max(budget - head, 0)
+    omitted = total - head - tail
+    marker = f"\n... [omitted {omitted:,} of {total:,} bytes] ...\n"
+    head_text = encoded[:head].decode("utf-8", errors="ignore")
+    tail_text = encoded[total - tail :].decode("utf-8", errors="ignore") if tail else ""
+    return f"{head_text}{marker}{tail_text}", omitted
+
+
+def build_sectioned_preview(
+    sections: Sequence[str],
+    fixed_tail: str = "",
+    *,
+    budget_bytes: int = PREVIEW_HEAD_BYTES + PREVIEW_TAIL_BYTES,
+    stored_path: str | None = None,
+    truncation_advice: str = DEFAULT_TRUNCATION_ADVICE,
+) -> tuple[str, int, int]:
+    """Render a preview that cuts each section on its own, keeping every tail.
+
+    A command's stdout and stderr are two separate pieces of text. Previewing them
+    as ONE string (head + tail of the whole) lets a long stderr push the end of
+    stdout - usually the result - into the omitted middle. Here each section is
+    cut separately, so the end of each survives.
+
+    ``budget_bytes`` is shared: ``fixed_tail`` (the exit code and diagnostics) is
+    kept first, up to half the budget; what is left is divided between the
+    sections, and a section shorter than its share gives the rest to the others.
+    Sections are joined with a newline, ``fixed_tail`` last.
+
+    Returns ``(preview_text, total_bytes, omitted_bytes)``.
+    """
+    parts = list(sections)
+    sizes = [len(s.encode("utf-8")) for s in parts]
+    fixed = fixed_tail.lstrip("\n")
+    fixed_size = len(fixed.encode("utf-8"))
+    total_bytes = sum(sizes) + fixed_size + max(len(parts) - 1 + (1 if fixed else 0), 0)
+
+    fixed_budget = min(fixed_size, budget_bytes // 2)
+    remaining = max(budget_bytes - fixed_budget, 0)
+    budgets = [0] * len(parts)
+    left = len(parts)
+    for i in sorted(range(len(parts)), key=lambda k: sizes[k]):
+        share = remaining // left if left else 0
+        budgets[i] = min(sizes[i], share)
+        remaining -= budgets[i]
+        left -= 1
+
+    rendered: list[str] = []
+    omitted_bytes = 0
+    for text, budget in zip(parts, budgets, strict=True):
+        piece, omitted = _cut_section(text, budget)
+        rendered.append(piece)
+        omitted_bytes += omitted
+    if fixed:
+        piece, omitted = _cut_section(fixed, fixed_budget)
+        rendered.append(piece)
+        omitted_bytes += omitted
+
+    if stored_path:
+        footer = (
+            "\n---\n"
+            f"[full_output_saved] path={stored_path}\n"
+            f"{truncation_advice}\n"
+        )
+    else:
+        footer = (
+            "\n---\n"
+            f"[truncated_in_memory] full body not persisted "
+            f"(omitted {omitted_bytes:,} bytes)\n"
+            f"{truncation_advice}\n"
+        )
+    return "\n".join(rendered) + footer, total_bytes, omitted_bytes
+
+
 # ---------------------------------------------------------------------------
 # File system implementation (mirrors legacy data/tool_results/ layout)
 # ---------------------------------------------------------------------------
@@ -215,6 +307,8 @@ class FileSystemToolResultStore(ToolResultStorePort):
         tool_name: str = "",
         context_hint: str = "",
         force: bool = False,
+        preview_sections: Sequence[str] | None = None,
+        preview_fixed_tail: str = "",
     ) -> ToolResultPreview:
         if not output:
             # An empty body is never persisted (nothing to recover), even
@@ -247,7 +341,11 @@ class FileSystemToolResultStore(ToolResultStorePort):
             filename = f"{tool_name or 'tool'}{suffix}_{uid}.txt"
             candidate = self._root / filename
             try:
-                candidate.write_text(output, encoding="utf-8")
+                # ``newline=""``: write the text as it is. The default turns every
+                # ``\n`` into ``\r\n`` on Windows, so output that already has
+                # ``\r\n`` (a child process's) became ``\r\r\n``. Elsewhere the
+                # default changes nothing, so this only affects Windows.
+                candidate.write_text(output, encoding="utf-8", newline="")
                 stored_path = candidate
                 logger.info(
                     "tool_result_store: persisted %d bytes to %s",
@@ -262,12 +360,22 @@ class FileSystemToolResultStore(ToolResultStorePort):
                     exc,
                 )
 
-        preview, total_bytes, omitted_bytes = build_preview(
-            output,
-            head_bytes=self._head_bytes,
-            tail_bytes=self._tail_bytes,
-            stored_path=str(stored_path) if stored_path is not None else None,
-        )
+        if preview_sections:
+            # The caller knows ``output`` is several separate texts (stdout,
+            # stderr, ...): cut each on its own so every tail survives.
+            preview, total_bytes, omitted_bytes = build_sectioned_preview(
+                preview_sections,
+                preview_fixed_tail,
+                budget_bytes=self._head_bytes + self._tail_bytes,
+                stored_path=str(stored_path) if stored_path is not None else None,
+            )
+        else:
+            preview, total_bytes, omitted_bytes = build_preview(
+                output,
+                head_bytes=self._head_bytes,
+                tail_bytes=self._tail_bytes,
+                stored_path=str(stored_path) if stored_path is not None else None,
+            )
         return ToolResultPreview(
             preview=preview,
             stored=stored_path is not None,
