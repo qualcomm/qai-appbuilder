@@ -14,6 +14,10 @@ the log: 58 rounds, 75 tool calls, and no way to see which tools or which round 
 
     chat.round  round=12 model=qwen3.7-max duration_ms=14210 tools=['exec','read'] finish=tool_calls
 
+``model`` is the model the request was actually SENT to (the transport reports it back);
+``selected_model`` is added only when the user's pick differs from it
+(``qai-service::qwen3.7-max`` -> ``qwen3.7-max``), so the usual case stays one short line.
+
 Token numbers are NOT here: they are stored with the message (``chat_message.usage_json``,
 ``meta_json.task_summary``) and the end-of-turn line carries the turn total. The per-round
 accounting that used to fill the log is still available at DEBUG.
@@ -73,6 +77,7 @@ def log_round(
     round_no: int,
     model: str | None,
     duration_ms: int | None,
+    selected_model: str | None = None,
     tool_calls: Iterable[Mapping[str, Any]] | None = None,
     finish: str = "",
     conversation_id: str | None = None,
@@ -82,16 +87,18 @@ def log_round(
     ``stop`` / ``length`` / ``error``), whatever the provider reported, or ``""``."""
     try:
         names = tool_names(tool_calls)
-        _log.info(
-            "chat.round",
-            round=round_no,
-            model=model or "",
-            duration_ms=duration_ms,
-            tool_count=len(list(tool_calls or ())) if tool_calls is not None else 0,
-            tools=names,
-            finish=finish or ("tool_calls" if names else "stop"),
-            conversation_id=conversation_id,
-            tab_id=tab_id,
-        )
+        fields: dict[str, Any] = {
+            "round": round_no,
+            "model": model or "",
+            "duration_ms": duration_ms,
+            "tool_count": len(list(tool_calls or ())) if tool_calls is not None else 0,
+            "tools": names,
+            "finish": finish or ("tool_calls" if names else "stop"),
+            "conversation_id": conversation_id,
+            "tab_id": tab_id,
+        }
+        if selected_model and selected_model != model:
+            fields["selected_model"] = selected_model
+        _log.info("chat.round", **fields)
     except Exception:  # noqa: BLE001 - never break the turn
         return

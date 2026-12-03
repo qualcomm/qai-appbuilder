@@ -1586,6 +1586,9 @@ class _TurnBodyState:
     #: When the turn (= round 0) began, so ``chat.round`` can say how long round 0 took.
     #: Tail-added; ``None`` until ``_drain_main_stream`` sets it.
     round0_started_ms: int | None = None
+    #: The box the transport writes the model it actually sent into, for round 0 (follow-up
+    #: rounds read theirs from the round's own request). Tail-added.
+    round0_sent_model_box: dict[str, Any] | None = None
     ttft_ms: int | None = None
     frame_count: int = 0
     synth_seq: int = 1_000_000
@@ -4596,6 +4599,7 @@ class StreamChatUseCase:
                         conv=conv, tab=tab, request=request,
                         round_request_ids=state.round_request_ids,
                         handle=handle,
+                        sent_model_holder=state,
                     )
                     # ``stream_frames`` is an AsyncIterator already drained one
                     # frame ahead by ``_open_initial_stream`` when retry policy is
@@ -7044,9 +7048,11 @@ class StreamChatUseCase:
         """The ``chat.round`` line for round 0 (the follow-up rounds log from ``_on_round_end``)."""
         try:
             started = state.round0_started_ms
+            _box = state.round0_sent_model_box or {}
             _log_round(
                 round_no=0,
-                model=request.model_hint,
+                model=_box.get("model") or request.model_hint,
+                selected_model=request.model_hint,
                 duration_ms=(
                     max(0, _now_ms(self._clock) - started) if started is not None else None
                 ),
@@ -7712,6 +7718,7 @@ class StreamChatUseCase:
         request: "StreamChatInput",
         round_request_ids: dict[int, str] | None = None,
         handle: StreamAbortHandle | None = None,
+        sent_model_holder: "_TurnBodyState | None" = None,
     ) -> AsyncIterator[StreamFrame]:
         """Yield LLM frames, retrying on prompt-too-long / throttling.
 
@@ -7739,6 +7746,10 @@ class StreamChatUseCase:
                 conv=conv, tab=tab, request=request,
                 compressed_history=_presend,
             )
+            if sent_model_holder is not None:
+                sent_model_holder.round0_sent_model_box = (llm_req.extra or {}).get(
+                    "__sent_model_out__"
+                )
             await self._capture_round_zero_snapshot(
                 conv=conv, request=request, llm_req=llm_req,
                 round_request_ids=round_request_ids,
@@ -7750,6 +7761,7 @@ class StreamChatUseCase:
             conv=conv, tab=tab, request=request,
             round_request_ids=round_request_ids,
             handle=handle,
+            sent_model_holder=sent_model_holder,
         ):
             yield frame
 
@@ -7761,6 +7773,7 @@ class StreamChatUseCase:
         request: "StreamChatInput",
         round_request_ids: dict[int, str] | None = None,
         handle: StreamAbortHandle | None = None,
+        sent_model_holder: "_TurnBodyState | None" = None,
     ) -> AsyncIterator[StreamFrame]:
         """Generator that yields LLM frames after applying retry policy.
 
@@ -7839,6 +7852,11 @@ class StreamChatUseCase:
                 request=request,
                 compressed_history=compressed_history,
             )
+            if sent_model_holder is not None:
+                # the LAST attempt is the one that answered
+                sent_model_holder.round0_sent_model_box = (llm_req.extra or {}).get(
+                    "__sent_model_out__"
+                )
             stream = self._llm.stream(llm_req)
             stream_iter = stream.__aiter__()
             try:
@@ -8949,6 +8967,11 @@ class StreamChatUseCase:
         extra = dict(request.extra) if request.extra else {}
         if extra_overrides:
             extra.update(extra_overrides)
+        # A fresh box per request: the transport writes the model it actually sent into it
+        # (``llm_stream`` / ``local_model_stream``), and ``chat.round`` reads it back. Per
+        # request, not on ``self``: this use case is shared by every tab. A ``__`` key never
+        # reaches the wire.
+        extra["__sent_model_out__"] = {}
 
         # R12 dealign: resolve a selected code persona (id → prompt +
         # display name + groups) into ``extra`` BEFORE tool schemas are
@@ -13279,9 +13302,11 @@ class StreamChatUseCase:
             # One line per round: what the model asked for and how long the round took. The
             # per-round token bookkeeping below is DEBUG; the totals live in the database and
             # on ``chat.turn.end``.
+            _sent = ((_round_req.get("req") or None) and (_round_req["req"].extra or {})) or {}
             _log_round(
                 round_no=round_no,
-                model=request.model_hint,
+                model=(_sent.get("__sent_model_out__") or {}).get("model") or request.model_hint,
+                selected_model=request.model_hint,
                 duration_ms=(
                     max(0, _now_ms(self._clock) - _round_started_ms)
                     if _round_started_ms is not None

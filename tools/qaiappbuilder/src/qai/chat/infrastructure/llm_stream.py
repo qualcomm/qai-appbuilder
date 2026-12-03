@@ -106,6 +106,7 @@ from qai.chat.infrastructure.notice_text import (
 )
 from qai.platform.ids import IdGenerator
 from qai.platform.logging import get_logger
+from qai.platform.logging.llm_request_log import log_llm_request as _log_llm_request
 
 
 __all__ = [
@@ -1280,6 +1281,15 @@ class HttpOpenAICompatibleLLMStream:
         payload = self._build_payload(request)
         headers = self._build_headers(traffic_class=traffic_class)
         model_id = payload.get("model", self._model) or self._model
+        # The model actually sent, once per request (the turn lines carry the model the user
+        # picked, and the HTTP line names none). Shape only: no message, header or key.
+        _log_llm_request(
+            payload=payload, url=url, requested_model=request.model_hint, kind="chat"
+        )
+        _sent_model_box = (request.extra or {}).get("__sent_model_out__")
+        if isinstance(_sent_model_box, dict):
+            # Tell the turn which model went out (``chat.round`` logs it).
+            _sent_model_box["model"] = model_id
 
         # Arm the tool-call-truncation retry only when a retry could actually
         # help: tools were offered, a max_tokens was sent, and the routing
