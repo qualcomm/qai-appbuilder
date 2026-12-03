@@ -1428,6 +1428,7 @@ def _find_inception_artifacts(workspace_root, task_started_ts):
     if not root.is_dir():
         return result
     model_exts = (".dlc", ".bin", ".so", ".onnx", ".serialized")
+    qnn_exts = (".dlc", ".bin", ".so", ".serialized")
     try:
         all_dirs = [p for p in root.rglob("*") if p.is_dir()]
     except OSError:
@@ -1437,14 +1438,26 @@ def _find_inception_artifacts(workspace_root, task_started_ts):
         if "inception" not in str(d.relative_to(root)).lower():
             continue
         try:
-            has_model_file = any(f.suffix.lower() in model_exts for f in d.iterdir() if f.is_file())
+            files = [f for f in d.iterdir() if f.is_file()]
         except OSError:
             continue
-        if not has_model_file:
+        if not any(f.suffix.lower() in model_exts for f in files):
             continue
-        if result["fp16_model_dir"] is None and ("float" in name_lower or "fp16" in name_lower):
+        fresh_qnn_names = []
+        for f in files:
+            if f.suffix.lower() not in qnn_exts:
+                continue
+            try:
+                if f.stat().st_mtime >= task_started_ts:
+                    fresh_qnn_names.append(f.name.lower())
+            except OSError:
+                continue
+        if result["fp16_model_dir"] is None and (
+                "float" in name_lower or "fp16" in name_lower
+                or any("float" in n or "fp16" in n for n in fresh_qnn_names)):
             result["fp16_model_dir"] = d
-        if result["w8a8_model_dir"] is None and "w8a8" in name_lower:
+        if result["w8a8_model_dir"] is None and (
+                "w8a8" in name_lower or any("w8a8" in n for n in fresh_qnn_names)):
             result["w8a8_model_dir"] = d
     try:
         candidates = sorted((p for p in root.rglob("*") if p.is_file()),
