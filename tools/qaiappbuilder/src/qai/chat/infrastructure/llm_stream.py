@@ -1222,6 +1222,23 @@ class HttpOpenAICompatibleLLMStream:
             (request.extra or {}).get("__defer_length_notice__")
         )
         if self._base_url is None:
+            # A sub-agent (opt-in flag) gets a real ERROR instead of the notice text: the
+            # notice would become its "answer" and the run would end as DONE / outcome=ok
+            # while nothing ran. The main agent keeps the notice (its existing UX).
+            if (request.extra or {}).get("__no_endpoint_as_error__"):
+                async for frame in self._error_then_end(
+                    sequence=sequence,
+                    code="chat.llm.invalid_base_url",
+                    message=(
+                        f"No LLM endpoint is configured for model "
+                        f"'{request.model_hint or self._model}'. Check Settings > "
+                        "Cloud Models or the sub-agent model setting."
+                    ),
+                    retryable=False,
+                    model_id=request.model_hint or self._model,
+                ):
+                    yield frame
+                return
             yield StreamFrame.chunk(
                 frame_id=self._ids.new_id(),
                 sequence=sequence,

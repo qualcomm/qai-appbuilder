@@ -985,16 +985,21 @@ class AgentToolHandler:
             return await self._spawn_via_bridge(request)
         text_parts: list[str] = []
         final_text: str | None = None
-        async for event in self.iter_events(request):
-            etype = event.get("type")
-            if etype == "subagent_output":
-                text_parts.append(str(event.get("content", "")))
-            elif etype == "subagent_done":
-                final_text = str(event.get("result", "")) or None
-            elif etype == "subagent_error":
-                return (
-                    f"[sub-agent error: {event.get('message', 'unknown')}]"
-                )
+        error_message: str | None = None
+        # Read to the end: ``subagent_error`` is not the last event (the run still
+        # settles its session and logs subagent.end after it). See iter_events.
+        stream = self.iter_events(request)
+        async with contextlib.aclosing(stream):
+            async for event in stream:
+                etype = event.get("type")
+                if etype == "subagent_output":
+                    text_parts.append(str(event.get("content", "")))
+                elif etype == "subagent_done":
+                    final_text = str(event.get("result", "")) or None
+                elif etype == "subagent_error" and error_message is None:
+                    error_message = str(event.get("message", "unknown"))
+        if error_message is not None:
+            return f"[sub-agent error: {error_message}]"
         if final_text is not None:
             return final_text
         joined = "".join(text_parts).strip()
@@ -1148,7 +1153,12 @@ class AgentToolHandler:
           "rounds": N}`` — terminal event; ``result`` carries the
           consolidated final response (V1 field name).
         * ``{"type": "subagent_error", "index": N, "message": "..."}``
-          — fatal error in the sub-agent loop; iteration stops.
+          — a round failed. NOT the last event: the run then
+          settles its session (``error``), publishes its terminal notice and
+          yields ``subagent_done``. A consumer must keep reading (or
+          ``aclose`` the stream) - stopping here leaves that settlement undone
+          until the generator is garbage-collected. Only the outer exception
+          path yields it as the final event.
 
         ``agent_index`` (0-based) and ``total_agents`` discriminate
         parallel sub-agents inside one parent turn.  Both default to
@@ -2369,6 +2379,9 @@ class AgentToolHandler:
             _anchor = _sub_cache_anchor if _sub_cache_anchor > 0 else _aged_run
 
             sub_extra: dict[str, Any] = {"messages": send_wire}
+            # No endpoint for this model -> an ERROR frame, not the offline notice text
+            # (which the run would otherwise report as its successful result).
+            sub_extra["__no_endpoint_as_error__"] = True
             # The transport writes the model it actually sent into this box (a control
             # key, never posted); subagent.round reports it.
             _box = run_log.round_box()
@@ -4294,9 +4307,11 @@ class AgentToolHandler:
         * ``subagent_output`` fragments accumulate as fallback text;
         * ``subagent_done``'s ``result`` wins when present (the terminal
           consolidated text);
-        * ``subagent_error`` short-circuits to a labelled ``[sub-agent error:
+        * ``subagent_error`` makes the result a labelled ``[sub-agent error:
           …]`` string (never raises — a nested failure must not crash the
-          calling sub-agent's round);
+          calling sub-agent's round). The stream is still read to its end and
+          closed: the error is not the last event, and the nested run settles
+          its session / logs ``subagent.end`` only after it;
         * ``subagent_id`` from the terminal ``done`` frame is prefixed on
           success so the calling sub-agent can resume the nested run
           (``resume_subagent_id``), parity with the main agent's agent-tool
@@ -4305,23 +4320,24 @@ class AgentToolHandler:
         text_parts: list[str] = []
         final_text: str | None = None
         final_id: str | None = None
+        error_message: str | None = None
         try:
-            async for event in event_iter:
-                etype = event.get("type")
-                if etype == "subagent_output":
-                    text_parts.append(str(event.get("content", "")))
-                elif etype == "subagent_done":
-                    final_text = str(event.get("result", "")) or None
-                    sid = event.get("subagent_id")
-                    if isinstance(sid, str) and sid:
-                        final_id = sid
-                elif etype == "subagent_error":
-                    return (
-                        f"[sub-agent error: "
-                        f"{event.get('message', 'unknown')}]"
-                    )
+            async with contextlib.aclosing(event_iter):  # type: ignore[type-var]
+                async for event in event_iter:
+                    etype = event.get("type")
+                    if etype == "subagent_output":
+                        text_parts.append(str(event.get("content", "")))
+                    elif etype == "subagent_done":
+                        final_text = str(event.get("result", "")) or None
+                        sid = event.get("subagent_id")
+                        if isinstance(sid, str) and sid:
+                            final_id = sid
+                    elif etype == "subagent_error" and error_message is None:
+                        error_message = str(event.get("message", "unknown"))
         except Exception as exc:  # noqa: BLE001 — never crash the caller
             return f"[sub-agent error: {exc}]"
+        if error_message is not None:
+            return f"[sub-agent error: {error_message}]"
         result = final_text if final_text is not None else "".join(text_parts)
         result = result.strip() or "[sub-agent produced no output]"
         if final_id is not None:
