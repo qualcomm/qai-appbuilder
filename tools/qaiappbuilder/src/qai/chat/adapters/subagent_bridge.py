@@ -48,6 +48,7 @@ from qai.chat.domain.sub_agent_spawn_request import (
 )
 from qai.platform.ids.ports import IdGenerator, UlidGenerator
 from qai.platform.logging import get_logger
+from qai.platform.logging.redact_log import redact_log_text
 
 if TYPE_CHECKING:
     from qai.chat.adapters.async_job_manager import AsyncJob, AsyncJobManager
@@ -76,7 +77,7 @@ def _log_run_failed(run: SubAgentRun, error: SubAgentError, *, traceback: bool =
         conversation_id=run.conv_id,
         agent_type=run.request.agent_type,
         kind=error.kind.value,
-        error=str(error.message)[:500],
+        error=redact_log_text(str(error.message))[:500],  # mask first, then cut
         exc_info=traceback,
     )
 

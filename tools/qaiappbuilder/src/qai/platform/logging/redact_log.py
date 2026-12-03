@@ -33,9 +33,9 @@ _KEYS = (
 )
 _KEY_VALUE = re.compile(
     rf"""(?ix)
-    (?P<key>["']?\b(?:{_KEYS})\b["']?)      # the key, optionally quoted
+    (?P<key>["']?\b(?:{_KEYS})\b\\?["']?)      # the key, optionally quoted
     (?P<sep>\s*[:=]\s*)                     # = or :
-    (?P<value>"[^"]*"|'[^']*'|[^\s,;&}}\]]+)  # quoted value or a bare token
+    (?P<value>\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s,;&"}}\]]+)  # quoted value or a bare token
     """
 )
 
@@ -68,9 +68,9 @@ _PREFIXED_KEY_VALUE = re.compile(
       (?:[_-](?:{_SECRET_SUFFIX})|{_FUSED_SUFFIX}
         |(?<![A-Za-z0-9])(?:{_PROVIDER_KEY_NAME})[_-]?key
         |(?<![A-Za-z0-9])(?:{_PAT_VENDOR})[_-]?pat)
-      (?![A-Za-z0-9_-])["']?)                  # optionally quoted (a JSON key)
+      (?![A-Za-z0-9_-])\\?["']?)              # optionally quoted (a JSON key, maybe escaped)
     (?P<sep>\s*[:=]\s*)
-    (?P<value>"[^"]*"|'[^']*'|[^\s,;&}}\]]+)
+    (?P<value>\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s,;&"}}\]]+)
     """
 )
 #: Values that are a flag's state, not a secret (``has_api_key=True``, ``use_auth=1``).

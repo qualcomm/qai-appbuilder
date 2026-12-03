@@ -147,3 +147,24 @@ def test_every_failure_is_logged(monkeypatch) -> None:
     assert "subagent.bridge.run_failed" in events
     kw = dict(seen[events.index("subagent.bridge.run_failed")][1])
     assert "'description' argument is required" in kw["error"]
+
+
+def test_run_failed_does_not_log_a_credential_from_the_error_text(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    seen: list[dict[str, Any]] = []
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            seen.append(kw)
+
+    monkeypatch.setattr(bridge_mod, "_log", _Log())
+    run = SimpleNamespace(
+        subagent_id="s", job_id="j", conv_id="c", request=SimpleNamespace(agent_type="general")
+    )
+    secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+    err = SubAgentError(
+        kind=SubAgentErrorKind.EXECUTION, message=f"upstream 401 api_key={secret} rejected"
+    )
+    bridge_mod._log_run_failed(run, err)  # type: ignore[arg-type]
+    assert secret not in seen[0]["error"] and "api_key=***" in seen[0]["error"]
