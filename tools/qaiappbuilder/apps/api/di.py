@@ -928,8 +928,16 @@ class _StreamingToolInvocationBridge:
         except Exception:  # noqa: BLE001 — never break tool dispatch
             return None
 
-    def _store_consolidated(self, consolidated: str) -> str:
+    def _store_consolidated(
+        self, consolidated: str, *, stdout: str = "", stderr: str = ""
+    ) -> str:
         """Persist an oversized streaming-exec result + return a preview.
+
+        ``stdout`` / ``stderr`` (the two streams ``consolidated`` was composed
+        from) let the preview cut each on its own: previewed as one string, a long
+        stderr (compiler / converter warnings) pushes the END of stdout - the
+        command's result - into the omitted middle. The persisted file is always the
+        full ``consolidated`` text.
 
         V1 parity: route the streaming exec's FINAL consolidated output
         through the injected ``ToolResultStorePort`` (the SAME store the
@@ -942,10 +950,25 @@ class _StreamingToolInvocationBridge:
         store = self._tool_result_store
         if store is None or not isinstance(consolidated, str) or not consolidated:
             return consolidated
+        extra: dict[str, object] = {}
+        sections = _exec_preview_sections(consolidated, stdout, stderr)
+        if sections is not None:
+            extra = {
+                "preview_sections": sections[0],
+                "preview_fixed_tail": sections[1],
+            }
         try:
             preview = store.store(
-                consolidated, tool_name="exec", context_hint="stdout"
+                consolidated, tool_name="exec", context_hint="stdout", **extra
             )
+        except TypeError:
+            # a store that predates ``preview_sections``: the one-string preview
+            try:
+                preview = store.store(
+                    consolidated, tool_name="exec", context_hint="stdout"
+                )
+            except Exception:  # noqa: BLE001 — never break a tool result on store I/O
+                return consolidated
         except Exception:  # noqa: BLE001 — never break a tool result on store I/O
             return consolidated
         text = getattr(preview, "preview", None)
@@ -1340,6 +1363,10 @@ class _StreamingToolInvocationBridge:
         _final_exit_code: int | None = None
         _final_timed_out = False
         _final_error: BaseException | None = None
+        # The two streams of a normal exit; empty on abort / hand-off / error, where
+        # ``consolidated`` is a notice and is previewed as one string.
+        stdout_str = ""
+        stderr_str = ""
         # Resolved by the drain loop below so the race's completion arm can
         # win; the race runs on a peer task because the drain itself yields
         # chunks to OUR consumer and therefore cannot be wrapped in a task.
@@ -1603,7 +1630,9 @@ class _StreamingToolInvocationBridge:
             )
         yield ToolStreamChunk(
             kind=ToolStreamChunkKind.DONE,
-            result=self._store_consolidated(consolidated),
+            result=self._store_consolidated(
+                consolidated, stdout=stdout_str, stderr=stderr_str
+            ),
             ok=ok,
             # Structured "handed off, still running" marker.  ``ok=True`` alone
             # reads as success, so without these the UI renders a command that
@@ -1793,7 +1822,9 @@ class _StreamingToolInvocationBridge:
             call_log.end(exit_code=_code, timed_out=timed_out)
         yield ToolStreamChunk(
             kind=ToolStreamChunkKind.DONE,
-            result=self._store_consolidated(consolidated),
+            result=self._store_consolidated(
+                consolidated, stdout=stdout_str, stderr=stderr_str
+            ),
             ok=ok,
         )
 
@@ -1832,6 +1863,31 @@ def _exec_error_channel_has_denial(*, stderr: str, exit_code: int | None) -> boo
     )
 
     return text_has_access_denied_signal(stderr)
+
+
+def _exec_preview_sections(
+    consolidated: str, stdout: str, stderr: str
+) -> tuple[list[str], str] | None:
+    """Split ``consolidated`` back into ``([stdout, [stderr] block], fixed tail)``.
+
+    ``consolidated`` is ``_compose_streaming_exec_output`` plus whatever was
+    appended after it (exit code, diagnostics, hints). The two sections are
+    rebuilt exactly as the composer builds them; everything after them is the
+    tail that is kept first. ``None`` when ``consolidated`` does not start with
+    them (the composer changed, or a path set it to something else, like an
+    abort notice): the caller then previews it as one string, as before.
+    """
+    sections: list[str] = []
+    if stdout:
+        sections.append(stdout.rstrip())
+    if stderr:
+        sections.append(f"[stderr]\n{stderr.rstrip()}")
+    if not sections:
+        return None
+    head = "\n".join(sections)
+    if not consolidated.startswith(head):
+        return None
+    return sections, consolidated[len(head) :]
 
 
 def _compose_streaming_exec_output(
