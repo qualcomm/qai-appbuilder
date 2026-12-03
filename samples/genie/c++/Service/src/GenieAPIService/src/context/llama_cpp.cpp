@@ -1970,6 +1970,18 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
 #endif
     My_Log{} << "[Env] GGML_OPENCL_ADRENO_USE_LARGE_BUFFER=1 set\n";
 
+    if ((speculative_requested || draft_free_requested) &&
+        draft_config.spec_type.find("dflash") != std::string::npos &&
+        std::getenv("GGML_KLEIDIAI_CHUNK_MULTIPLIER") == nullptr)
+    {
+#if defined(_WIN32)
+        _putenv_s("GGML_KLEIDIAI_CHUNK_MULTIPLIER", "32");
+#else
+        setenv("GGML_KLEIDIAI_CHUNK_MULTIPLIER", "32", 1);
+#endif
+        My_Log{} << "[Env] GGML_KLEIDIAI_CHUNK_MULTIPLIER=32 set\n";
+    }
+
     size_t configured_context_size = model_config_.get_context_size();
     int n_ctx;
     if (speculative_requested)
