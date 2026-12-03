@@ -3609,12 +3609,25 @@ class StreamChatUseCase:
         yield initial_tc_r0
         state.synth_seq += 1
         extra_initial_tcs: list[StreamFrame] = []
+        _r0_error_logged = False
         try:
             async for tail_frame in stream_frames:
                 if handle.is_set():
                     state.aborted = True
                     state.abort_reason = handle.reason or "user_requested"
                     break
+                if tail_frame.frame_type is StreamFrameType.ERROR and not _r0_error_logged:
+                    # The stream failed AFTER round 0's tool call (the flow below is unchanged:
+                    # the frame is forwarded and the tool call still runs). Round 0 will not
+                    # get its END-frame line, so write it here, with the error as its finish.
+                    _r0_error_logged = True
+                    self._log_round0(
+                        request, conv, tab, state,
+                        tool_calls=[
+                            f.payload for f in state.tc_frames if f.payload is not None
+                        ],
+                        finish="error",
+                    )
                 if tail_frame.frame_type is StreamFrameType.TOOL_CALL:
                     # Batched initial tool calls from the SAME LLM turn ⇒
                     # still agentic round 0.
@@ -3655,13 +3668,14 @@ class StreamChatUseCase:
                         # Task ledger: round 0 of a tool-calling turn (raw,
                         # before the truncated-attempt completion fold).
                         self._record_task_round(request, dict(_init_u))
-                        self._log_round0(
-                            request, conv, tab, state,
-                            tool_calls=[
-                                f.payload for f in state.tc_frames
-                                if f.payload is not None
-                            ],
-                        )
+                        if not _r0_error_logged:  # an error already wrote round 0's line
+                            self._log_round0(
+                                request, conv, tab, state,
+                                tool_calls=[
+                                    f.payload for f in state.tc_frames
+                                    if f.payload is not None
+                                ],
+                            )
                         if state.round0_truncated_completion_tokens:
                             # Fold in tokens spent on SUPPRESSED round-0
                             # truncated attempt(s), exactly once — mirrors

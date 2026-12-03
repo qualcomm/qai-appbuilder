@@ -91,6 +91,12 @@ class Clock:
         ("PGPASSWORD=hunter2 psql -h db", "hunter2"),
         ("set OPENAI_KEY=abc123def456", "abc123def456"),
         ("$env:GITLAB_PAT=glpat-abc123def456", "abc123def456"),
+        ("set GH_PAT=ghp_abc123def456", "abc123def456"),
+        # curl's -U is the PROXY credential; HTTPie's -a / --auth is the credential
+        ("curl -x http://p:3128 -U proxyuser:proxypw http://h", "proxypw"),
+        ("http -a user:pw0rd http://h", "pw0rd"),
+        ("https --auth admin:pw0rd GET http://h/x", "pw0rd"),
+        ("echo ok && wget https://h/a -u me:pw0rd", "pw0rd"),
     ],
 )
 def test_a_credential_in_a_command_never_reaches_the_log_text(command: str, secret: str) -> None:
@@ -120,6 +126,11 @@ def test_a_credential_in_a_command_never_reaches_the_log_text(command: str, secr
         "python x.py --max-token 512 --num-tokens 8",  # token COUNTS
         "python x.py checkpoint_key=a dedup_key=b month_key=c",  # *_key that is not a secret
         "echo Basic configuration loaded",  # "Basic" without the Authorization header
+        "python x.py glob_pat=**/*.py search_pat=foo.*bar ignore_pat=node_modules",  # patterns
+        "set USE_AUTH=1 && set use_auth=0",  # a flag's state, not a credential
+        "wget -U Mozilla:5.0 http://host",  # wget's -U is the USER AGENT (curl's is a credential)
+        "curl -a user:pw http://host",  # -a is HTTPie's, not curl's
+        "echo see https://host/path -a x:y",  # "https" inside a URL is not the HTTPie command
     ],
 )
 def test_an_ordinary_command_is_left_alone(command: str) -> None:
@@ -354,3 +365,76 @@ def test_masking_a_long_hostile_line_is_linear(unit: str) -> None:
     # linear -> ~4x the time, quadratic -> ~16x. 9x sits between with room on both sides.
     assert large < max(small * 9, 0.05), f"{unit!r}: {small:.4f}s -> {large:.4f}s for 4x input"
     assert large < 0.5  # and an absolute ceiling
+
+# The command-scoped rules (curl -u, mysql -p, docker login -p ...) used to be regexes of the
+# shape "COMMAND .*? FLAG": each COMMAND word restarted a scan that ran to the end of the
+# segment, so a line with many ``http`` (every URL has one) and no ``-u`` was quadratic -
+# 59 KB of URLs took 5 s on the event loop, for every exec.start.
+_SCOPED_SHAPES = {
+    "urls": lambda n: "echo " + " ".join(f"https://h/{i}" for i in range(n)),
+    "curl -u": lambda n: "curl -u " * n,
+    "curl": lambda n: "curl " * n,
+    "wget": lambda n: "wget " * n,
+    "mysql": lambda n: "mysql " * n,
+    "sshpass": lambda n: "sshpass " * n,
+    "docker login": lambda n: "docker login " * n,
+    "http (httpie)": lambda n: "http " * n,
+    "json of urls": lambda n: "{" + ",".join(f'"u{i}":"http://x/{i}"' for i in range(n)) + "}",
+    "commands": lambda n: "curl -x ; " * n,
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SCOPED_SHAPES))
+def test_the_command_scoped_rules_are_linear_on_their_own(shape: str, monkeypatch) -> None:
+    """Quadrupling the input must not take 16x as long. Measured with the input cap lifted, so
+    this is the RULES, not the cap (which would hide a quadratic rule behind a small input)."""
+    import qai.platform.logging.redact_command as module
+
+    monkeypatch.setattr(module, "SCAN_LIMIT_CHARS", 10**9, raising=False)
+    make = _SCOPED_SHAPES[shape]
+
+    def best(n: int) -> float:
+        text = make(n)
+        runs = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            redact_command(text)
+            runs.append(time.perf_counter() - t0)
+        return min(runs)
+
+    # sized so the OLD code needs ~0.2 s for the small input and ~3 s for the large one:
+    # a regression fails in seconds instead of hanging the suite
+    small, large = best(500), best(2_000)
+    assert large < max(small * 9, 0.05), f"{shape!r}: {small:.4f}s -> {large:.4f}s for 4x input"
+    assert large < 0.5  # and an absolute ceiling
+
+
+@pytest.mark.parametrize("shape", ["urls", "curl -u", "json of urls"])
+def test_a_huge_command_costs_a_bounded_amount_of_work(shape: str) -> None:
+    """Whatever the model wrote, only the first SCAN_LIMIT_CHARS are masked: one rule - the
+    ones here or any added later - can never cost more than that, however long the line."""
+    n = 400_000 if shape != "curl -u" else 600_000
+    text = _SCOPED_SHAPES[shape](n)
+    assert len(text) > 3_000_000
+    t0 = time.perf_counter()
+    out = redact_command(text)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.25, f"{elapsed:.3f}s for {len(text)} chars"
+    assert len(out) < MAX_COMMAND_CHARS + 20
+
+
+def test_the_dropped_count_covers_what_was_never_looked_at() -> None:
+    raw = "word " * 2_000  # 10 000 chars, cut by the scan limit
+    out = redact_command(raw)
+    shown, _, marker = out.partition("…(+")
+    assert len(shown) + int(marker.rstrip(")")) == len(raw)  # nothing unaccounted for
+    big = "echo " + "x" * 10_000
+    assert redact_command(big).endswith("…(+10001)")  # the cut word is dropped, and counted
+
+
+def test_a_secret_cut_in_half_by_the_scan_limit_never_reaches_the_log() -> None:
+    from qai.platform.logging.redact_command import SCAN_LIMIT_CHARS
+
+    for pad in range(SCAN_LIMIT_CHARS - 40, SCAN_LIMIT_CHARS + 5, 3):
+        out = redact_command("a " * (pad // 2) + "--token SUPERSECRETVALUE123456")
+        assert "SUPER" not in out, (pad, out[-60:])

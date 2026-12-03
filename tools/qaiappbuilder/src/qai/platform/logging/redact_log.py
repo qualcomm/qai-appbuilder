@@ -46,10 +46,14 @@ _KEY_VALUE = re.compile(
 # COUNTS, all over this log) and ``token_backend=`` stay readable.
 _SECRET_SUFFIX = (
     r"token|secret|secret[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|apikey|"
-    r"password|passwd|pwd|private[_-]?key|credential|credentials|auth|pat"
+    r"password|passwd|pwd|private[_-]?key|credential|credentials|auth"
 )
 # ``PGPASSWORD`` / ``MYSQLPASSWORD``: these two words end a name with no separator before them.
 _FUSED_SUFFIX = r"password|passwd"
+# ``GITLAB_PAT=`` / ``GH_PAT=``: a personal access token. A bare ``_pat`` suffix is NOT enough
+# (``glob_pat=**/*.py``, ``search_pat=``, ``ignore_pat=`` are patterns), so ``pat`` only counts
+# after a vendor word.
+_PAT_VENDOR = r"gh|github|gitlab|azure|ado|bitbucket|npm|pypi|hf|docker|sonar|jira|linear"
 # ``OPENAI_KEY=`` / ``STRIPE_KEY=``: a bare ``_key`` is NOT a secret suffix (``checkpoint_key``,
 # ``dedup_key``, ``month_key`` are all over the log), but ``_key`` after a provider or
 # credential word is.
@@ -61,14 +65,16 @@ _PROVIDER_KEY_NAME = (
 _PREFIXED_KEY_VALUE = re.compile(
     rf"""(?ix)
     (?P<key>["']?(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*
-      (?:[_-](?:{_SECRET_SUFFIX})|{_FUSED_SUFFIX}|(?<![A-Za-z0-9])(?:{_PROVIDER_KEY_NAME})[_-]?key)
+      (?:[_-](?:{_SECRET_SUFFIX})|{_FUSED_SUFFIX}
+        |(?<![A-Za-z0-9])(?:{_PROVIDER_KEY_NAME})[_-]?key
+        |(?<![A-Za-z0-9])(?:{_PAT_VENDOR})[_-]?pat)
       (?![A-Za-z0-9_-])["']?)                  # optionally quoted (a JSON key)
     (?P<sep>\s*[:=]\s*)
     (?P<value>"[^"]*"|'[^']*'|[^\s,;&}}\]]+)
     """
 )
-#: Values that are a flag's state, not a secret (``has_api_key=True``).
-_NOT_SECRET = frozenset({"true", "false", "none", "null", ""})
+#: Values that are a flag's state, not a secret (``has_api_key=True``, ``use_auth=1``).
+_NOT_SECRET = frozenset({"true", "false", "none", "null", "0", "1", ""})
 
 # Provider-style secret keys (OpenAI / Anthropic / DashScope "sk-...", GitHub, Slack, AWS).
 _PROVIDER_KEYS = re.compile(

@@ -249,6 +249,42 @@ async def test_the_round_that_errors_still_has_its_line(log_stream, fail_at: int
     assert end["outcome"] == "llm_error"
 
 
+class _ToolCallThenError(_Script):
+    """Round 0 asks for a tool, then its stream fails (an error frame after the TOOL_CALL).
+    The END frame that follows carries usage, as a provider that reports it on a failed
+    stream does: that END is what used to write round 0's line (a second time, with the error
+    line already written), so the test needs it."""
+
+    def __init__(self, plan) -> None:
+        super().__init__(plan, wire_model=lambda n: f"wire-{n}")
+
+    async def _iter(self, n: int):
+        if n != 1:
+            async for f in super()._iter(n):
+                yield f
+            return
+        yield StreamFrame.chunk(frame_id="c-1", sequence=0, text="x")
+        yield StreamFrame.tool_call(
+            frame_id="tc-1", sequence=1, tool_name="exec", arguments={"path": "a"}
+        )
+        yield StreamFrame.error(
+            frame_id="x-1", sequence=2, code="chat.llm.http_error", message="boom"
+        )
+        yield StreamFrame.end(frame_id="e-1", sequence=3, usage=dict(USAGE))
+
+
+async def test_round_zero_that_fails_after_its_tool_call_has_its_line(log_stream) -> None:
+    # The tail loop that drains round 0 after a tool call handled TOOL_CALL / END / CHUNK only,
+    # so an error frame there left round 0 with no chat.round at all.
+    llm = await run_turn([], llm=_ToolCallThenError([["exec"]]))
+    rounds = events(log_stream, "chat.round")
+    zero = [r for r in rounds if r["round"] == 0]
+    assert len(zero) == 1, rounds  # written once, not by the error and again by an END
+    assert zero[0]["finish"] == "error" and zero[0]["tools"] == ["exec"]
+    assert zero[0]["model"] == "wire-1" and zero[0]["duration_ms"] is not None
+    assert len(rounds) == llm.calls  # one line per model call: round 0 and the follow-up
+
+
 async def test_a_normal_round_is_never_logged_twice(log_stream) -> None:
     llm = await run_turn([["exec"], ["read"]])
     rounds = events(log_stream, "chat.round")
