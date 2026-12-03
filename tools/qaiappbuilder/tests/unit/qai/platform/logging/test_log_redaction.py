@@ -13,8 +13,7 @@ import logging
 
 import pytest
 
-from qai.platform.logging import config as cfg
-from qai.platform.logging import configure_logging, get_logger
+from qai.platform.logging import config as cfg, configure_logging, get_logger
 from qai.platform.logging.redact_log import redact_log_text
 
 pytestmark = [pytest.mark.unit]
@@ -37,7 +36,9 @@ def sinks(tmp_path):
 
 def _emit() -> None:
     log = get_logger("t")
-    log.warning(\n        "a", error=f"x api_key={KEY}", password="hunter2", extra={"error": f"api_key={KEY}"}\n    )
+    log.warning(
+        "a", error=f"x api_key={KEY}", password="hunter2", extra={"error": f"api_key={KEY}"}
+    )
 
     def boom() -> None:
         api_secret = f"token={KEY}"  # noqa: F841 - a local the rich traceback prints
