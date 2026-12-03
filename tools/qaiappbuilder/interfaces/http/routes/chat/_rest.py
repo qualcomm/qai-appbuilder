@@ -834,6 +834,15 @@ class SubAgentDetailResponse(BaseModel):
     root_conversation_id: str = ""
     parent_subagent_id: str | None = None
     depth: int = 1
+    # Why a FAILED background run failed (tail-appended 3.1). The session row
+    # stores only ``status=error``; the reason lives on the spawn bridge's
+    # in-memory job (``SubAgentError``), so these are filled only while that job
+    # is tracked (a few tens of seconds after it ends, never after a restart).
+    # ``None`` otherwise - the parent card then shows the plain error state as
+    # before. Same trio the ``subagent_done`` frame carries (N.54).
+    error_kind: str | None = None
+    error_message: str | None = None
+    recovery_hint: str | None = None
 
 
 class SubAgentInterruptResponse(BaseModel):
@@ -1234,6 +1243,33 @@ def _subagent_to_summary(session) -> SubAgentSummary:  # type: ignore[no-untyped
         parent_subagent_id=(parent_sub.value if parent_sub is not None else None),
         depth=int(getattr(session, "depth", 1)),
     )
+
+
+def _attach_subagent_failure(detail: SubAgentDetailResponse, bridge: Any) -> None:
+    """Fill ``error_kind`` / ``error_message`` / ``recovery_hint`` from the
+    bridge's tracked job of this sub-agent, when it still has one.
+
+    Best-effort: no bridge, an untracked (evicted / pre-restart) run, or a job
+    without an error leaves the fields ``None``. The message is masked like any
+    other text that leaves the process (a provider error can echo a key).
+    """
+    try:
+        job = bridge.status(detail.subagent_id) if bridge is not None else None
+        error = getattr(job, "error", None) if job is not None else None
+        if error is None:
+            return
+        from qai.platform.logging.redact_command import redact_command
+
+        kind = getattr(getattr(error, "kind", None), "value", None)
+        detail.error_kind = kind if isinstance(kind, str) else None
+        message = getattr(error, "message", None)
+        if isinstance(message, str) and message:
+            detail.error_message = redact_command(message, max_chars=500)
+        hint = getattr(error, "recovery_hint", None)
+        if isinstance(hint, str) and hint:
+            detail.recovery_hint = hint
+    except Exception:  # noqa: BLE001 - the reason is a nicety; never fail the GET
+        return
 
 
 def _build_subagent_detail_response(  # type: ignore[no-untyped-def]
@@ -2489,7 +2525,15 @@ def build_router(*, container: "Container") -> APIRouter:
         # (tail-appended §3.1) preserve the over-window truth so the sub-agent
         # badge can show >100% at parity with the main agent.
         usage = compute_context_usage(used, budget)
-        return _build_subagent_detail_response(session, usage, budget)
+        detail = _build_subagent_detail_response(session, usage, budget)
+        # Why it failed: not stored on the session row, but still on the spawn
+        # bridge's job for a while after the run ended - enough for the parent
+        # card's reconcile poll, which is what settles a background run's card.
+        if detail.status == "error":
+            _attach_subagent_failure(
+                detail, getattr(container.chat, "sub_agent_bridge", None)
+            )
+        return detail
 
     @router.patch(
         "/subagents/{subagent_id}",

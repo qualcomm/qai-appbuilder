@@ -97,6 +97,7 @@ import {
 // lives in `chatTabs/frameHandlers.ts`.
 import {
   FRAME_HANDLERS,
+  _asSubAgentErrorKind,
   deriveActiveSubAgentIds,
   resolveSpeakerColor,
   resolveSpeakerName,
@@ -4203,6 +4204,10 @@ export const useChatTabsStore = defineStore("chatTabs", {
     _settleInlineSubAgentBlocks(
       subagentId: string,
       terminal: "done" | "error" = "done",
+      /** Why it failed, when known (only with `terminal === "error"`): the
+       *  reconcile poll passes the detail GET's `error_kind` / `error_message` /
+       *  `recovery_hint` so a background card shows its reason, not just red. */
+      failure?: Pick<SubAgentBlock, "errorKind" | "errorMessage" | "recoveryHint">,
     ): void {
       if (subagentId === "") return;
       for (const tab of this.tabs) {
@@ -4227,6 +4232,19 @@ export const useChatTabsStore = defineStore("chatTabs", {
                 b.status === "aborting")
             ) {
               mutated = true;
+              if (terminal === "error" && failure !== undefined) {
+                return {
+                  ...b,
+                  status: terminal,
+                  ...(failure.errorKind !== undefined ? { errorKind: failure.errorKind } : {}),
+                  ...(failure.errorMessage !== undefined
+                    ? { errorMessage: failure.errorMessage, error: failure.errorMessage }
+                    : {}),
+                  ...(failure.recoveryHint !== undefined
+                    ? { recoveryHint: failure.recoveryHint }
+                    : {}),
+                };
+              }
               return { ...b, status: terminal };
             }
             return b;
@@ -4292,12 +4310,31 @@ export const useChatTabsStore = defineStore("chatTabs", {
             _subAgentGoneWatch.set(sid, watch);
           }
           let status: string;
+          let failure: Pick<SubAgentBlock, "errorKind" | "errorMessage" | "recoveryHint"> = {};
           try {
-            const detail = await apiJson<{ status?: string }>(
+            const detail = await apiJson<{
+              status?: string;
+              error_kind?: string | null;
+              error_message?: string | null;
+              recovery_hint?: string | null;
+            }>(
               "GET",
               `/api/chat/subagents/${encodeURIComponent(sid)}`,
             );
             status = typeof detail.status === "string" ? detail.status : "";
+            // Why a background run failed (tail fields, present only while the
+            // backend still tracks the run's job). Absent -> plain red card.
+            failure = {
+              errorKind: _asSubAgentErrorKind(detail.error_kind),
+              errorMessage:
+                typeof detail.error_message === "string" && detail.error_message !== ""
+                  ? detail.error_message
+                  : undefined,
+              recoveryHint:
+                typeof detail.recovery_hint === "string" && detail.recovery_hint !== ""
+                  ? detail.recovery_hint
+                  : undefined,
+            };
             _subAgentGoneWatch.delete(sid);
           } catch (err) {
             if (!isSubAgentGoneError(err)) {
@@ -4329,6 +4366,7 @@ export const useChatTabsStore = defineStore("chatTabs", {
           this._settleInlineSubAgentBlocks(
             sid,
             status === "done" ? "done" : "error",
+            status === "error" ? failure : undefined,
           );
         }),
       );
