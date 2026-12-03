@@ -2223,6 +2223,56 @@ private:
         return normalized.substr(0, 160);
     }
 
+    std::string RenderTaskMemoWithTokenBudget(const json& memo_entry) const
+    {
+        std::string rendered = TaskMemoBuilder::Render(memo_entry);
+        if (rendered.empty()) {
+            return "";
+        }
+
+        const auto& po_cfg = instance_config_->i_model_config_.GetPromptOptimizationConfig();
+        double ratio = po_cfg.task_memo.token_budget_ratio;
+        if (ratio <= 0.0) {
+            return rendered;
+        }
+
+        size_t max_allowed_tokens = static_cast<size_t>(instance_config_->get_context_size() * ratio);
+        double bytes_per_token = EstimateCjkAwareBytesPerToken(
+            rendered, po_cfg.fidelity.cjk_bytes_per_token, po_cfg.fidelity.ascii_bytes_per_token);
+        size_t budget_bytes = static_cast<size_t>(max_allowed_tokens * bytes_per_token);
+
+        if (budget_bytes > 0 && rendered.size() > budget_bytes) {
+            rendered = TaskMemoBuilder::Render(memo_entry, budget_bytes);
+        }
+
+        if (context_ && max_allowed_tokens > 0 && !rendered.empty()) {
+            size_t actual_tokens = context_->TokenLength(rendered);
+            size_t rounds = 0;
+            while (actual_tokens > max_allowed_tokens && budget_bytes > 32 && rounds < 3) {
+                size_t prev_budget = budget_bytes;
+                budget_bytes = static_cast<size_t>(budget_bytes * (static_cast<double>(max_allowed_tokens) / actual_tokens) * 0.97);
+                if (budget_bytes >= prev_budget) {
+                    budget_bytes = prev_budget > 32 ? prev_budget - 32 : 0;
+                }
+                if (budget_bytes == 0) {
+                    break;
+                }
+                std::string new_rendered = TaskMemoBuilder::Render(memo_entry, budget_bytes);
+                if (new_rendered.empty() || new_rendered == rendered) {
+                    break;
+                }
+                rendered = std::move(new_rendered);
+                actual_tokens = context_->TokenLength(rendered);
+                rounds++;
+            }
+            My_Log{My_Log::Level::kDebug} << "[TaskMemo] token cap: allowed=" << max_allowed_tokens
+                                          << ", actual=" << actual_tokens << ", rounds=" << rounds
+                                          << ", bytes=" << rendered.size() << std::endl;
+        }
+
+        return rendered;
+    }
+
     std::string BuildTaskMemoSection() const
     {
         if (!request_data_.is_object() || !request_data_.contains("messages") || !request_data_["messages"].is_array()) {
@@ -2236,21 +2286,10 @@ private:
         if (!memo_entry)
             return repeat_note + consecutive_failure_note;
 
-        std::string rendered = TaskMemoBuilder::Render(*memo_entry);
+        std::string rendered = RenderTaskMemoWithTokenBudget(*memo_entry);
         if (rendered.empty())
             return repeat_note + consecutive_failure_note;
 
-        const auto& po_cfg = instance_config_->i_model_config_.GetPromptOptimizationConfig();
-        double ratio = po_cfg.task_memo.token_budget_ratio;
-        if (ratio > 0.0 && !rendered.empty()) {
-            double bytes_per_token = EstimateCjkAwareBytesPerToken(
-                rendered, po_cfg.fidelity.cjk_bytes_per_token, po_cfg.fidelity.ascii_bytes_per_token);
-            size_t budget_bytes = static_cast<size_t>(
-                instance_config_->get_context_size() * ratio * bytes_per_token);
-            if (budget_bytes > 0 && rendered.size() > budget_bytes) {
-                rendered = TaskMemoBuilder::Render(*memo_entry, budget_bytes);
-            }
-        }
         return "\n\n" + rendered + repeat_note + consecutive_failure_note;
     }
 
@@ -2261,20 +2300,9 @@ private:
         auto memo_entry = task_memo_builder_.Lookup(request_data_["messages"]);
         if (!memo_entry)
             return "";
-        std::string rendered = TaskMemoBuilder::Render(*memo_entry);
+        std::string rendered = RenderTaskMemoWithTokenBudget(*memo_entry);
         if (rendered.empty())
             return "";
-        const auto& po_cfg = instance_config_->i_model_config_.GetPromptOptimizationConfig();
-        double ratio = po_cfg.task_memo.token_budget_ratio;
-        if (ratio > 0.0 && !rendered.empty()) {
-            double bytes_per_token = EstimateCjkAwareBytesPerToken(
-                rendered, po_cfg.fidelity.cjk_bytes_per_token, po_cfg.fidelity.ascii_bytes_per_token);
-            size_t budget_bytes = static_cast<size_t>(
-                instance_config_->get_context_size() * ratio * bytes_per_token);
-            if (budget_bytes > 0 && rendered.size() > budget_bytes) {
-                rendered = TaskMemoBuilder::Render(*memo_entry, budget_bytes);
-            }
-        }
         return "\n\n" + rendered;
     }
 
