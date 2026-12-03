@@ -3732,7 +3732,17 @@ class AgentToolHandler:
             done_event["context_limit"] = _context_limit
         # subagent.end, before the terminal frame (the consumer may stop iterating at it).
         # Same precedence as the typed failure below: a user stop wins over an error.
-        if interrupted:
+        #
+        # A Stop that lands MID-STREAM does not reach the kernel as KernelAborted: the stream
+        # guard just ends the stream, the kernel sees a normal finish, and ``interrupted`` stays
+        # False (the session is saved as done, the result is the partial text). That run was
+        # still stopped by the user, and its round never got an END frame, so it is still open
+        # in ``run_log``: stop signal set + round open = cut by the Stop. Log-only: the session
+        # and the result are not changed here.
+        _cut_by_stop = (
+            not interrupted and run_log.has_open_round and merged_abort.is_set()
+        )
+        if interrupted or _cut_by_stop:
             _outcome, _reason = "interrupted", None
         elif had_error:
             _outcome, _reason = "error", None

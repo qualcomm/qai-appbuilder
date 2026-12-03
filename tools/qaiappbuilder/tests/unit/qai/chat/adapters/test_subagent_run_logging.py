@@ -25,6 +25,7 @@ from qai.chat.application.ports import ToolInvocationRequest, ToolInvocationResu
 from qai.chat.domain.ids import ConversationId, TabId
 from qai.chat.domain.stream_frame import StreamFrame
 from qai.platform.logging import configure_logging
+from qai.platform.logging.subagent_log import SubAgentRunLog
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -251,6 +252,81 @@ async def test_a_user_stop_between_rounds_is_interrupted_not_an_error(log) -> No
     (end,) = _by(recs, "subagent.end")
     assert end["outcome"] == "interrupted" and end["level"] == "INFO"
     assert end["rounds"] == len(_by(recs, "subagent.round")) >= 1
+
+
+class _StopsMidStream(_Model):
+    """Round ``stop_in`` streams a partial answer, then the user presses Stop while it is
+    still streaming (the stream never ends on its own, as with a slow cloud model)."""
+
+    def __init__(self, plan: list[list[str]], stop_in: int, stop: dict) -> None:
+        super().__init__(plan)
+        self.stop_in, self.stop = stop_in, stop
+
+    async def _frames(self, n: int) -> AsyncIterator[StreamFrame]:
+        if n != self.stop_in:
+            async for f in super()._frames(n):
+                yield f
+            return
+        yield StreamFrame.chunk(frame_id=f"c{n}", sequence=0, text="partial")
+        self.stop["set"] = True
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("stop_in", [1, 2])
+async def test_a_stop_in_the_middle_of_a_stream_is_logged_as_interrupted(log, stop_in: int) -> None:
+    # Seen in a real log: the user pressed Stop 2 s into a sub-agent, and subagent.end said
+    # outcome=ok, the round finish=ok. The stream guard ends the stream quietly, so the kernel
+    # reports a normal finish; only the stop signal and the round that never ended show it.
+    stop = {"set": False}
+    model = _StopsMidStream([["read"]], stop_in, stop)
+    handler = AgentToolHandler(llm=model, tool_executor=_Tools())  # type: ignore[arg-type]
+    _ = [
+        e async for e in handler.iter_events(
+            _request(), model_hint="claude-sonnet-4", parent_abort_check=lambda: stop["set"],
+        )
+    ]
+    recs = log()
+    (end,) = _by(recs, "subagent.end")
+    assert end["outcome"] == "interrupted" and end["level"] == "INFO"
+    rounds = _by(recs, "subagent.round")
+    assert len(rounds) == model.calls == stop_in and rounds[-1]["finish"] == "aborted"
+    assert "ok" not in {r["finish"] for r in rounds}
+    assert end["rounds"] == stop_in
+
+
+async def test_a_stop_after_the_last_round_ended_does_not_rewrite_the_outcome(
+    log, monkeypatch
+) -> None:
+    # The user presses Stop just as the run completes: every round ended with its END frame,
+    # so nothing was cut, and the run is ok. The stop signal alone must not decide.
+    stop = {"set": False, "polled_true": False}
+    real_round_ended = SubAgentRunLog.round_ended
+
+    def _stop_after_round_two(self: SubAgentRunLog, round_no: int, **kw: Any) -> None:
+        real_round_ended(self, round_no, **kw)
+        if round_no == 2:  # the last round (one tool round, then the answer) just ended
+            stop["set"] = True
+
+    monkeypatch.setattr(SubAgentRunLog, "round_ended", _stop_after_round_two)
+
+    def _abort() -> bool:
+        stop["polled_true"] = stop["polled_true"] or stop["set"]
+        return stop["set"]
+
+    model = _Model([["read"]])
+    handler = AgentToolHandler(llm=model, tool_executor=_Tools())  # type: ignore[arg-type]
+    _ = [
+        e async for e in handler.iter_events(
+            _request(), model_hint="claude-sonnet-4", parent_abort_check=_abort,
+        )
+    ]
+    assert stop["set"], "the test never raised the Stop"
+    recs = log()
+    (end,) = _by(recs, "subagent.end")
+    assert end["outcome"] == "ok"
+    rounds = _by(recs, "subagent.round")
+    # every round reached its END frame, so each keeps its real finish
+    assert [r["finish"] for r in rounds] == ["tool_calls", "stop"]
 
 
 async def test_hitting_the_round_ceiling_is_incomplete(log) -> None:

@@ -177,10 +177,17 @@ class SubAgentRunLog:
         except Exception:  # noqa: BLE001
             return
 
-    def _close_open_round(self, finish: str) -> None:
+    @property
+    def has_open_round(self) -> bool:
+        """A round was sent and never ended (no END frame reached ``round_ended``)."""
+        return self._open is not None
+
+    def _close_open_round(self, outcome: str) -> None:
         """A round that never reached its END frame (error frame, Stop or cancel mid-stream)
-        is closed by the end of the run, with the run's outcome as its ``finish``."""
+        is closed by the end of the run. Its ``finish`` is how it was cut: ``error`` for a
+        failed run, ``aborted`` for a user Stop, ``cancelled`` for a parent cancel."""
         if self._open is not None:
+            finish = {"interrupted": "aborted"}.get(outcome, outcome)
             self.round_ended(self._open["round"], finish=finish)
 
     # ── end ─────────────────────────────────────────────────────────────────
