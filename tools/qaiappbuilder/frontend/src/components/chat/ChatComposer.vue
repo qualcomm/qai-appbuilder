@@ -113,6 +113,7 @@ import {
   type DiscussionParticipant,
 } from "@/stores/_chatTabsTypes";
 import { IS_INTERNAL, IS_VLA_SIMULATION_ENABLED } from "@/edition";
+import { useVlaSimulation } from "@/composables/useVlaSimulation";
 
 const { t } = useI18n();
 const store = useChatTabsStore();
@@ -1298,6 +1299,14 @@ const effectiveMode = computed<ToolMode>(() =>
   activeMode.value !== null ? (activeMode.value as ToolMode) : ui.activeToolMode,
 );
 
+// Robot Builder shows an embedded page, not a chat: fold the model toolbar and
+// the text input there (kept mounted via v-show so a draft survives), leaving
+// only the mode bar. The user toggles it from that bar.
+const { chatCollapsed: vlaChatCollapsed } = useVlaSimulation();
+const vlaChatFolded = computed(
+  () => effectiveMode.value === "vla-simulation" && vlaChatCollapsed.value,
+);
+
 // ─── Tool-mode params + CC effort (F1⑤ cohesion split) ──────────────────────
 // Per-tab code/translate/ppt params, translate auto-detect, and the CC
 // effort dropdown live in `composables/chat/useToolModeParams.ts`. The
@@ -1332,7 +1341,7 @@ const {
     data-testid="chat-composer"
   >
     <!-- Top toolbar: model selector + params + AI mode pills -->
-    <div class="input-toolbar">
+    <div v-show="!vlaChatFolded" class="input-toolbar">
       <!-- Model selector trigger + 380px popover (V1 parity GT-2) -->
       <div class="model-selector-wrap">
         <button
@@ -1914,6 +1923,7 @@ const {
              at the top so it shares the input frame's border/background
              (V1 parity). Class names + global tokens unchanged. -->
         <ComposerPendingImages
+          v-show="!vlaChatFolded"
           :pending-images="pendingImages"
           @open="lightbox.open($event)"
           @remove="removePendingImage"
@@ -1933,7 +1943,7 @@ const {
              textarea instead of the entire ``.rich-input-box`` (which would
              place it far above, on top of the pending-images strip / mode
              toolbar). -->
-        <div class="rich-input-textarea-wrap">
+        <div v-show="!vlaChatFolded" class="rich-input-textarea-wrap">
           <textarea
             ref="textareaEl"
             v-model="text"

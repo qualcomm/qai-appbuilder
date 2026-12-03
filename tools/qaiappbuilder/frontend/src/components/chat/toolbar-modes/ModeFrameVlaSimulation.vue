@@ -11,7 +11,7 @@ import VlaSimulationSettingsDialog from "@/components/chat/VlaSimulationSettings
 
 const emit = defineEmits<{ exit: [] }>();
 const { t } = useI18n();
-const { serverUrl } = useVlaSimulation();
+const { serverUrl, chatCollapsed, setChatCollapsed } = useVlaSimulation();
 const settingsOpen = ref(false);
 </script>
 
@@ -89,6 +89,16 @@ const settingsOpen = ref(false);
     >
       {{ t("index.vlaSimulationOpen") }}
     </a>
+
+    <button
+      type="button"
+      class="rit-btn"
+      data-testid="vla-chat-toggle"
+      :aria-pressed="!chatCollapsed"
+      @click="setChatCollapsed(!chatCollapsed)"
+    >
+      {{ chatCollapsed ? t("index.vlaSimulationChatShow") : t("index.vlaSimulationChatHide") }}
+    </button>
 
     <VlaSimulationSettingsDialog
       :visible="settingsOpen"

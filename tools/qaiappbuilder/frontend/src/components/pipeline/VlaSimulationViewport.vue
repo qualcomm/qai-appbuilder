@@ -8,6 +8,8 @@ import { useI18n } from "vue-i18n";
 
 import { useVlaSimulation } from "@/composables/useVlaSimulation";
 
+defineProps<{ fill: boolean }>();
+
 const { t } = useI18n();
 const { serverUrl } = useVlaSimulation();
 const baseSandbox = "allow-scripts allow-forms allow-popups allow-downloads allow-pointer-lock";
@@ -29,6 +31,7 @@ const iframeSandbox = computed(() => {
 <template>
   <section
     class="vla-viewport"
+    :class="{ 'vla-viewport--fill': fill }"
     data-testid="vla-simulation-viewport"
     :aria-label="t('index.vlaSimulationMode')"
   >
@@ -63,6 +66,13 @@ const iframeSandbox = computed(() => {
   background: var(--bg-secondary);
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+/* Chat folded: the page takes all the height the chat used to share. */
+.vla-viewport--fill {
+  flex: 1 1 auto;
+  height: auto;
+  max-height: none;
 }
 
 .vla-viewport-frame {

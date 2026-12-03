@@ -99,6 +99,7 @@ const VlaSimulationViewport = IS_VLA_SIMULATION_ENABLED
 import MbProIframe from "@/components/pipeline/MbProIframe.vue";
 import { useProConnection } from "@/composables/useProConnection";
 import { IS_INTERNAL, IS_VLA_SIMULATION_ENABLED } from "@/edition";
+import { useVlaSimulation } from "@/composables/useVlaSimulation";
 import {
   ICON_CHEVRON_DOWN,
   ICON_CHEVRON_UP,
@@ -420,6 +421,10 @@ const showMbProIframe = computed(() =>
 );
 const vlaSimulationActive = computed(
   () => ui.activeToolMode === "vla-simulation",
+);
+const { chatCollapsed: vlaChatCollapsed } = useVlaSimulation();
+const vlaChatFolded = computed(
+  () => vlaSimulationActive.value && vlaChatCollapsed.value,
 );
 
 // Mode-intro card visibility. Rendered as an on-demand overlay attached
@@ -1499,9 +1504,11 @@ useHeaderActions((): HeaderAction[] => [
       <component
         :is="VlaSimulationViewport"
         v-if="VlaSimulationViewport && vlaSimulationActive"
+        :fill="vlaChatFolded"
       />
 
       <ChatMessageList
+        v-show="!vlaChatFolded"
         ref="messageListRef"
         @quick-prompt="onQuickPrompt"
         @fill-prompt="onFillPrompt"

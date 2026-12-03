@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // ---------------------------------------------------------------------
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { normalizeServerUrl, useVlaSimulation } from "../useVlaSimulation";
 
@@ -31,13 +31,13 @@ describe("VLA Simulation server URL", () => {
 
     expect(settings.saveServerUrl(" http://192.0.2.10:8080/ ")).toBe(true);
     expect(settings.serverUrl.value).toBe("http://192.0.2.10:8080/");
-    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")).toEqual({
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")).toMatchObject({
       serverUrl: "http://192.0.2.10:8080/",
     });
 
     expect(settings.saveServerUrl("")).toBe(true);
     expect(settings.serverUrl.value).toBe("");
-    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")).toEqual({
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")).toMatchObject({
       serverUrl: "",
     });
   });
@@ -48,5 +48,40 @@ describe("VLA Simulation server URL", () => {
 
     expect(settings.saveServerUrl("javascript:alert(1)")).toBe(false);
     expect(settings.serverUrl.value).toBe("https://sim.example.test/");
+  });
+});
+
+describe("VLA Simulation chat folding", () => {
+  async function freshModule() {
+    vi.resetModules();
+    return (await import("../useVlaSimulation")).useVlaSimulation();
+  }
+
+  it("starts folded when nothing is stored", async () => {
+    localStorage.removeItem(STORAGE_KEY);
+    expect((await freshModule()).chatCollapsed.value).toBe(true);
+  });
+
+  it("keeps the choice and the address across a reload, independently of each other", async () => {
+    const first = await freshModule();
+    first.saveServerUrl("http://192.0.2.10:8080/");
+    first.setChatCollapsed(false);
+
+    const reloaded = await freshModule();
+    expect(reloaded.chatCollapsed.value).toBe(false);
+    expect(reloaded.serverUrl.value).toBe("http://192.0.2.10:8080/");
+
+    reloaded.saveServerUrl("http://192.0.2.11:8080/");
+    expect((await freshModule()).chatCollapsed.value).toBe(false);
+  });
+
+  it("reads settings saved before folding existed as folded, and ignores a non-boolean value", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ serverUrl: "http://192.0.2.10:8080/" }));
+    const legacy = await freshModule();
+    expect(legacy.serverUrl.value).toBe("http://192.0.2.10:8080/");
+    expect(legacy.chatCollapsed.value).toBe(true);
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ serverUrl: "", chatCollapsed: "no" }));
+    expect((await freshModule()).chatCollapsed.value).toBe(true);
   });
 });

@@ -49,6 +49,10 @@ const isChatView = computed(
   () => route.path === "/chat" || route.path.startsWith("/chat/"),
 );
 
+// Robot Builder embeds a page, not a conversation: the tab strip ("New Chat",
+// "+") has no use there. It is only hidden; no tab is closed.
+const hideTabStrip = computed(() => ui.activeToolMode === "vla-simulation");
+
 // --- Overflow menu logic ---
 const primaryActions = computed(() =>
   headerActions.actions.filter((a) => !a.overflow),
@@ -127,6 +131,7 @@ onBeforeUnmount(() => {
          title (left side). -->
     <ChatTabStrip
       v-if="isChatView"
+      v-show="!hideTabStrip"
       class="topbar-tab-strip"
     />
     <span
