@@ -1589,11 +1589,6 @@ class _TurnBodyState:
     #: The box the transport writes the model it actually sent into, for round 0 (follow-up
     #: rounds read theirs from the round's own request). Tail-added.
     round0_sent_model_box: dict[str, Any] | None = None
-    #: The round that has been sent but has not written its ``chat.round`` yet: ``round``,
-    #: ``started_ms``, ``box`` (the sent-model box). A round that ends on an error frame, a
-    #: Stop or a cancel never reaches the normal logging point; ``_log_turn_end`` closes it.
-    #: Tail-added.
-    open_round: dict[str, Any] | None = None
     ttft_ms: int | None = None
     frame_count: int = 0
     synth_seq: int = 1_000_000
@@ -1765,44 +1760,6 @@ def _mark_turn_stalled(seconds: float) -> None:
         diag["stalled_seconds"] = seconds
 
 
-def _open_round(
-    state: "_TurnBodyState | None", round_no: int, *, started_ms: int, box: Any = None
-) -> None:
-    """Remember the round just sent, until its ``chat.round`` is written."""
-    if state is not None:
-        state.open_round = {"round": round_no, "started_ms": started_ms, "box": box}
-
-
-def _close_open_round(
-    state: _TurnBodyState,
-    *,
-    finish: str,
-    conversation_id: str,
-    tab_id: str,
-    model_hint: str,
-    now_ms: int,
-) -> None:
-    """Write ``chat.round`` for a round that never ended normally (and forget it)."""
-    rnd, state.open_round = state.open_round, None
-    if not rnd:
-        return
-    try:
-        box = rnd.get("box")
-        if box is None and rnd["round"] == 0:
-            box = state.round0_sent_model_box
-        _log_round(
-            round_no=rnd["round"],
-            model=(box.get("model") if isinstance(box, dict) else None) or model_hint,
-            selected_model=model_hint,
-            duration_ms=max(0, now_ms - rnd["started_ms"]),
-            finish=finish,
-            conversation_id=conversation_id,
-            tab_id=tab_id,
-        )
-    except Exception:  # noqa: BLE001 - diagnostics must never break a turn
-        return
-
-
 def _log_turn_end(
     state: _TurnBodyState,
     *,
@@ -1825,16 +1782,6 @@ def _log_turn_end(
     if state.turn_end_logged:
         return
     state.turn_end_logged = True
-    # The round in flight when the turn ended (error frame / Stop / cancel / exception) never
-    # reached its chat.round: write it now, so the round that failed is in the log too.
-    _close_open_round(
-        state,
-        finish="error" if outcome in ("llm_error", "exception") else outcome,
-        conversation_id=conversation_id,
-        tab_id=tab_id,
-        model_hint=model_hint,
-        now_ms=now_ms,
-    )
     try:
         usage = state.turn_usage or {}
         stalled_s = (_TURN_DIAG.get() or {}).get("stalled_seconds")
@@ -3269,9 +3216,6 @@ class StreamChatUseCase:
         # stamped exactly as before.
         _self_contained = _is_self_contained_agent(request.model_hint)
         state.round0_started_ms = turn_started_ms
-        # round 0 is in flight until _log_round0 writes it (its box is read at close time: a
-        # retried round-0 request gets a new one)
-        _open_round(state, 0, started_ms=turn_started_ms)
         async for frame in self._abortable_frames(stream_frames, handle):
             if handle.is_set():
                 state.aborted = True
@@ -3512,6 +3456,10 @@ class StreamChatUseCase:
                 # published above via ``_publish``).
                 state.had_llm_error = True
                 state.last_error_code = str(frame.payload.get("code") or "unknown")
+                # round 0 failed: its chat.round (no END frame, so nothing else writes it)
+                self._log_round0(
+                    request, conv, tab, state, tool_calls=(), finish="error"
+                )
             elif frame.frame_type in _SUBAGENT_FRAME_TYPES:
                 # V1 parity (useChat.js:62 / 2404): fold the relayed
                 # sub-agent frame into a persistable block so a reload
@@ -7100,9 +7048,12 @@ class StreamChatUseCase:
         state: "_TurnBodyState",
         *,
         tool_calls: Any,
+        finish: str = "",
     ) -> None:
-        """The ``chat.round`` line for round 0 (the follow-up rounds log from ``_on_round_end``)."""
-        state.open_round = None  # written here, not by the turn-end fallback
+        """The ``chat.round`` line for round 0 (the follow-up rounds log from ``_on_round_end``).
+
+        ``finish`` is empty for a round that ended (derived from its tool calls) and ``error``
+        for one whose stream returned an error frame."""
         try:
             started = state.round0_started_ms
             _box = state.round0_sent_model_box or {}
@@ -7114,6 +7065,7 @@ class StreamChatUseCase:
                     max(0, _now_ms(self._clock) - started) if started is not None else None
                 ),
                 tool_calls=list(tool_calls),
+                finish=finish,
                 conversation_id=conv.id.value,
                 tab_id=tab.id.value,
             )
@@ -13186,12 +13138,6 @@ class StreamChatUseCase:
                 compressed_history=compressed_history_override,
             )
             _round_req["req"] = llm_req
-            # in flight until _on_round_end logs it (or the turn end does, if it never ends)
-            _open_round(
-                cache_signal_state, round_no,
-                started_ms=_round_started_ms if _round_started_ms is not None else _now_ms(self._clock),
-                box=(llm_req.extra or {}).get("__sent_model_out__"),
-            )
             if round_request_ids is None:
                 return
             _round_rid = await self._save_round_snapshot(
@@ -13366,8 +13312,6 @@ class StreamChatUseCase:
             # per-round token bookkeeping below is DEBUG; the totals live in the database and
             # on ``chat.turn.end``.
             _sent = ((_round_req.get("req") or None) and (_round_req["req"].extra or {})) or {}
-            if cache_signal_state is not None:
-                cache_signal_state.open_round = None  # logged here, normally
             _log_round(
                 round_no=round_no,
                 model=(_sent.get("__sent_model_out__") or {}).get("model") or request.model_hint,
@@ -13992,6 +13936,26 @@ class StreamChatUseCase:
                 # every-4th-round compaction and the per-round tool-output
                 # aging) are what cover this case instead. Give the user an
                 # ACTIONABLE next step rather than a bare failure.
+                #
+                # The round whose stream returned this error never reaches
+                # ``_on_round_end`` (no END frame), so its ``chat.round`` is written here.
+                _failed_sent = (
+                    (_round_req["req"].extra or {}) if _round_req.get("req") else {}
+                )
+                _log_round(
+                    round_no=kev.round_no,
+                    model=(_failed_sent.get("__sent_model_out__") or {}).get("model")
+                    or request.model_hint,
+                    selected_model=request.model_hint,
+                    duration_ms=(
+                        max(0, _now_ms(self._clock) - _round_started_ms)
+                        if _round_started_ms is not None
+                        else None
+                    ),
+                    finish="error",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                )
                 if (
                     kev.frame is not None
                     and kev.frame.payload.get("code") == "prompt_too_long"
