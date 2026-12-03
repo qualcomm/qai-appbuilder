@@ -1905,6 +1905,14 @@ def build_chat_services(container: Container) -> ChatServices:
         _agent_handler_holder["handler"] = agent_handler
         tools.register("agent", agent_handler.execute)
     except Exception:  # noqa: BLE001 — optional feature; never blocks startup
+        # Never silent: without the handler every sub-agent spawn fails with
+        # "agent tool handler is not wired", and nothing else says why.
+        # The log call is guarded too: a console that cannot encode the
+        # traceback (cp1252) must not turn a missing feature into a crash.
+        try:
+            _log.exception("chat.di.agent_tool_handler_unavailable")
+        except Exception:  # noqa: BLE001
+            pass
         agent_handler = None
 
     # ----- Harness control tools (V2 enhancement; V1 has no equivalent) -----

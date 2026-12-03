@@ -76,6 +76,22 @@ class SpawnPreflight:
             SubAgentError: kind ``PREFLIGHT``, carrying a recovery hint the
                 parent agent can act on.
         """
+        # No task, no run: the agent tool rejects an empty description anyway,
+        # but only once the run has started - after a job and a "started" card
+        # already exist, which then never received a terminal state. Refuse it
+        # here, before anything is registered, with a hint the model can act on.
+        if not (spawn_request.prompt or "").strip():
+            _reject(
+                reason="missing_description",
+                message=(
+                    "Cannot spawn: no task was given (the 'description' / "
+                    "'prompt' argument is empty or missing)"
+                ),
+                hint=(
+                    "Call the tool again with the complete task for the "
+                    "sub-agent in 'description'."
+                ),
+            )
         max_depth = await self.max_depth()
         if child_depth > max_depth:
             _reject(

@@ -59,6 +59,27 @@ __all__ = ["SubAgentBridge"]
 
 _log = get_logger(__name__)
 
+#: Upper bound a fresh spawn waits for its RUNNING session row before it returns
+#: the handle anyway. Same value as the internal edition
+#: (``SPAWN_PERSIST_TIMEOUT_SECONDS = SUBAGENT_START_GRACE_SECONDS = 10.0``); the
+#: row normally lands in well under a second (logged as
+#: ``subagent.spawn.persist_latency_ms``). On expiry the run is NOT cancelled.
+SPAWN_PERSIST_TIMEOUT_SECONDS: float = 10.0
+
+
+def _log_run_failed(run: SubAgentRun, error: SubAgentError, *, traceback: bool = False) -> None:
+    """Log a run failure. ``traceback=True`` only from inside the ``except`` block."""
+    _log.warning(
+        "subagent.bridge.run_failed",
+        subagent_id=run.subagent_id,
+        job_id=run.job_id,
+        conversation_id=run.conv_id,
+        agent_type=run.request.agent_type,
+        kind=error.kind.value,
+        error=str(error.message)[:500],
+        exc_info=traceback,
+    )
+
 
 class SubAgentBridge:
     """Spawn, track and cancel background sub-agent runs.
@@ -139,6 +160,12 @@ class SubAgentBridge:
         job_id = await self._jobs.register(
             conv_id=conv_id, subagent_id=subagent_id
         )
+        # Set by the run once its RUNNING session row is durable (or once the
+        # run is past the point where it would have written one) — see
+        # ``AgentToolHandler.iter_events(on_running_persisted=...)``.
+        running_persisted = asyncio.Event()
+        run_extra = dict(extra) if extra else {}
+        run_extra["on_running_persisted"] = running_persisted.set
         run = SubAgentRun(
             job_id=job_id,
             subagent_id=subagent_id,
@@ -146,8 +173,9 @@ class SubAgentBridge:
             tab_id=tab_id or conv_id,
             depth=depth,
             request=spawn_request,
-            extra=dict(extra) if extra else {},
+            extra=run_extra,
         )
+        started = asyncio.get_running_loop().time()
         task = asyncio.create_task(self._settle(run), name=f"sa-{job_id}")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -159,14 +187,75 @@ class SubAgentBridge:
                 "depth": depth,
             },
         )
+        await self._await_running_row(run, task, running_persisted, started)
         return SubAgentHandle(subagent_id=subagent_id, job_id=job_id)
 
-    async def _settle(self, run: SubAgentRun) -> None:
+    async def _await_running_row(
+        self,
+        run: SubAgentRun,
+        task: asyncio.Task[SubAgentError | None],
+        running_persisted: asyncio.Event,
+        started: float,
+    ) -> None:
+        """Hold the handle until the run's RUNNING session row is durable.
+
+        Without this the handle — and the ``subagent_start`` card the caller
+        builds from it — reached the UI before the session existed. A run that
+        failed in that window (e.g. no usable task description) left a card
+        whose every GET answered 404: it spun forever, Stop answered 404 too,
+        and the card came back on every restart from the persisted message.
+
+        Outcomes (same contract as the internal edition's
+        ``_await_fresh_running_row``):
+
+        * row confirmed -> return (logs ``subagent.spawn.persist_latency_ms``);
+        * the run failed before that -> raise its :class:`SubAgentError`, so the
+          caller reports the failure to the model and builds no card;
+        * the bound expired -> return anyway and keep the run going (it reports
+          like any started run; the frontend's 404 grace covers the rest).
+        """
+        waiter = asyncio.ensure_future(running_persisted.wait())
+        try:
+            await asyncio.wait(
+                {task, waiter},
+                timeout=SPAWN_PERSIST_TIMEOUT_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            waiter.cancel()
+        latency_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+        if running_persisted.is_set():
+            _log.info(
+                "subagent.spawn.persist_latency_ms",
+                subagent_id=run.subagent_id,
+                job_id=run.job_id,
+                latency_ms=latency_ms,
+            )
+            return
+        if task.done() and not task.cancelled():
+            failure = task.result()
+            if failure is not None:
+                # Already logged and the job already failed by ``_settle``.
+                raise failure
+            return  # finished cleanly without the signal: the handle is truthful
+        _log.warning(
+            "subagent.bridge.spawn_persist_timeout",
+            subagent_id=run.subagent_id,
+            job_id=run.job_id,
+            timeout_seconds=SPAWN_PERSIST_TIMEOUT_SECONDS,
+        )
+
+    async def _settle(self, run: SubAgentRun) -> SubAgentError | None:
         """Run one sub-agent and drive its job to a terminal state.
 
         Every exit path settles the job.  An unsettled job would stay
         ``RUNNING`` forever, holding an admission slot that starves queued
         work and never ageing into a dead letter.
+
+        Returns the failure (``None`` on success) so :meth:`spawn` can report a
+        run that failed before its session existed. Every failure is logged
+        (``subagent.bridge.run_failed``): it used to be recorded only on the
+        in-memory job, so a run that died at start left no trace in the log.
         """
         try:
             result = await self._runner.run(run)
@@ -181,16 +270,21 @@ class SubAgentBridge:
             )
             raise
         except SubAgentError as exc:
+            _log_run_failed(run, exc)
             await self._jobs.fail_with(run.job_id, exc)
+            return exc
         except Exception as exc:  # noqa: BLE001 — every failure gets a kind
-            await self._jobs.fail(
-                run.job_id,
-                subagent_id=run.subagent_id,
+            failure = SubAgentError(
                 kind=classify_failure(exc),
                 message=str(exc) or type(exc).__name__,
+                subagent_id=run.subagent_id,
             )
+            _log_run_failed(run, failure, traceback=True)
+            await self._jobs.fail_with(run.job_id, failure)
+            return failure
         else:
             await self._jobs.complete(run.job_id, result)
+            return None
 
     def status(self, subagent_id: str) -> AsyncJob | None:
         """The tracked job of ``subagent_id``, or ``None`` if not tracked."""
