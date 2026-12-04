@@ -406,6 +406,7 @@ if (MSVC)
                 SOURCE_DIR ${LLAMACPP_SRC_DIR}
                 BINARY_DIR ${CMAKE_BINARY_DIR}/llama-cpp-build
                 DEPENDS OpenCLICDLoader KleidiAISrc
+                PATCH_COMMAND ${CMAKE_COMMAND} -DLLAMACPP_SRC_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/llama_opencl_kqvd48.cmake
                 CMAKE_GENERATOR Ninja
                 CMAKE_ARGS
                 -DCMAKE_SYSTEM_NAME=Windows
