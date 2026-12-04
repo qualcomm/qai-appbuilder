@@ -1612,14 +1612,12 @@ class McpServerRegistry(McpServerRegistryPort):
             d.pop(name, None)
         await self._close_pooled(name)
 
-    def result_budget_for_tool(self, tool_name: str) -> int | None:
-        """Per-server result cap (characters) for a registered MCP tool name.
+    def _server_for_tool(self, tool_name: str) -> McpServerConfig | None:
+        """The registered server owning ``tool_name``, or ``None``.
 
         Tool names are ``{server}__{tool}`` (and ``mcp__{server}__{kind}`` for the
         resources / prompts helpers). Server names may themselves contain ``_``,
-        so match by LONGEST registered-server prefix instead of splitting. Returns
-        ``None`` when the tool is not an MCP tool or its server has no override;
-        the truncator then applies its normal model-family budget.
+        so match by LONGEST registered-server prefix instead of splitting.
         """
         best: McpServerConfig | None = None
         for name, cfg in list(self._servers.items()):
@@ -1627,8 +1625,21 @@ class McpServerRegistry(McpServerRegistryPort):
                 best is None or len(name) > len(best.name)
             ):
                 best = cfg
+        return best
+
+    def result_budget_for_tool(self, tool_name: str) -> int | None:
+        """Per-server result cap (characters) for a registered MCP tool name.
+
+        Returns ``None`` when the tool is not an MCP tool or its server has no
+        override; the truncator then applies its normal budget.
+        """
+        best = self._server_for_tool(tool_name)
         cap = best.max_result_chars if best is not None else None
         return cap if cap else None
+
+    def is_mcp_tool(self, tool_name: str) -> bool:
+        """True when ``tool_name`` belongs to a registered MCP server."""
+        return self._server_for_tool(tool_name) is not None
 
     # ---- port surface ----------------------------------------------------
 

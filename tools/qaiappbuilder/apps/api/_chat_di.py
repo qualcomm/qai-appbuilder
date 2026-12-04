@@ -2547,6 +2547,12 @@ def build_chat_services(container: Container) -> ChatServices:
         tool_result_truncator.tool_budget_provider = (  # type: ignore[attr-defined]
             mcp_server_registry.result_budget_for_tool  # type: ignore[attr-defined]
         )
+    # Large MCP results spill to disk early (16K) and keep only a 6K + 6K
+    # preview in context; see ``MCP_SPILL_THRESHOLD``.
+    if hasattr(tool_result_truncator, "mcp_tool_predicate"):
+        tool_result_truncator.mcp_tool_predicate = (  # type: ignore[attr-defined]
+            mcp_server_registry.is_mcp_tool  # type: ignore[attr-defined]
+        )
     # ``mcp_manage``: lets the main agent install / register / test MCP servers
     # (incl. a local ``.whl`` -> dedicated venv) with deterministic actions
     # instead of hand-rolling exec + raw HTTP. Registered HERE (right after the

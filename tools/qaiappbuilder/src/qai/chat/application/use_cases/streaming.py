@@ -274,6 +274,14 @@ LEGACY_MAX_FOLLOWUP_ROUNDS: int = 25
 # retry while catching a true loop quickly.
 _NO_PROGRESS_LIMIT: int = 3
 
+# Compaction-thrash circuit breaker: a turn whose context had to be compacted
+# this many times mid-turn keeps refilling the window instead of converging
+# (field case: 120 mid-turn compactions in one SDK turn, hours of tool calls
+# and an exhausted API quota). Stop the turn with an explicit notice. Mid-turn
+# compaction is checked every 4th round, so 20 means at least ~80 rounds of
+# work that each time overflowed the window.
+_COMPACTION_THRASH_LIMIT: int = 20
+
 # Auto-continuation-on-truncation retry cap: if a round ends with
 # ``finish_reason == "length"`` (the model's per-response output token
 # ceiling, tagged onto the END frame as ``truncated`` by the adapter —
@@ -13640,6 +13648,27 @@ class StreamChatUseCase:
                     _no_progress_text = (
                         "\n\n_(检测到工具调用在原地重复、未取得进展，已自动结束本轮。"
                         "可能是上下文不完整导致；请重述需求或换个说法让我重试。)_"
+                    )
+                    return RoundEndDecision(stop=True, final_text="")
+                _mid_turn_compacts = (
+                    self._compaction_engine.get_consecutive_mid_turn_compacts(
+                        self._conv_key(conv),
+                    )
+                    if self._compaction_engine is not None
+                    else 0
+                )
+                if _mid_turn_compacts >= _COMPACTION_THRASH_LIMIT:
+                    _log.warning(
+                        "chat.followup_compaction_thrash_break",
+                        round_no=round_no,
+                        mid_turn_compactions=_mid_turn_compacts,
+                        limit=_COMPACTION_THRASH_LIMIT,
+                        request_id=getattr(request, "request_id", None),
+                    )
+                    _no_progress_text = (
+                        f"\n\n_(本轮上下文已反复压缩 {_mid_turn_compacts} 次仍未完成，"
+                        "已自动结束，以免继续消耗额度。建议把任务拆成几步分别发送，"
+                        "或减小工具返回的数据量后新开对话重试。)_"
                     )
                     return RoundEndDecision(stop=True, final_text="")
                 return RoundEndDecision()
