@@ -220,6 +220,18 @@ DEFAULT_HIGH_BUDGET: int = 50_000
 DEFAULT_MID_BUDGET: int = 50_000
 DEFAULT_LOW_BUDGET: int = 30_000
 
+#: MCP results (third-party servers, often log / search dumps) spill to disk
+#: much earlier than the family budget: over :data:`MCP_SPILL_THRESHOLD` chars
+#: the full body is saved and only a head + tail preview stays in context,
+#: with the ``[full_output_saved] path=`` footer pointing at the rest. A 50K
+#: in-context slice per call filled the window in 3-4 rounds of a log-grep
+#: workflow. Same values as the internal edition. Applies only when the body
+#: was actually saved; otherwise the family budget is used, so nothing is lost
+#: for good. A server's own ``max_result_chars`` still takes precedence.
+MCP_SPILL_THRESHOLD: int = 16_000
+MCP_INLINE_HEAD: int = 6_000
+MCP_INLINE_TAIL: int = 6_000
+
 #: Default hard ceiling for ordered-slice results (``read`` / ``list`` /
 #: ``skill``). These tools use ordered-slice pagination (offset re-reads) so we
 #: do NOT head+tail split them, but a single slice that itself exceeds this
@@ -337,6 +349,10 @@ class AdaptiveToolResultTruncator(ToolResultTruncatorPort):
     result (used for per-MCP-server ``max_result_chars``). ``None`` (the default)
     and any ``None`` / non-positive answer keep the family budget unchanged; a
     provider that raises is ignored (truncation must never fail a tool call)."""
+    mcp_tool_predicate: Callable[[str], bool] | None = None
+    """Optional ``tool_name -> is an MCP tool`` hook enabling the MCP spill
+    policy (:data:`MCP_SPILL_THRESHOLD`). ``None`` keeps every tool on the
+    family budget."""
 
     def truncate(
         self,
@@ -474,9 +490,16 @@ class AdaptiveToolResultTruncator(ToolResultTruncatorPort):
                 omitted_chars=0,
             )
 
-        budget = self._tool_budget_override(request.tool_name) or self._resolve_budget(
-            model_id=request.model_id
-        )
+        override = self._tool_budget_override(request.tool_name)
+        if (
+            override is None
+            and original_length > MCP_SPILL_THRESHOLD
+            and self._is_mcp_tool(request.tool_name)
+        ):
+            spilled = self._spill_mcp_result(text, tool_name=request.tool_name)
+            if spilled is not None:
+                return spilled
+        budget = override or self._resolve_budget(model_id=request.model_id)
 
         if original_length <= budget:
             return ToolResultTruncationResult(
@@ -606,6 +629,60 @@ class AdaptiveToolResultTruncator(ToolResultTruncatorPort):
             return None, OVERFLOW_DECLINED
         return stored_path, OVERFLOW_STORED
 
+    def _is_mcp_tool(self, tool_name: str) -> bool:
+        predicate = self.mcp_tool_predicate
+        if predicate is None or not tool_name:
+            return False
+        try:
+            return bool(predicate(tool_name))
+        except Exception:  # noqa: BLE001 -- a hook must never fail a tool call
+            logger.warning(
+                "tool_result_truncator: mcp_tool_predicate failed for %s",
+                tool_name,
+                exc_info=True,
+            )
+            return False
+
+    def _spill_mcp_result(
+        self, text: str, *, tool_name: str
+    ) -> ToolResultTruncationResult | None:
+        """Save an MCP body in full and keep a small head + tail preview.
+
+        ``None`` when the body could not be saved: the caller then applies the
+        family budget, so a storage problem never costs the middle of a
+        result that a larger in-context slice would have kept.
+        """
+        stored_path, overflow_outcome = self._persist_overflow(
+            text, tool_name=tool_name
+        )
+        if stored_path is None:
+            return None
+        original_length = len(text)
+        omitted = original_length - MCP_INLINE_HEAD - MCP_INLINE_TAIL
+        new_text = (
+            text[:MCP_INLINE_HEAD]
+            + f"\n\n... [{omitted} chars omitted - full output saved] ...\n\n"
+            + text[-MCP_INLINE_TAIL:]
+            + _overflow_footer(stored_path)
+        )
+        logger.info(
+            "tool_result_truncator: spilled MCP result %s - original=%d "
+            "final=%d omitted=%d overflow=%s stored_path=%s",
+            tool_name,
+            original_length,
+            len(new_text),
+            omitted,
+            overflow_outcome,
+            stored_path,
+        )
+        return ToolResultTruncationResult(
+            text=new_text,
+            truncated=True,
+            original_length=original_length,
+            final_length=len(new_text),
+            omitted_chars=omitted,
+        )
+
     def _tool_budget_override(self, tool_name: str) -> int | None:
         provider = self.tool_budget_provider
         if provider is None:
@@ -637,6 +714,9 @@ __all__ = [
     "DEFAULT_HIGH_BUDGET",
     "DEFAULT_MID_BUDGET",
     "DEFAULT_LOW_BUDGET",
+    "MCP_INLINE_HEAD",
+    "MCP_INLINE_TAIL",
+    "MCP_SPILL_THRESHOLD",
     "TRUNCATION_OVERFLOW_ADVICE",
     "OVERFLOW_STORED",
     "OVERFLOW_NOT_INJECTED",

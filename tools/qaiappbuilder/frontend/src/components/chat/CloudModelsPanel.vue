@@ -31,11 +31,12 @@
  * net behaviour (add/edit/clone/delete a cloud model) over the V2 wire
  * shape without needing a new backend endpoint.
  */
-import { ref, computed, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import { apiJson } from "@/api";
 import { useToast } from "@/composables/useToast";
 import { useConfirm } from "@/composables/useConfirm";
+import { DEFAULT_CONTEXT_LENGTH, guessContextLength } from "@/utils/modelContextGuess";
 import ToggleSwitch from "@/components/chat/service-config/ToggleSwitch.vue";
 // Shared help-manual affordance — see components/common/HelpButton.vue.
 // Docs live under `frontend/src/help-content/cloud-models.<locale>.md`.
@@ -150,7 +151,7 @@ function emptyForm(): ModelForm {
     provider: "",
     provider_base_url: "",
     provider_api_key: "",
-    context_length: 128000,
+    context_length: DEFAULT_CONTEXT_LENGTH,
     description: "",
     supports_streaming: true,
     api_model_id: "",
@@ -379,10 +380,28 @@ function onProviderInputChange(): void {
 
 // ─── Model CRUD (side panel) ─────────────────────────────────────────────────
 
+// Add / clone mode: prefill the context length from the model id until the
+// user types their own value. Edit mode never touches a saved value.
+const contextLengthTouched = ref(false);
+
+function onContextLengthInput(): void {
+  contextLengthTouched.value = true;
+}
+
+watch(
+  () => [form.value.model_id, form.value.api_model_id] as const,
+  ([modelId, apiModelId]) => {
+    if (editKey.value !== null || contextLengthTouched.value) return;
+    form.value.context_length =
+      guessContextLength(apiModelId) ?? guessContextLength(modelId) ?? DEFAULT_CONTEXT_LENGTH;
+  },
+);
+
 function openAddForm(): void {
   formError.value = "";
   showFormKey.value = false;
   editKey.value = null;
+  contextLengthTouched.value = false;
   form.value = emptyForm();
   formRawParams.value = {};
   panelOpen.value = true;
@@ -405,7 +424,7 @@ function openEditForm(providerId: string, model: CloudModel): void {
     provider_base_url: prov?.config.base_url ?? "",
     provider_api_key: "",
     context_length:
-      typeof model.context_length === "number" ? model.context_length : 128000,
+      typeof model.context_length === "number" ? model.context_length : DEFAULT_CONTEXT_LENGTH,
     description: model.description ?? "",
     supports_streaming: model.supports_streaming ?? true,
     api_model_id: typeof model.api_model_id === "string" ? model.api_model_id : "",
@@ -422,6 +441,8 @@ function cloneForm(providerId: string, model: CloudModel): void {
   formError.value = "";
   showFormKey.value = false;
   editKey.value = null; // add mode
+  // A copied value the source model had set is the user's choice; keep it.
+  contextLengthTouched.value = typeof model.context_length === "number";
   const prov = findProvider(providerId);
   const rawParams: RawParams =
     model.params !== null && typeof model.params === "object"
@@ -435,7 +456,7 @@ function cloneForm(providerId: string, model: CloudModel): void {
     provider_base_url: prov?.config.base_url ?? "",
     provider_api_key: "",
     context_length:
-      typeof model.context_length === "number" ? model.context_length : 128000,
+      typeof model.context_length === "number" ? model.context_length : DEFAULT_CONTEXT_LENGTH,
     description: model.description ?? "",
     supports_streaming: model.supports_streaming ?? true,
     api_model_id: typeof model.api_model_id === "string" ? model.api_model_id : "",
@@ -1006,6 +1027,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
             <input
               v-model.number="form.context_length"
               type="number"
+              @input="onContextLengthInput"
               min="1024"
               class="config-input config-number"
             />
