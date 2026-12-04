@@ -967,6 +967,18 @@ public:
 
                 if (n_past + (int) embd.size() >= n_ctx)
                 {
+                    if (!llama_memory_can_shift(mem))
+                    {
+                        My_Log{My_Log::Level::kWarning}
+                            << "[LLAMACpp] " << query_type
+                            << " Context limit reached on non-shiftable memory (n_past=" << n_past
+                            << ", n_ctx=" << n_ctx << "). Stopping generation.\n";
+                        stopped_by_output_limit_ = true;
+                        should_stop = true;
+                        ckpt_points.clear();
+                        prefix_cache_valid_ = false;
+                        break;
+                    }
                     const int n_left = n_past - n_keep;
                     const int n_discard = n_left / 2;
                     llama_memory_seq_rm(mem, 0, n_keep, n_keep + n_discard);
@@ -1346,8 +1358,22 @@ public:
                            << " | llama_gen=" << std::fixed << std::setprecision(1) << gen_rate_llama << " tok/s";
         }
 
+        const int64_t t_query_start_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            t_query_start.time_since_epoch()).count();
+        const int64_t ttft_ms = (t_gen_start_ms > 0) ? (t_gen_start_ms - t_query_start_ms) : -1;
+        const int64_t prefill_ms = (prefill_done && t_prefill_end_ms > t_prefill_start_ms) ?
+            (t_prefill_end_ms - t_prefill_start_ms) : 0;
+        std::string accept_hist_str;
+        for (size_t i = 0; i < draft_accept_hist.size(); ++i)
+        {
+            accept_hist_str += (i ? "," : "") + std::to_string(draft_accept_hist[i]);
+        }
+
         My_Log{} << "[LLAMACpp] " << query_type << " Query DONE"
                  << " | total_ms=" << total_ms
+                 << " | ttft_ms=" << ttft_ms
+                 << " | prefill_ms=" << prefill_ms
+                 << " | reused_tokens=" << n_reuse
                  << " | prefill_tokens=" << total_prefill_tokens
                  << " | gen_tokens=" << n_generated
                  << " | gen_rate=" << std::fixed << std::setprecision(1) << gen_rate << " tok/s"
@@ -1355,6 +1381,7 @@ public:
                  << (spec_ ? (" | draft_proposed=" + std::to_string(n_draft_proposed_total) +
                               " | draft_accepted=" + std::to_string(n_draft_accepted_total) +
                               " | spec_rounds=" + std::to_string(spec_rounds) +
+                              " | accept_hist=[" + accept_hist_str + "]" +
                               " | draft_ms=" + std::to_string(spec_draft_ms) +
                               " | verify_ms=" + std::to_string(spec_verify_ms) +
                               " | readback_ms=" + std::to_string(spec_readback_ms) +
@@ -1374,11 +1401,6 @@ public:
         }
         else
         {
-            int64_t t_query_start_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                t_query_start.time_since_epoch()).count();
-            int64_t ttft_ms = (t_gen_start_ms > 0) ? (t_gen_start_ms - t_query_start_ms) : -1;
-            int64_t prefill_ms = (prefill_done && t_prefill_end_ms > t_prefill_start_ms) ?
-                (t_prefill_end_ms - t_prefill_start_ms) : 0;
             double prefill_tok_s = (prefill_ms > 0 && total_prefill_tokens > 0) ?
                 (total_prefill_tokens * 1000.0 / prefill_ms) : 0.0;
 
@@ -1661,6 +1683,7 @@ public:
 
     void SavePrefixCheckpoint(llama_context *c, llama_context *c_dft, int pos, const llama_tokens *tokens = nullptr)
     {
+        const auto t_save0 = std::chrono::steady_clock::now();
         PrefixCheckpoint ck;
         ck.pos = pos;
         bool ok = !NeedsPartialState(c) || SaveSeqState(c, ck.tgt);
@@ -1677,8 +1700,11 @@ public:
         {
             ck.spec.clear();
         }
+        const int64_t save_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t_save0).count();
         My_Log{} << "[LLAMACpp] Prefix checkpoint saved: pos=" << pos
-                 << " | tgt_bytes=" << ck.tgt.size() << " | dft_bytes=" << ck.dft.size() << "\n";
+                 << " | tgt_bytes=" << ck.tgt.size() << " | dft_bytes=" << ck.dft.size()
+                 << " | save_ms=" << save_ms << "\n";
         prefix_ckpts_.push_back(std::move(ck));
         const size_t n_keep_head = (size_t) std::max(0, g_llama_prefix_head_checkpoints.load());
         if (prefix_ckpts_.size() > n_keep_head + 3)
