@@ -599,10 +599,7 @@ private:
                 size_t memo_idx = 0;
                 while (memo_idx + 1 < optimized.messages.size() && optimized.messages[memo_idx].role == "system")
                     ++memo_idx;
-                if (AttnOnlyEvictEnabled())
-                    PlaceTaskMemoAtAnchor(optimized, memo_body.substr(2));
-                else
-                    optimized.messages[memo_idx].content = memo_body.substr(2) + "\n\n" + optimized.messages[memo_idx].content;
+                optimized.messages[memo_idx].content = memo_body.substr(2) + "\n\n" + optimized.messages[memo_idx].content;
             }
         }
         for (const auto& opt_msg : optimized.messages) {
@@ -2316,7 +2313,7 @@ private:
             return "";
         memo_stable_prefix_.clear();
         const size_t stable_bytes = memo_entry->value("_stable_bytes", static_cast<size_t>(0));
-        if (stable_bytes > 0 && !AttnOnlyEvictEnabled())
+        if (stable_bytes > 0)
         {
             const size_t cut = std::min(rendered.size(), static_cast<size_t>(stable_bytes * 0.8));
             const size_t nl = rendered.rfind('\n', cut);
@@ -2324,28 +2321,6 @@ private:
                 memo_stable_prefix_ = rendered.substr(0, nl + 1);
         }
         return "\n\n" + rendered;
-    }
-
-    void PlaceTaskMemoAtAnchor(OptimizedMessages& optimized, const std::string& memo_text)
-    {
-        size_t lead = 0;
-        while (lead < optimized.messages.size() && optimized.messages[lead].role == "system")
-            ++lead;
-        const size_t body = optimized.messages.size() - lead;
-        size_t anchor = body;
-        const json& raw = request_data_["messages"];
-        auto entry = task_memo_builder_.Lookup(raw);
-        if (entry) {
-            const long long refresh = entry->value("refresh_count", 0LL);
-            if (entry->contains("_anchor_k") && entry->value("_anchor_refresh", -1LL) == refresh)
-                anchor = std::min(body, entry->value("_anchor_k", body));
-            else
-                task_memo_builder_.SetAnchor(raw, body);
-        }
-        My_Log{My_Log::Level::kInfo} << "[TaskMemo] attn-evict layout: memo placed after " << anchor
-                                     << " of " << body << " messages" << std::endl;
-        optimized.messages.insert(optimized.messages.begin() + static_cast<long long>(lead + anchor),
-                                  GenieChatMessage{"user", memo_text});
     }
 
     std::string BuildTaskMemoNotes() const

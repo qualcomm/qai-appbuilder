@@ -166,11 +166,11 @@
         "long_text_summarization": {
             "_comment_enabled": "总开关：false=禁用（默认），true=启用长文本摘要化前置优化",
             "enabled": true,
-            "_comment_trigger_ratio": "触发阈值比率：单条消息 token 数超过 context_size × trigger_ratio 时触发摘要；默认 0.9",
+            "_comment_trigger_ratio": "触发阈值比率：单条消息的字符数（字符串字节长度，不是 token 数）超过 context_size × trigger_ratio 时触发摘要；默认 0.9",
             "trigger_ratio": 0.9,
             "_comment_chunk_ratio": "分块大小比率：每个 chunk 的 token 上限 = context_size × chunk_ratio；默认 0.45",
             "chunk_ratio": 0.45,
-            "_comment_max_chunks": "最大分块数：超出时截断尾部块并输出 warning；默认 12",
+            "_comment_max_chunks": "最大分块数：超出时截断尾部块并输出 warning；代码缺省 4，随包配置设为 12",
             "max_chunks": 12,
             "_comment_summarize_user_messages": "true=对最后一条超长 user 文本消息执行摘要（默认 true）",
             "summarize_user_messages": true,

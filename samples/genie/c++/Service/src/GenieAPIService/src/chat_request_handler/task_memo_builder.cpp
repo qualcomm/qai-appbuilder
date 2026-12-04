@@ -154,20 +154,6 @@ std::optional<json> TaskMemoBuilder::Lookup(const json& raw_messages) const
     return store_->Lookup(ComputeFingerprint(raw_messages), ComputeFirstMsgKey(raw_messages));
 }
 
-void TaskMemoBuilder::SetAnchor(const json& raw_messages, size_t anchor_k)
-{
-    if (!config_.enabled || !store_)
-        return;
-    const std::string fingerprint = ComputeFingerprint(raw_messages);
-    const std::string first_msg_key = ComputeFirstMsgKey(raw_messages);
-    auto entry = store_->Lookup(fingerprint, first_msg_key);
-    if (!entry)
-        return;
-    (*entry)["_anchor_k"] = anchor_k;
-    (*entry)["_anchor_refresh"] = entry->value("refresh_count", static_cast<size_t>(0));
-    store_->Put(fingerprint, first_msg_key, *entry);
-}
-
 namespace {
     constexpr size_t kMaxItemsPerField = 20;
     constexpr size_t kMaxHardRules = 12;

@@ -506,7 +506,7 @@ Evaluation Evaluate(const PlanInputs &in, const RuntimePlan &plan, uint32_t n_ct
     Evaluation ev;
     ev.kq_bytes = ComputeKqBytes(in.tgt, n_ctx, plan.n_ubatch);
     ev.kq_over_limit = ev.kq_bytes > max_alloc;
-    ev.fa_target_on = in.explicit_fa_target >= 0 ? (in.explicit_fa_target > 0) : ev.kq_over_limit;
+    ev.fa_target_on = in.explicit_fa_target >= 0 ? (in.explicit_fa_target > 0) : true;
 
     const bool qwen38_dflash =
         in.enable_qwen38_dflash_policy && IsQwen38DflashShape(in.tgt, in.dft);
@@ -591,7 +591,7 @@ RuntimePlan PlanRuntime(const PlanInputs &in)
     }
     else
     {
-        plan.fa_target = kq_over_limit ? FlashAttnChoice::kDerivedOn : FlashAttnChoice::kDerivedOff;
+        plan.fa_target = FlashAttnChoice::kDerivedOn;
     }
 
     if (in.explicit_fa_draft >= 0)

@@ -117,7 +117,7 @@ struct RuntimePlan
     bool full_gpu = false;
     uint32_t ffn_cpu_layers = 0;
     bool ffn_cpu_escalated = false;
-    FlashAttnChoice fa_target = FlashAttnChoice::kDerivedOff;
+    FlashAttnChoice fa_target = FlashAttnChoice::kDerivedOn;
     FlashAttnChoice fa_draft = FlashAttnChoice::kDerivedOff;
     uint32_t n_batch = 0;
     uint32_t n_ubatch = 0;

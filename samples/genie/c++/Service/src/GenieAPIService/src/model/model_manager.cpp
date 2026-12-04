@@ -1953,7 +1953,7 @@ bool ModelManager::InitializeConfig()
                         auto &sum_cfg = prompt_optimization_config_.long_text_summarization;
 
                         sum_cfg.enabled = lts.value("enabled", false);
-                        sum_cfg.trigger_ratio = lts.value("trigger_ratio", 0.5);
+                        sum_cfg.trigger_ratio = lts.value("trigger_ratio", 0.9);
                         sum_cfg.chunk_ratio = lts.value("chunk_ratio", 0.45);
                         sum_cfg.summarize_user_messages = lts.value("summarize_user_messages", true);
                         sum_cfg.summarize_tool_responses = lts.value("summarize_tool_responses", true);

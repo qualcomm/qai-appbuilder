@@ -11,22 +11,11 @@
 
 #include "base_enum.h"
 #include <memory>
-#include <cstdlib>
 #include <vector>
 #include <string>
 #include <unordered_map>
 
 const int DEFAULT_CONTEXT_SIZE = 4096;
-
-inline bool AttnOnlyEvictEnabled()
-{
-    static const bool enabled = []
-    {
-        const char *v = std::getenv("GENIE_ATTN_EVICT");
-        return v != nullptr && v[0] == '1';
-    }();
-    return enabled;
-}
 
 namespace ToolCallXml
 {
