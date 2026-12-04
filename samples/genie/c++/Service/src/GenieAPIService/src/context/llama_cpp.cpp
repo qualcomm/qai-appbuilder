@@ -723,6 +723,7 @@ public:
         {
             prefix_ckpts_.clear();
             prefix_cache_tokens_.clear();
+            ResetPosMap();
             llama_memory_clear(mem, false);
             if (ctx_dft)
             {
@@ -783,6 +784,33 @@ public:
         std::vector<int> ckpt_points = prefix_cache_on
                 ? FindHeadCheckpointPos(effective_prompt_len, n_reuse, ckpt_end) : std::vector<int>{};
         std::string head_str;
+        int memo_hint_pos = -1;
+        if (prefix_cache_on && prefix_ckpt_hint_bytes_ > 0 && g_llama_prefix_head_checkpoints.load() >= 2)
+        {
+            size_t cum = 0;
+            int covered = 0;
+            for (int i = 0; i < effective_prompt_len; ++i)
+            {
+                cum += common_token_to_piece(ctx, embd_inp[i], true).size();
+                if (cum > prefix_ckpt_hint_bytes_)
+                {
+                    break;
+                }
+                covered = i + 1;
+            }
+            covered -= 8;
+            if (covered > 0 && (ckpt_end <= 0 || covered < ckpt_end))
+            {
+                memo_hint_pos = covered;
+                ckpt_points.erase(std::remove_if(ckpt_points.begin(), ckpt_points.end(),
+                                                 [&](int p) { return p > memo_hint_pos; }),
+                                  ckpt_points.end());
+                if (memo_hint_pos > n_reuse)
+                {
+                    ckpt_points.push_back(memo_hint_pos);
+                }
+            }
+        }
         for (size_t i = 0; i < ckpt_points.size(); ++i)
         {
             head_str += (i ? "," : "") + std::to_string(ckpt_points[i]);
@@ -1013,7 +1041,7 @@ public:
                     common_batch batch_chunk(ctx);
                     for (size_t i = 0; i < embd.size(); ++i)
                     {
-                        batch_chunk.add(embd[i], (llama_pos) (n_past + (int) i), {0}, false);
+                        batch_chunk.add(embd[i], (llama_pos) RealPos(n_past + (int) i), {0}, false);
                     }
                     common_speculative_process(spec_.get(), batch_chunk);
                 }
@@ -1024,7 +1052,7 @@ public:
                 if (prefix_cache_on && !prefill_done &&
                     std::find(ckpt_points.begin(), ckpt_points.end(), n_past) != ckpt_points.end())
                 {
-                    SavePrefixCheckpoint(ctx, ctx_dft, n_past);
+                    SavePrefixCheckpoint(ctx, ctx_dft, n_past, nullptr, n_past == memo_hint_pos);
                 }
 
                 if (!prefill_done)
@@ -1197,8 +1225,9 @@ public:
 
                     batch_tgt.n_tokens = 0;
                     spec_batch_tgt.clear();
-                    add_batch_token(batch_tgt, id_last, n_past++, kSpecSeqId, true);
-                    spec_batch_tgt.add(id_last, n_past - 1, kSpecSeqId, true);
+                    add_batch_token(batch_tgt, id_last, RealPos(n_past), kSpecSeqId, true);
+                    spec_batch_tgt.add(id_last, RealPos(n_past), kSpecSeqId, true);
+                    ++n_past;
                     if (llama_decode(ctx, batch_tgt))
                     {
                         My_Log{My_Log::Level::kError}
@@ -1223,7 +1252,7 @@ public:
                     common_speculative_get_draft_params(spec_.get(), kSpecSeqId) = {
                                             true,
                                             n_draft_max,
-                                            n_past,
+                                            RealPos(n_past),
                                             id_last,
                                             &spec_prompt,
                                             &draft,
@@ -1235,18 +1264,19 @@ public:
 
                     if (params_.speculative.draft.ctx_dft)
                     {
-                        llama_memory_seq_rm(llama_get_memory(params_.speculative.draft.ctx_dft), kSpecSeqId, n_past, -1);
+                        llama_memory_seq_rm(llama_get_memory(params_.speculative.draft.ctx_dft), kSpecSeqId, RealPos(n_past), -1);
                     }
                 }
 
                 batch_tgt.n_tokens = 0;
                 spec_batch_tgt.clear();
-                add_batch_token(batch_tgt, id_last, n_past++, kSpecSeqId, true);
-                spec_batch_tgt.add(id_last, n_past - 1, kSpecSeqId, true);
+                add_batch_token(batch_tgt, id_last, RealPos(n_past), kSpecSeqId, true);
+                spec_batch_tgt.add(id_last, RealPos(n_past), kSpecSeqId, true);
+                ++n_past;
                 for (size_t i = 0; i < draft.size(); ++i)
                 {
-                    add_batch_token(batch_tgt, draft[i], n_past + (int) i, kSpecSeqId, true);
-                    spec_batch_tgt.add(draft[i], n_past + (int) i, kSpecSeqId, true);
+                    add_batch_token(batch_tgt, draft[i], RealPos(n_past + (int) i), kSpecSeqId, true);
+                    spec_batch_tgt.add(draft[i], RealPos(n_past + (int) i), kSpecSeqId, true);
                 }
 
                 const int64_t t_verify0 = now_ms();
@@ -1291,10 +1321,10 @@ public:
                 }
 
                 draft.clear();
-                llama_memory_seq_rm(mem, kSpecSeqId, n_past, -1);
+                llama_memory_seq_rm(mem, kSpecSeqId, RealPos(n_past), -1);
                 if (params_.speculative.draft.ctx_dft)
                 {
-                    llama_memory_seq_rm(llama_get_memory(params_.speculative.draft.ctx_dft), kSpecSeqId, n_past, -1);
+                    llama_memory_seq_rm(llama_get_memory(params_.speculative.draft.ctx_dft), kSpecSeqId, RealPos(n_past), -1);
                 }
 
                 if (stop_now || n_remain == 0)
@@ -1531,12 +1561,14 @@ public:
 
     bool think_force_min_floor_ = false;
     bool skip_checkpoint_save_ = false;
+    size_t prefix_ckpt_hint_bytes_ = 0;
     int64_t aux_ms_accum_ = 0;
     int64_t aux_calls_accum_ = 0;
 
     struct PrefixCheckpoint
     {
         int pos = 0;
+        bool memo_hint = false;
         std::vector<uint8_t> tgt;
         std::vector<uint8_t> dft;
         std::vector<uint8_t> spec;
@@ -1546,11 +1578,47 @@ public:
     std::vector<llama_token> prefix_cache_tokens_;
     std::vector<PrefixCheckpoint> prefix_ckpts_;
 
+    std::vector<int> pos_of_;
+    bool pos_map_active_ = false;
+    int q_reuse_n_ = 0;
+    int q_pos_base_ = 0;
+
+    int RealPos(int idx) const
+    {
+        if (!pos_map_active_)
+        {
+            return idx;
+        }
+        return idx < q_reuse_n_ ? pos_of_[(size_t) idx] : q_pos_base_ + (idx - q_reuse_n_);
+    }
+
+    void ResetPosMap()
+    {
+        pos_map_active_ = false;
+        pos_of_.clear();
+        q_reuse_n_ = 0;
+        q_pos_base_ = 0;
+    }
+
+    void SyncPosOf(int count)
+    {
+        if (!pos_map_active_)
+        {
+            return;
+        }
+        pos_of_.resize((size_t) count);
+        for (int i = q_reuse_n_; i < count; ++i)
+        {
+            pos_of_[(size_t) i] = q_pos_base_ + (i - q_reuse_n_);
+        }
+    }
+
     void ClearPrefixCache()
     {
         prefix_cache_valid_ = false;
         prefix_cache_tokens_.clear();
         prefix_ckpts_.clear();
+        ResetPosMap();
         n_past = 0;
         n_consumed = 0;
         if (llama_init && llama_init->context())
@@ -1681,11 +1749,13 @@ public:
         return out;
     }
 
-    void SavePrefixCheckpoint(llama_context *c, llama_context *c_dft, int pos, const llama_tokens *tokens = nullptr)
+    void SavePrefixCheckpoint(llama_context *c, llama_context *c_dft, int pos, const llama_tokens *tokens = nullptr,
+                              bool memo_hint = false)
     {
         const auto t_save0 = std::chrono::steady_clock::now();
         PrefixCheckpoint ck;
         ck.pos = pos;
+        ck.memo_hint = memo_hint;
         bool ok = !NeedsPartialState(c) || SaveSeqState(c, ck.tgt);
         if (ok && c_dft)
         {
@@ -1703,8 +1773,15 @@ public:
         const int64_t save_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t_save0).count();
         My_Log{} << "[LLAMACpp] Prefix checkpoint saved: pos=" << pos
+                 << (memo_hint ? " (memo-stable)" : "")
                  << " | tgt_bytes=" << ck.tgt.size() << " | dft_bytes=" << ck.dft.size()
                  << " | save_ms=" << save_ms << "\n";
+        if (memo_hint)
+        {
+            prefix_ckpts_.erase(std::remove_if(prefix_ckpts_.begin(), prefix_ckpts_.end(),
+                                               [](const PrefixCheckpoint &old) { return old.memo_hint; }),
+                                prefix_ckpts_.end());
+        }
         prefix_ckpts_.push_back(std::move(ck));
         const size_t n_keep_head = (size_t) std::max(0, g_llama_prefix_head_checkpoints.load());
         if (prefix_ckpts_.size() > n_keep_head + 3)
@@ -1715,7 +1792,196 @@ public:
             prefix_cache_tokens_.assign(tokens->begin(), tokens->begin() + pos);
         else
             prefix_cache_tokens_.assign(embd_inp.begin(), embd_inp.begin() + pos);
+        SyncPosOf(pos);
         prefix_cache_valid_ = true;
+    }
+
+    int TryChunkReuse(llama_context *c, llama_context *c_dft, int limit, int n_norm, bool partial_dft)
+    {
+        const int n_cached = (int) prefix_cache_tokens_.size();
+        const int n_cmp = std::min(n_cached, limit);
+        int s = 0;
+        while (s < n_cmp && prefix_cache_tokens_[(size_t) s] == embd_inp[(size_t) s])
+        {
+            ++s;
+        }
+        if (s < 64 || s >= n_cmp * 3 / 4)
+        {
+            return 0;
+        }
+        struct Chunk
+        {
+            int t0;
+            int p0;
+            int len;
+        };
+        constexpr int kKey = 48;
+        std::vector<Chunk> chunks{{0, 0, s}};
+        int cur_t = s;
+        int cur_p = s;
+        while (cur_p + kKey <= limit)
+        {
+            int j = -1;
+            for (int x = cur_t; x + kKey <= n_cached; ++x)
+            {
+                if (prefix_cache_tokens_[(size_t) x] == embd_inp[(size_t) cur_p] &&
+                    std::equal(prefix_cache_tokens_.begin() + x, prefix_cache_tokens_.begin() + x + kKey,
+                               embd_inp.begin() + cur_p))
+                {
+                    j = x;
+                    break;
+                }
+            }
+            if (j < 0)
+            {
+                break;
+            }
+            int r = kKey;
+            while (j + r < n_cached && cur_p + r < limit &&
+                   prefix_cache_tokens_[(size_t) (j + r)] == embd_inp[(size_t) (cur_p + r)])
+            {
+                ++r;
+            }
+            chunks.push_back({j, cur_p, r});
+            cur_t = j + r;
+            cur_p += r;
+        }
+        if (chunks.size() < 2)
+        {
+            return 0;
+        }
+        const PrefixCheckpoint *best = nullptr;
+        size_t best_chunk = 0;
+        int best_new = 0;
+        for (const auto &ck : prefix_ckpts_)
+        {
+            for (size_t k = 1; k < chunks.size(); ++k)
+            {
+                const Chunk &ch = chunks[k];
+                if (ck.pos > ch.t0 && ck.pos <= ch.t0 + ch.len)
+                {
+                    const int cand = ch.p0 + (ck.pos - ch.t0);
+                    if (cand > best_new)
+                    {
+                        best_new = cand;
+                        best = &ck;
+                        best_chunk = k;
+                    }
+                }
+            }
+        }
+        if (!best || best_new > limit || best_new <= n_norm + 512)
+        {
+            return 0;
+        }
+
+        const int hit_pos = best->pos;
+        auto pos_t = [&](int i) { return pos_map_active_ ? pos_of_[(size_t) i] : i; };
+        std::vector<llama_token> kept_tokens;
+        std::vector<int> kept_pos;
+        std::vector<std::pair<int, int>> gaps;
+        kept_tokens.reserve((size_t) best_new);
+        kept_pos.reserve((size_t) best_new);
+        int deleted_tokens = 0;
+        for (size_t k = 0; k <= best_chunk; ++k)
+        {
+            const Chunk &ch = chunks[k];
+            const int len = (k == best_chunk) ? (hit_pos - ch.t0) : ch.len;
+            if (k > 0)
+            {
+                const Chunk &pv = chunks[k - 1];
+                const int gap_a = pv.t0 + pv.len;
+                const int gap_b = ch.t0;
+                if (gap_b > gap_a)
+                {
+                    gaps.emplace_back(pos_t(gap_a), pos_t(gap_b - 1) + 1);
+                    deleted_tokens += gap_b - gap_a;
+                }
+            }
+            for (int x = 0; x < len; ++x)
+            {
+                kept_tokens.push_back(prefix_cache_tokens_[(size_t) (ch.t0 + x)]);
+                kept_pos.push_back(pos_t(ch.t0 + x));
+            }
+        }
+        if ((int) kept_tokens.size() != best_new)
+        {
+            return 0;
+        }
+        const int tail_pos = kept_pos.back() + 1;
+
+        bool ok = RestoreSeqState(c, best->tgt);
+        llama_memory_t mem_t = llama_get_memory(c);
+        for (const auto &g : gaps)
+        {
+            ok = ok && llama_memory_seq_rm(mem_t, 0, g.first, g.second);
+        }
+        ok = ok && llama_memory_seq_rm(mem_t, 0, tail_pos, -1);
+        if (ok && c_dft)
+        {
+            ok = !partial_dft || RestoreSeqState(c_dft, best->dft);
+            llama_memory_t mem_d = llama_get_memory(c_dft);
+            for (const auto &g : gaps)
+            {
+                ok = ok && llama_memory_seq_rm(mem_d, 0, g.first, g.second);
+            }
+            ok = ok && llama_memory_seq_rm(mem_d, 0, tail_pos, -1);
+        }
+        if (!ok)
+        {
+            My_Log{My_Log::Level::kWarning}
+                << "[LLAMACpp] Attn-only evict reuse failed after state change, full prefill\n";
+            ResetPosMap();
+            return -1;
+        }
+        if (spec_ && !best->spec.empty())
+        {
+            common_speculative_set_state(spec_.get(), 0, best->spec);
+        }
+
+        std::vector<PrefixCheckpoint> remapped;
+        for (auto &ck : prefix_ckpts_)
+        {
+            int np = -1;
+            if (ck.pos <= s)
+            {
+                np = ck.pos;
+            }
+            else
+            {
+                for (size_t k = 1; k <= best_chunk; ++k)
+                {
+                    const Chunk &ch = chunks[k];
+                    const int hi = (k == best_chunk) ? hit_pos : ch.t0 + ch.len;
+                    if (ck.pos > ch.t0 && ck.pos <= hi)
+                    {
+                        np = ch.p0 + (ck.pos - ch.t0);
+                        break;
+                    }
+                }
+            }
+            if (np < 0)
+            {
+                continue;
+            }
+            ck.pos = np;
+            remapped.push_back(std::move(ck));
+        }
+        prefix_ckpts_ = std::move(remapped);
+        const size_t n_keep_head = (size_t) std::max(0, g_llama_prefix_head_checkpoints.load());
+        if (prefix_ckpts_.size() > n_keep_head + 1)
+        {
+            prefix_ckpts_.erase(prefix_ckpts_.begin() + (long long) n_keep_head, prefix_ckpts_.end() - 1);
+        }
+        prefix_cache_tokens_ = std::move(kept_tokens);
+        pos_of_ = std::move(kept_pos);
+        pos_map_active_ = true;
+        q_reuse_n_ = best_new;
+        q_pos_base_ = tail_pos;
+        My_Log{} << "[LLAMACpp] Attn-only evict reuse: head=" << s << ", chunks=" << chunks.size()
+                 << ", reused=" << best_new << " (normal=" << n_norm << "), dropped_tokens=" << deleted_tokens
+                 << ", next_pos=" << tail_pos << "\n";
+        return best_new;
     }
 
     int MatchPrefixCache(llama_context *c, llama_context *c_dft, int limit)
@@ -1723,6 +1989,11 @@ public:
         const bool partial_tgt = NeedsPartialState(c);
         const bool partial_dft = c_dft && NeedsPartialState(c_dft);
         const int n_cached = (int) prefix_cache_tokens_.size();
+        if (pos_map_active_ && (int) pos_of_.size() != n_cached)
+        {
+            ResetPosMap();
+            return 0;
+        }
         int n = 0;
         const PrefixCheckpoint *hit = nullptr;
         if (partial_tgt || partial_dft)
@@ -1746,6 +2017,14 @@ public:
                 ++n;
             }
         }
+        if (AttnOnlyEvictEnabled() && partial_tgt && n_cached >= 1024)
+        {
+            const int n_chunk = TryChunkReuse(c, c_dft, limit, n, partial_dft);
+            if (n_chunk != 0)
+            {
+                return n_chunk > 0 ? n_chunk : 0;
+            }
+        }
         if (n == 0)
         {
             const int n_cmp = std::min(n_cached, limit);
@@ -1761,17 +2040,32 @@ public:
                 << ", common_prefix=" << common << "\n";
             return 0;
         }
+        const int tail_pos = (pos_map_active_ && n > 0) ? pos_of_[(size_t) n - 1] + 1 : n;
         bool ok = !partial_tgt || RestoreSeqState(c, hit->tgt);
-        ok = ok && llama_memory_seq_rm(llama_get_memory(c), 0, n, -1);
+        ok = ok && llama_memory_seq_rm(llama_get_memory(c), 0, tail_pos, -1);
         if (ok && c_dft)
         {
             ok = !partial_dft || RestoreSeqState(c_dft, hit->dft);
-            ok = ok && llama_memory_seq_rm(llama_get_memory(c_dft), 0, n, -1);
+            ok = ok && llama_memory_seq_rm(llama_get_memory(c_dft), 0, tail_pos, -1);
         }
         if (!ok)
         {
             My_Log{My_Log::Level::kWarning} << "[LLAMACpp] Prefix cache restore failed, full prefill\n";
+            ResetPosMap();
             return 0;
+        }
+        if (pos_map_active_)
+        {
+            if (pos_of_[(size_t) n - 1] == n - 1)
+            {
+                ResetPosMap();
+            }
+            else
+            {
+                pos_of_.resize((size_t) n);
+                q_reuse_n_ = n;
+                q_pos_base_ = tail_pos;
+            }
         }
         if (spec_ && hit && !hit->spec.empty())
         {
@@ -2648,6 +2942,7 @@ bool LLAMACppBuilder::Query(const ModelInput &model_input, const Callback& callb
     impl_->think_ctx_reserve_ = model_input.think_ctx_reserve_;
     impl_->think_force_min_floor_ = model_input.think_force_min_floor_;
     impl_->skip_checkpoint_save_ = model_input.skip_checkpoint_save_;
+    impl_->prefix_ckpt_hint_bytes_ = model_input.prefix_ckpt_hint_bytes_;
     bool result = impl_->Query(prompt, callback, prefill_heartbeat,
                                 query_type_bracketed.c_str(), is_aux_inference,
                                 stop_epoch_, query_scope.epoch());

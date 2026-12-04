@@ -599,7 +599,10 @@ private:
                 size_t memo_idx = 0;
                 while (memo_idx + 1 < optimized.messages.size() && optimized.messages[memo_idx].role == "system")
                     ++memo_idx;
-                optimized.messages[memo_idx].content = memo_body.substr(2) + "\n\n" + optimized.messages[memo_idx].content;
+                if (AttnOnlyEvictEnabled())
+                    PlaceTaskMemoAtAnchor(optimized, memo_body.substr(2));
+                else
+                    optimized.messages[memo_idx].content = memo_body.substr(2) + "\n\n" + optimized.messages[memo_idx].content;
             }
         }
         for (const auto& opt_msg : optimized.messages) {
@@ -939,6 +942,14 @@ private:
                                                    instance_config_->get_context_size());
             }
 
+        }
+
+        model_input_.prefix_ckpt_hint_bytes_ = 0;
+        if (!memo_stable_prefix_.empty())
+        {
+            const size_t memo_at = modelInputContent.find(memo_stable_prefix_);
+            if (memo_at != std::string::npos)
+                model_input_.prefix_ckpt_hint_bytes_ = memo_at + memo_stable_prefix_.size();
         }
 
         return modelInputContent;
@@ -2303,7 +2314,38 @@ private:
         std::string rendered = RenderTaskMemoWithTokenBudget(*memo_entry);
         if (rendered.empty())
             return "";
+        memo_stable_prefix_.clear();
+        const size_t stable_bytes = memo_entry->value("_stable_bytes", static_cast<size_t>(0));
+        if (stable_bytes > 0 && !AttnOnlyEvictEnabled())
+        {
+            const size_t cut = std::min(rendered.size(), static_cast<size_t>(stable_bytes * 0.8));
+            const size_t nl = rendered.rfind('\n', cut);
+            if (nl != std::string::npos && nl >= 256)
+                memo_stable_prefix_ = rendered.substr(0, nl + 1);
+        }
         return "\n\n" + rendered;
+    }
+
+    void PlaceTaskMemoAtAnchor(OptimizedMessages& optimized, const std::string& memo_text)
+    {
+        size_t lead = 0;
+        while (lead < optimized.messages.size() && optimized.messages[lead].role == "system")
+            ++lead;
+        const size_t body = optimized.messages.size() - lead;
+        size_t anchor = body;
+        const json& raw = request_data_["messages"];
+        auto entry = task_memo_builder_.Lookup(raw);
+        if (entry) {
+            const long long refresh = entry->value("refresh_count", 0LL);
+            if (entry->contains("_anchor_k") && entry->value("_anchor_refresh", -1LL) == refresh)
+                anchor = std::min(body, entry->value("_anchor_k", body));
+            else
+                task_memo_builder_.SetAnchor(raw, body);
+        }
+        My_Log{My_Log::Level::kInfo} << "[TaskMemo] attn-evict layout: memo placed after " << anchor
+                                     << " of " << body << " messages" << std::endl;
+        optimized.messages.insert(optimized.messages.begin() + static_cast<long long>(lead + anchor),
+                                  GenieChatMessage{"user", memo_text});
     }
 
     std::string BuildTaskMemoNotes() const
@@ -2643,6 +2685,7 @@ private:
     MessagePreFilter pre_filter_;
 
     TaskMemoBuilder task_memo_builder_;
+    mutable std::string memo_stable_prefix_;
 
     std::unordered_map<std::string, std::string> tool_call_id_to_name_;
 

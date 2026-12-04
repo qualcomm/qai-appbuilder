@@ -154,6 +154,20 @@ std::optional<json> TaskMemoBuilder::Lookup(const json& raw_messages) const
     return store_->Lookup(ComputeFingerprint(raw_messages), ComputeFirstMsgKey(raw_messages));
 }
 
+void TaskMemoBuilder::SetAnchor(const json& raw_messages, size_t anchor_k)
+{
+    if (!config_.enabled || !store_)
+        return;
+    const std::string fingerprint = ComputeFingerprint(raw_messages);
+    const std::string first_msg_key = ComputeFirstMsgKey(raw_messages);
+    auto entry = store_->Lookup(fingerprint, first_msg_key);
+    if (!entry)
+        return;
+    (*entry)["_anchor_k"] = anchor_k;
+    (*entry)["_anchor_refresh"] = entry->value("refresh_count", static_cast<size_t>(0));
+    store_->Put(fingerprint, first_msg_key, *entry);
+}
+
 namespace {
     constexpr size_t kMaxItemsPerField = 20;
     constexpr size_t kMaxHardRules = 12;
@@ -1748,6 +1762,10 @@ TaskMemoBuilder::UpdateResult TaskMemoBuilder::Update(const json& raw_messages,
         const size_t common = std::min(before.size(), after.size());
         while (first_diff < common && before[first_diff] == after[first_diff])
             ++first_diff;
+        size_t stable_bytes = first_diff;
+        if (prev->contains("_stable_bytes") && (*prev)["_stable_bytes"].is_number_unsigned())
+            stable_bytes = std::min(stable_bytes, (*prev)["_stable_bytes"].get<size_t>());
+        entry["_stable_bytes"] = stable_bytes;
         My_Log{My_Log::Level::kInfo}
             << "[TaskMemo] Rebuilt: refresh_count=" << prev_refresh + 1
             << ", new_dropped=" << new_dropped.size()
