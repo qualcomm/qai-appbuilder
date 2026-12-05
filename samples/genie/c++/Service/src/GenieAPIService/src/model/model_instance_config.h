@@ -116,6 +116,12 @@ public:
 
     bool tool_call_xml() const { return ToolCallXml::IsXmlFormat(prompt_); }
 
+    bool tool_call_inkling() const
+    {
+        const auto it = prompt_.find("tool_call_format");
+        return it != prompt_.end() && it->is_string() && it->get<std::string>() == "inkling";
+    }
+
     bool intent_retry_guard() const { return intent_retry_guard_; }
     void set_intent_retry_guard(bool enabled) { intent_retry_guard_ = enabled; }
 

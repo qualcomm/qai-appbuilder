@@ -21,6 +21,10 @@ public:
                                                            bool isToolResponse,
                                                            std::string &toolResponse) = 0;
 
+    virtual void NormalizeStream(std::string &) {}
+
+    virtual std::string FlushStream() { return {}; }
+
     virtual std::string TakeReasoningDelta() { return {}; }
 
     virtual std::string GetReasoningContent() const { return {}; }

@@ -174,7 +174,11 @@ void ResponseDispatcher::ResetProcessor()
             break;
         }
         default:
-            proc_ = new GeneralProcessor{};
+        {
+            auto *general_proc = new GeneralProcessor{};
+            general_proc->SetInklingMode(instance_config_ && instance_config_->tool_call_inkling());
+            proc_ = general_proc;
+        }
     }
 
     chatHistory.Clear();
@@ -301,6 +305,7 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
     };
 
     ResponseTools::BareJsonHoldState bare_json_state;
+    bool skip_stream_normalize = false;
     bool harmony_thinking_status_sent = false;
     auto last_hold_keepalive_at = std::chrono::steady_clock::now();
 
@@ -323,6 +328,14 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
 #ifndef GENIEAPI_EXPORTS
         My_Log{}.original(true) << message;
 #endif
+        if (!skip_stream_normalize)
+        {
+            proc_->NormalizeStream(message);
+            if (message.empty())
+            {
+                return true;
+            }
+        }
         std::string chunk = message;
 
         auto result = preprocessStream(chunk, isToolResponse, toolResponse);
@@ -545,9 +558,11 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
                 json assistant_msg;
                 assistant_msg["role"] = "assistant";
                 assistant_msg["content"] = response_buffer;
+                assistant_msg[PromptOptimizer::kServerAuthoredKey] = true;
                 json correction_msg;
                 correction_msg["role"] = "user";
                 correction_msg["content"] = correction_text;
+                correction_msg[PromptOptimizer::kServerAuthoredKey] = true;
                 scratch_data["messages"].push_back(assistant_msg);
                 scratch_data["messages"].push_back(correction_msg);
 
@@ -680,6 +695,14 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
 
         auto finalize_generation_result = [&]()
         {
+
+            std::string stream_tail = proc_->FlushStream();
+            if (!stream_tail.empty() && !connection_broken)
+            {
+                skip_stream_normalize = true;
+                genie_callback(stream_tail);
+                skip_stream_normalize = false;
+            }
 
             const bool repeat_stopped = handle->was_stopped_by_repeat_guard();
             if (handle->was_stopped_by_output_limit() || repeat_stopped)

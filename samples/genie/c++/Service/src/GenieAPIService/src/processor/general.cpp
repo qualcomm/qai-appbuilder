@@ -29,6 +29,20 @@ GeneralProcessor::GeneralProcessor()
 void GeneralProcessor::Clean()
 {
     resetMatchState();
+    inkling_stream_.Reset();
+}
+
+void GeneralProcessor::NormalizeStream(std::string &message)
+{
+    if (inkling_mode_)
+    {
+        message = inkling_stream_.Feed(message);
+    }
+}
+
+std::string GeneralProcessor::FlushStream()
+{
+    return inkling_mode_ ? inkling_stream_.Flush() : std::string();
 }
 
 void GeneralProcessor::resetMatchState()
