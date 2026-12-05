@@ -191,7 +191,7 @@ ModelShape ReadGgufModelShape(const std::string &gguf_path)
     auto read_u32 = [&](const std::string &suffix) -> uint32_t
     {
         const int64_t key_id = gguf_find_key(ctx, (arch + "." + suffix).c_str());
-        return key_id >= 0 ? gguf_get_val_u32(ctx, key_id) : 0;
+        return key_id >= 0 && gguf_get_kv_type(ctx, key_id) == GGUF_TYPE_UINT32 ? gguf_get_val_u32(ctx, key_id) : 0;
     };
 
     shape.n_layer_all = read_u32("block_count");
