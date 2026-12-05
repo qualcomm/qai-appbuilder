@@ -73,7 +73,7 @@ from qai.chat.domain.mode_template import ModeTemplate
 from qai.chat.domain.participant import Participant
 from qai.chat.domain.roster_template import RosterTemplate
 from qai.chat.domain.stream_frame import StreamFrame
-from qai.chat.domain.sub_agent_session import SubAgentSession
+from qai.chat.domain.sub_agent_session import SubAgentSession, SubAgentSessionStatus
 from qai.chat.domain.tab import ConversationTab
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -334,6 +334,23 @@ class ConversationRepositoryPort(Protocol):
 # ---------------------------------------------------------------------------
 # Sub-agent session repository
 # ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SubAgentStatusRow:
+    """The small columns of one sub-agent session (no transcript).
+
+    Returned by the OPTIONAL narrow reads ``find_status(id)`` and
+    ``list_statuses_by_root_conversation(root_id)`` a repository may offer
+    (they are not on :class:`SubAgentSessionRepositoryPort`, so existing
+    implementations stay valid; callers probe with ``getattr``). Pollers use
+    them so a 0.5 s wait loop does not decode every transcript each tick.
+    """
+
+    id: SubAgentSessionId
+    status: SubAgentSessionStatus
+    rounds: int
+    updated_at: datetime
+
+
 @runtime_checkable
 class SubAgentSessionRepositoryPort(Protocol):
     """Persistence port for :class:`SubAgentSession` aggregates (sub-agent context/memory).
