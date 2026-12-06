@@ -101,6 +101,8 @@ const cloudModels = {
   title: "Cloud Models",
   unpin: "Unpin",
   presetLabel: "Provider preset",
+  presetSearch: "Type to search providers (leave empty for Custom)",
+  presetNoMatch: "No matching provider. Pick Custom to enter a URL.",
   presetCustom: "Custom (enter URL manually)",
   presetPick: "Choose a provider...",
   presetGetKey: "Get an API key",

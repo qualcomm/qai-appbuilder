@@ -72,6 +72,21 @@ function field(w: VueWrapper, label: string) {
 const ctx = (w: VueWrapper) => Number((field(w, "Context Length").element as HTMLInputElement).value);
 const probeCalls = () => calls.filter((c) => c.path === "/api/model-catalog/probe");
 
+async function pickPreset(w: VueWrapper, id: string): Promise<void> {
+  await w.get('[data-testid="preset-select"]').trigger("focus");
+  await w.get(`[data-testid="preset-option-${id}"]`).trigger("mousedown");
+  await flushPromises();
+}
+
+async function typePreset(w: VueWrapper, text: string): Promise<void> {
+  const box = w.get('[data-testid="preset-select"]');
+  await box.trigger("focus");
+  await box.setValue(text);
+}
+
+const optionIds = (w: VueWrapper) =>
+  w.findAll(".preset-combo-row").map((r) => r.attributes("data-testid")!.replace("preset-option-", ""));
+
 async function openAdd(w: VueWrapper): Promise<void> {
   await w.get(".cloud-models-toolbar button").trigger("click");
   await flushPromises();
@@ -91,15 +106,84 @@ describe("Add cloud model: presets", () => {
   it("lists presets and fills the Base URL when one is picked", async () => {
     const w = await mountPanel();
     await openAdd(w);
-    const sel = w.get('[data-testid="preset-select"]');
-    expect(sel.findAll("option").length).toBe(1 + PRESETS.presets.length); // Custom + presets
-    await sel.setValue("deepseek");
+    await w.get('[data-testid="preset-select"]').trigger("focus");
+    expect(w.findAll(".preset-combo-row").length).toBe(1 + PRESETS.presets.length); // Custom + presets
+    await w.get('[data-testid="preset-option-deepseek"]').trigger("mousedown");
+    await flushPromises();
     expect((w.get('[data-testid="base-url"]').element as HTMLInputElement).value).toBe("https://api.deepseek.com");
     const providerInput = w
       .findAll(".config-field")
       .find((el) => el.find(".config-label").exists() && el.get(".config-label").text() === "Provider")!
       .get("input");
     expect((providerInput.element as HTMLInputElement).value).toBe("deepseek");
+  });
+
+  it("filters by English or Chinese name, case-insensitively; id and URL are not searched", async () => {
+    const w = await mountPanel();
+    await openAdd(w);
+    await typePreset(w, "deepseek");
+    expect(optionIds(w)).toEqual(["custom", "deepseek"]);
+    await typePreset(w, "DEEP");
+    expect(optionIds(w)).toEqual(["custom", "deepseek"]);
+    await typePreset(w, "深度");
+    expect(optionIds(w)).toEqual(["custom", "deepseek"]);
+    await typePreset(w, "ollama");
+    expect(optionIds(w)).toEqual(["custom", "ollama"]);
+    await typePreset(w, "api.deepseek.com"); // URL is not a search field
+    expect(optionIds(w)).toEqual(["custom"]);
+    expect(w.find('[data-testid="preset-empty"]').exists()).toBe(true);
+  });
+
+  it("Enter picks the highlighted match, Arrow keys move, Escape closes without closing the panel", async () => {
+    const w = await mountPanel();
+    await openAdd(w);
+    await typePreset(w, "ol");
+    await w.get('[data-testid="preset-select"]').trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect((w.get('[data-testid="base-url"]').element as HTMLInputElement).value).toBe("http://localhost:11434/v1");
+    expect(w.find(".preset-combo-list").exists()).toBe(false);
+    expect((w.get('[data-testid="preset-select"]').element as HTMLInputElement).value).toContain("Ollama");
+
+    await w.get('[data-testid="preset-select"]').trigger("focus");
+    await w.get('[data-testid="preset-select"]').trigger("keydown", { key: "Escape" });
+    expect(w.find(".preset-combo-list").exists()).toBe(false);
+    expect(w.find(".cloud-model-side-panel").exists()).toBe(true);
+  });
+
+  it("choosing Custom after a preset keeps the URL the preset filled", async () => {
+    const w = await mountPanel();
+    await openAdd(w);
+    await pickPreset(w, "deepseek");
+    await w.get('[data-testid="preset-select"]').trigger("focus");
+    await w.get('[data-testid="preset-option-custom"]').trigger("mousedown");
+    await flushPromises();
+    expect((w.get('[data-testid="preset-select"]').element as HTMLInputElement).value).toBe("");
+    expect((w.get('[data-testid="base-url"]').element as HTMLInputElement).value).toBe("https://api.deepseek.com");
+  });
+
+  it("starts empty (nothing to delete before typing); focusing a picked preset empties the box and shows it as the placeholder", async () => {
+    const w = await mountPanel();
+    await openAdd(w);
+    const box = () => w.get('[data-testid="preset-select"]');
+    expect((box().element as HTMLInputElement).value).toBe("");
+    expect(box().attributes("placeholder")).toContain("Custom");
+
+    await pickPreset(w, "deepseek");
+    expect((box().element as HTMLInputElement).value).toContain("DeepSeek");
+    await box().trigger("focus");
+    expect((box().element as HTMLInputElement).value).toBe("");
+    expect(box().attributes("placeholder")).toContain("DeepSeek");
+    await box().trigger("blur");
+    expect((box().element as HTMLInputElement).value).toContain("DeepSeek");
+  });
+
+  it("clicking the box again does not wipe what was typed", async () => {
+    const w = await mountPanel();
+    await openAdd(w);
+    await typePreset(w, "deep");
+    await w.get('[data-testid="preset-select"]').trigger("click");
+    expect((w.get('[data-testid="preset-select"]').element as HTMLInputElement).value).toBe("deep");
+    expect(optionIds(w)).toEqual(["custom", "deepseek"]);
   });
 
   it("Custom keeps a hand-typed URL", async () => {
@@ -125,7 +209,7 @@ describe("Add cloud model: fetch models (same call for preset and custom)", () =
     };
     const w = await mountPanel();
     await openAdd(w);
-    await w.get('[data-testid="preset-select"]').setValue("deepseek");
+    await pickPreset(w, "deepseek");
     await w.get('[data-testid="api-key"]').setValue("sk-test");
     await w.get('[data-testid="fetch-models"]').trigger("click");
     await flushPromises();
@@ -166,7 +250,7 @@ describe("Add cloud model: fetch models (same call for preset and custom)", () =
   it("keyless local preset may fetch without a key (sends null)", async () => {
     const w = await mountPanel();
     await openAdd(w);
-    await w.get('[data-testid="preset-select"]').setValue("ollama");
+    await pickPreset(w, "ollama");
     await w.get('[data-testid="fetch-models"]').trigger("click");
     await flushPromises();
     expect(probeCalls()[0]!.body).toEqual({ base_url: "http://localhost:11434/v1", api_key: null });
@@ -176,7 +260,7 @@ describe("Add cloud model: fetch models (same call for preset and custom)", () =
     probeResponse = { ok: false, status: 401, error: "HTTP 401", models: [] };
     const w = await mountPanel();
     await openAdd(w);
-    await w.get('[data-testid="preset-select"]').setValue("deepseek");
+    await pickPreset(w, "deepseek");
     await w.get('[data-testid="api-key"]').setValue("bad");
     await w.get('[data-testid="fetch-models"]').trigger("click");
     await flushPromises();

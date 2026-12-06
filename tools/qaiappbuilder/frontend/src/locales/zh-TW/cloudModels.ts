@@ -98,6 +98,8 @@ const cloudModels = {
     "僅在需要回傳思考簽章的 Vertex AI 思考模型（如 Gemini）上開啟。",
   title: "雲端模型",
   presetLabel: "服務商預設",
+  presetSearch: "輸入關鍵字搜尋服務商（留空為自訂）",
+  presetNoMatch: "沒有符合的服務商，請選擇「自訂」手動填寫位址。",
   presetCustom: "自訂（手動輸入 URL）",
   presetPick: "選擇服務商...",
   presetGetKey: "取得 API Key",

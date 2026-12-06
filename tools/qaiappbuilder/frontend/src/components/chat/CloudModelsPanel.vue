@@ -444,6 +444,103 @@ function resetFetched(): void {
   fetchedSearch.value = "";
 }
 
+// Combobox (type to filter) in front of ``presetChoice``. The text box shows the picked
+// preset's label; while the user types it is a search over the English and Chinese names.
+const presetOpen = ref(false);
+const presetQuery = ref("");
+const presetTyping = ref(false);
+const presetActive = ref(0);
+
+function presetLabel(p: ProviderPreset): string {
+  return p.name_zh ? `${p.name} · ${p.name_zh}` : p.name;
+}
+
+// Empty when nothing is picked (= Custom) and while the box is focused, so the user can
+// type straight away; the current pick is then shown as the placeholder instead.
+const presetInputText = computed<string>(() => {
+  if (presetTyping.value) return presetQuery.value;
+  const p = selectedPreset.value;
+  return p === undefined ? "" : presetLabel(p);
+});
+
+const presetPlaceholder = computed<string>(() => {
+  const p = selectedPreset.value;
+  return p !== undefined ? presetLabel(p) : t("cloudModels.presetSearch");
+});
+
+/** Presets matching the query (empty query = all), Custom always offered first. */
+const filteredPresets = computed<ProviderPreset[]>(() => {
+  const q = presetTyping.value ? presetQuery.value.trim().toLowerCase() : "";
+  if (q === "") return presets.value;
+  return presets.value.filter((p) =>
+    [p.name, p.name_zh].some((s) => (s ?? "").toLowerCase().includes(q)),
+  );
+});
+
+/** Rows shown in the list: index 0 is the Custom entry, then the filtered presets. */
+const presetRows = computed<Array<ProviderPreset | null>>(() => [null, ...filteredPresets.value]);
+
+function openPresetList(): void {
+  presetOpen.value = true;
+  presetTyping.value = true;
+  presetQuery.value = "";
+  presetActive.value = 0;
+}
+
+function onPresetClick(): void {
+  // Focus already opened it; a later click must not wipe what the user has typed.
+  if (!presetOpen.value) openPresetList();
+}
+
+function onPresetInput(ev: Event): void {
+  presetTyping.value = true;
+  presetQuery.value = (ev.target as HTMLInputElement).value;
+  presetOpen.value = true;
+  // First real match is highlighted so Enter picks it; Custom stays reachable with Up.
+  presetActive.value = filteredPresets.value.length > 0 ? 1 : 0;
+}
+
+function choosePreset(p: ProviderPreset | null): void {
+  presetChoice.value = p === null ? CUSTOM_PRESET : p.id;
+  presetTyping.value = false;
+  presetQuery.value = "";
+  presetOpen.value = false;
+  onPresetChange();
+}
+
+function closePresetList(): void {
+  presetOpen.value = false;
+  presetTyping.value = false;
+  presetQuery.value = "";
+}
+
+function onPresetKeydown(ev: KeyboardEvent): void {
+  const n = presetRows.value.length;
+  if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    if (!presetOpen.value) openPresetList();
+    else presetActive.value = (presetActive.value + 1) % n;
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    if (!presetOpen.value) openPresetList();
+    else presetActive.value = (presetActive.value - 1 + n) % n;
+  } else if (ev.key === "Enter") {
+    if (presetOpen.value) {
+      ev.preventDefault();
+      choosePreset(presetRows.value[presetActive.value] ?? null);
+    }
+  } else if (ev.key === "Escape" && presetOpen.value) {
+    // Close the list only; the panel-level Escape handler must not also close the panel.
+    ev.stopPropagation();
+    closePresetList();
+  }
+}
+
+function onPresetBlur(): void {
+  // Rows use @mousedown.prevent, so a click never blurs first; this only fires on Tab / click-away.
+  closePresetList();
+}
+
 function onPresetChange(): void {
   resetFetched();
   const p = selectedPreset.value;
@@ -1072,17 +1169,43 @@ function onGlobalKeydown(event: KeyboardEvent): void {
                Base URL / API Key inputs and the same "Fetch models" probe below. -->
           <div v-if="!editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.presetLabel") }}</label>
-            <select
-              v-model="presetChoice"
-              class="config-input"
-              data-testid="preset-select"
-              @change="onPresetChange"
-            >
-              <option :value="CUSTOM_PRESET">{{ t("cloudModels.presetCustom") }}</option>
-              <option v-for="p in presets" :key="p.id" :value="p.id">
-                {{ p.name_zh ? `${p.name} · ${p.name_zh}` : p.name }}
-              </option>
-            </select>
+            <div class="preset-combo">
+              <input
+                :value="presetInputText"
+                class="config-input"
+                data-testid="preset-select"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="presetOpen"
+                :placeholder="presetPlaceholder"
+                autocomplete="off"
+                @focus="openPresetList"
+                @click="onPresetClick"
+                @input="onPresetInput"
+                @keydown="onPresetKeydown"
+                @blur="onPresetBlur"
+              />
+              <div v-if="presetOpen" class="preset-combo-list" data-testid="preset-list" role="listbox">
+                <div
+                  v-for="(row, i) in presetRows"
+                  :key="row === null ? CUSTOM_PRESET : row.id"
+                  class="preset-combo-row"
+                  :class="{
+                    active: i === presetActive,
+                    selected: (row === null ? CUSTOM_PRESET : row.id) === presetChoice,
+                  }"
+                  role="option"
+                  :data-testid="row === null ? 'preset-option-custom' : `preset-option-${row.id}`"
+                  @mousedown.prevent="choosePreset(row)"
+                  @mousemove="presetActive = i"
+                >
+                  {{ row === null ? t("cloudModels.presetCustom") : presetLabel(row) }}
+                </div>
+                <div v-if="filteredPresets.length === 0" class="preset-combo-empty" data-testid="preset-empty">
+                  {{ t("cloudModels.presetNoMatch") }}
+                </div>
+              </div>
+            </div>
             <div v-if="selectedPreset" class="config-comment">
               <a
                 v-if="selectedPreset.api_key_url"
@@ -1361,6 +1484,36 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
+.preset-combo {
+  position: relative;
+}
+.preset-combo-list {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg-elevated, var(--bg-secondary, #1e1e2a));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.preset-combo-row {
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.preset-combo-row.active {
+  background: var(--accent-bg, rgba(124, 92, 255, 0.25));
+}
+.preset-combo-row.selected {
+  font-weight: 600;
+}
+.preset-combo-empty {
+  padding: 6px 10px;
+  color: var(--text-secondary);
+}
 .fetched-model-row {
   user-select: none;
   border-left: 3px solid transparent;
