@@ -73,6 +73,7 @@ from qai.chat.domain.message import (
     SYSTEM_NOTICE_KIND_SUBAGENT,
     SYSTEM_NOTICE_META_DEDUP_KEY,
     SYSTEM_NOTICE_META_KIND,
+    SYSTEM_NOTICE_META_OWNER_AGENT_ID,
     SYSTEM_NOTICE_META_SOURCE_ID,
     Message,
 )
@@ -287,6 +288,8 @@ class BackgroundJobDispatcher:
             source_id=ev.subagent_id,
             content_text=summary,
             model_hint=None,
+            # A sub-agent's completion is always reported to the main agent.
+            owner_agent_id="main",
         )
 
     # ------------------------------------------------------------------
@@ -345,6 +348,8 @@ class BackgroundJobDispatcher:
             source_id=info.id,
             content_text=summary,
             model_hint=None,
+            # Addressed to whoever started the process.
+            owner_agent_id=getattr(info, "owner_agent_id", "main") or "main",
         )
 
     async def _register_bg_job(self, info: Any) -> None:
@@ -469,6 +474,7 @@ class BackgroundJobDispatcher:
         source_id: str,
         content_text: str,
         model_hint: str | None,
+        owner_agent_id: str = "main",
     ) -> None:
         # Wait-suppression — the main agent already picked up this
         # completion synchronously via ``sub_agent(wait)`` /
@@ -539,6 +545,7 @@ class BackgroundJobDispatcher:
                 dedup_key=dedup_key,
                 kind=kind,
                 source_id=source_id,
+                owner_agent_id=owner_agent_id,
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning(
@@ -890,6 +897,7 @@ def _build_system_notice(
     dedup_key: str,
     kind: str,
     source_id: str,
+    owner_agent_id: str = "main",
 ) -> Message:
     """Construct a frozen :class:`Message` for a background-job notice."""
     from qai.chat.domain.ids import MessageId  # local — avoid cycle
@@ -903,6 +911,7 @@ def _build_system_notice(
             SYSTEM_NOTICE_META_DEDUP_KEY: dedup_key,
             SYSTEM_NOTICE_META_KIND: kind,
             SYSTEM_NOTICE_META_SOURCE_ID: source_id,
+            SYSTEM_NOTICE_META_OWNER_AGENT_ID: owner_agent_id,
         },
     )
 

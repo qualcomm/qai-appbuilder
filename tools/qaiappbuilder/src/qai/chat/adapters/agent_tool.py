@@ -608,6 +608,7 @@ class AgentToolHandler:
         "_abort_registry",
         "_budget_tracker",
         "_clock",
+        "_stop_owned_processes",
         "_compaction_engine",
         "_compress_threshold_ratio",
         "_compressor",
@@ -741,6 +742,14 @@ class AgentToolHandler:
         task_usage_ledger: "TaskUsageLedger | None" = None,
     ) -> None:
         self._task_ledger = task_usage_ledger
+        # Late-bound by the composition root once the background-process
+        # manager exists (it is built AFTER chat). ``async (conversation_id,
+        # subagent_id) -> list[str]`` stops the live processes that sub-agent
+        # started and returns a short label per stopped process. ``None``
+        # (legacy / unit stubs) → nothing is cleaned up, as before.
+        self._stop_owned_processes: (
+            Callable[[str, str], Awaitable[list[str]]] | None
+        ) = None
         self._llm = llm
         self._tool_executor = tool_executor
         self._max_rounds = max_rounds
@@ -1387,6 +1396,27 @@ class AgentToolHandler:
                 try:
                     self._task_ledger.end_subagent(task_id, _abort_id)
                 except Exception:  # noqa: BLE001
+                    pass
+            # Whatever this sub-agent left running must not outlive it: stop the
+            # background processes it started (every exit path — normal, error,
+            # cancel). Shielded so a cancellation being unwound cannot skip it.
+            if self._stop_owned_processes is not None and _abort_id:
+                try:
+                    _stopped = await asyncio.shield(
+                        self._stop_owned_processes(
+                            request.conversation_id.value, _abort_id
+                        )
+                    )
+                    if _stopped:
+                        _log.info(
+                            "chat.agent_tool.owned_processes_stopped",
+                            subagent_id=_abort_id,
+                            count=len(_stopped),
+                            processes=_stopped,
+                        )
+                except Exception:  # noqa: BLE001 — cleanup never masks the unwind
+                    # (``CancelledError`` is a BaseException: it is deliberately
+                    # NOT swallowed here, so a cancel keeps propagating.)
                     pass
             if self._abort_registry is not None and _abort_id is not None:
                 try:
@@ -4573,11 +4603,20 @@ class AgentToolHandler:
                 return f"[guardrail_blocked] {verdict.reason}"
 
         # Dispatch to the real tool registry.
+        # A sub-agent's tool call names the sub-agent as its owner so anything
+        # it starts (a background process) can be attributed to it and cleaned
+        # up when its loop ends. ``current_subagent_id`` is ``None`` only for
+        # a repo-less legacy/stub run; that falls back to the main-agent id.
         request = ToolInvocationRequest(
             tab_id=tab_id,
             conversation_id=conversation_id,
             tool_name=tool_name,
             arguments=arguments,
+            agent_id=(
+                current_subagent_id.value
+                if current_subagent_id is not None
+                else "main"
+            ),
         )
 
         # L3 — streaming exec (父子统一 with the takeover path): when the caller

@@ -495,6 +495,13 @@ class Container:
             )
         except Exception:  # noqa: BLE001 — never block startup
             pass
+        # A sub-agent's background processes must not outlive it: late-bind the
+        # cleanup callback onto the agent handler (the manager is built after
+        # chat, so it cannot be passed to the constructor).
+        try:
+            _wire_subagent_process_cleanup(self.chat, self.background_process.manager)
+        except Exception:  # noqa: BLE001 — never block startup
+            pass
         # ``computer`` desktop-control platform module — wired right after
         # ``background_process`` (same phase-2 tail slot). The controller is
         # lazy (per conversation owner), so no worker subprocess spawns at
@@ -1196,6 +1203,9 @@ class _StreamingToolInvocationBridge:
                     getattr(getattr(request, "tab_id", None), "value", "")
                     or ""
                 ),
+                # Which agent issued this exec ("main" or a sub-agent id): a
+                # command handed to the background manager is owned by it.
+                agent_id=str(getattr(request, "agent_id", "") or "main"),
                 call_log=call_log,
             )
         try:
@@ -1228,9 +1238,14 @@ class _StreamingToolInvocationBridge:
         # the per-turn soft-steer context from the tab-keyed registry.
         # Empty string / absent → auto-background stays off (safe default).
         tab_id_value: str = "",
+        agent_id: str = "main",
         call_log: Any = None,
     ):
         """Legacy streaming exec via ``stream_exec`` (no injected runner).
+
+        ``agent_id`` is the agent that issued this exec; it becomes the
+        ``owner_agent_id`` of the process if the command is handed to the
+        background-process manager.
 
         Runs the command un-isolated through the OS shell.  Seeded with the
         V1 ``exec`` env (PortableGit PATH + venv ``Scripts`` +
@@ -1491,6 +1506,7 @@ class _StreamingToolInvocationBridge:
                                 command=command,
                                 cwd=cwd or "",
                                 description=None,
+                                owner_agent_id=agent_id,
                             )
                             _adopted = True
                             _adopted_bgp_id = _info.id
@@ -1943,6 +1959,29 @@ def _compose_streaming_exec_output(
         if diag:
             parts.append(diag.lstrip("\n"))
     return "\n".join(parts)
+
+
+def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
+    """Give the agent handler a way to stop what a sub-agent left running.
+
+    The background-process manager is built AFTER chat (see
+    ``Container._build_contexts``), so the handler cannot take it as a
+    constructor argument; this late-binds a closure instead. The chat layer
+    only ever sees ``async (conversation_id, subagent_id) -> list[str]`` — it
+    never imports ``qai.platform.background_process``.
+    """
+    uc = getattr(chat, "stream_chat_use_case", None)
+    handler = getattr(uc, "_agent_event_stream", None)
+    if handler is None or not hasattr(handler, "_stop_owned_processes"):
+        return
+
+    async def _stop_owned(conversation_id: str, subagent_id: str) -> list[str]:
+        stopped = await manager.stop_owner(conversation_id, subagent_id)
+        return [
+            f"{info.id} ({info.description or info.command})" for info in stopped
+        ]
+
+    handler._stop_owned_processes = _stop_owned
 
 
 def _wire_streaming_exec_into_chat(

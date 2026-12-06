@@ -99,6 +99,7 @@ from qai.platform.background_process.id import new_bgp_id
 from qai.platform.background_process.ports import (
     BackgroundProcessManagerPort,
     Info,
+    MAIN_AGENT_ID,
     Logs,
     ManagerError,
     Ready,
@@ -602,6 +603,38 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
                     "stop_session terminate failed id=%s", active.info.id
                 )
 
+    async def stop_owner(
+        self, session_id: str, owner_agent_id: str
+    ) -> list[Info]:
+        """Terminate the live processes ``owner_agent_id`` started in ``session_id``.
+
+        Used when an agent's loop ends: whatever it left running must not
+        outlive it. Only NON-terminal records are touched, and the stop is
+        ``silent`` — the owner is gone, so no completion notice is published
+        (it would only wake an agent that has nothing to do with the outcome).
+
+        Returns the :class:`Info` snapshots of the processes that were stopped
+        (taken BEFORE termination, so the caller can name them in a report).
+        """
+        targets = [
+            a
+            for a in list(self._state.processes.values())
+            if a.info.session_id == session_id
+            and a.info.owner_agent_id == owner_agent_id
+            and a.info.status not in TERMINAL_STATUSES
+        ]
+        stopped: list[Info] = []
+        for active in targets:
+            snapshot = _clone_info(active.info)
+            try:
+                await self._terminate(active, remove=True, silent=True)
+                stopped.append(snapshot)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "stop_owner terminate failed id=%s", active.info.id
+                )
+        return stopped
+
     async def adopt(
         self,
         *,
@@ -610,6 +643,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
         command: str,
         cwd: str,
         description: str | None = None,
+        owner_agent_id: str = MAIN_AGENT_ID,
     ) -> Info:
         """M5 auto-background: adopt an already-running subprocess.
 
@@ -677,6 +711,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             extra_env=None,
             shell=None,
             inject_file_guard=False,
+            owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
         )
         info = Info(
             id=process_id,
@@ -695,6 +730,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             signal=None,
             output="",
             time=Time(started=now_ms, updated=now_ms, ended=None),
+            owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
         )
         active = Active(
             info=info,
@@ -1028,6 +1064,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             signal=None,
             output="",
             time=Time(started=now_ms, updated=now_ms, ended=None),
+            owner_agent_id=input.owner_agent_id,
         )
         return Active(
             info=info,
