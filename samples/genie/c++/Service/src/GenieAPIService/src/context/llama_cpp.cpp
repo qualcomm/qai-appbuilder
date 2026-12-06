@@ -2027,12 +2027,6 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     bool draft_free_requested = spec_mode.draft_free;
 
     PrepareHexagonEnvironment();
-#if defined(_WIN32)
-    _putenv_s("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER", "1");
-#else
-    setenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER", "1", 1);
-#endif
-    My_Log{} << "[Env] GGML_OPENCL_ADRENO_USE_LARGE_BUFFER=1 set\n";
 
     if ((speculative_requested || draft_free_requested) &&
         draft_config.spec_type.find("dflash") != std::string::npos &&
@@ -2207,11 +2201,6 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     }
     if (speculative_requested)
     {
-        if (model_config_.is_thinking_model())
-        {
-            arg_strings.insert(arg_strings.end(), {"--reasoning-budget", "3072"});
-        }
-
         fs::path draft_path = fs::path(model_config_.get_model_path()) / draft_config.path;
         arg_strings.insert(arg_strings.end(), {"-md", draft_path.string()});
 
