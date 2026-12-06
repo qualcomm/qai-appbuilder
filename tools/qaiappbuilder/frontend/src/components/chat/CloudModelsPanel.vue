@@ -31,12 +31,15 @@
  * net behaviour (add/edit/clone/delete a cloud model) over the V2 wire
  * shape without needing a new backend endpoint.
  */
-import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import { apiJson } from "@/api";
 import { useToast } from "@/composables/useToast";
 import { useConfirm } from "@/composables/useConfirm";
-import { DEFAULT_CONTEXT_LENGTH, guessContextLength } from "@/utils/modelContextGuess";
+// The model-id -> context-window table lives ONLY in the backend
+// (``qai/chat/domain/model_profiles.py``); the probe endpoint returns a suggested
+// ``context_length`` per model. This constant is just the offline fallback.
+const DEFAULT_CONTEXT_LENGTH = 200_000;
 import ToggleSwitch from "@/components/chat/service-config/ToggleSwitch.vue";
 // Shared help-manual affordance — see components/common/HelpButton.vue.
 // Docs live under `frontend/src/help-content/cloud-models.<locale>.md`.
@@ -119,6 +122,29 @@ interface ModelForm {
 //: fine-grained constraints (min / max / default) are never clobbered when
 //: only the support toggles change.
 type RawParams = Record<string, unknown>;
+
+interface ProviderPreset {
+  id: string;
+  name: string;
+  name_zh: string;
+  region: string;
+  category: string;
+  base_url: string;
+  api_key_url: string;
+  requires_api_key: boolean;
+}
+
+interface ProbedModel {
+  model_id: string;
+  context_length: number;
+}
+
+interface ProbeResponse {
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+  models: ProbedModel[];
+}
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
@@ -378,30 +404,122 @@ function onProviderInputChange(): void {
   }
 }
 
-// ─── Model CRUD (side panel) ─────────────────────────────────────────────────
+// ─── Presets + live model fetch (add form) ──────────────────────────────────────
 
-// Add / clone mode: prefill the context length from the model id until the
-// user types their own value. Edit mode never touches a saved value.
+// Built-in presets carry only endpoint info (no models). Picking one fills the
+// Base URL; "custom" leaves it for the user. Both then use the SAME probe call.
+const CUSTOM_PRESET = "__custom__";
+const presets = ref<ProviderPreset[]>([]);
+const presetChoice = ref<string>(CUSTOM_PRESET);
+const fetchedModels = ref<ProbedModel[]>([]);
+const fetchingModels = ref(false);
+const fetchError = ref("");
+const fetchedSearch = ref("");
+
+const selectedPreset = computed<ProviderPreset | undefined>(() =>
+  presets.value.find((p) => p.id === presetChoice.value),
+);
+
+const visibleFetchedModels = computed<ProbedModel[]>(() => {
+  const q = fetchedSearch.value.trim().toLowerCase();
+  if (q === "") return fetchedModels.value;
+  return fetchedModels.value.filter((m) => m.model_id.toLowerCase().includes(q));
+});
+
+async function fetchPresets(): Promise<void> {
+  try {
+    const res = await apiJson<{ presets: ProviderPreset[] }>(
+      "GET",
+      "/api/model-catalog/presets",
+    );
+    presets.value = res.presets ?? [];
+  } catch {
+    presets.value = []; // presets are a convenience; custom entry still works
+  }
+}
+
+function resetFetched(): void {
+  fetchedModels.value = [];
+  fetchError.value = "";
+  fetchedSearch.value = "";
+}
+
+function onPresetChange(): void {
+  resetFetched();
+  const p = selectedPreset.value;
+  if (p === undefined) return; // custom: keep whatever the user has typed
+  form.value.provider = p.id;
+  form.value.provider_base_url = p.base_url;
+  // A saved provider with the same id already has a key; blank key = keep it.
+}
+
+async function fetchModels(): Promise<void> {
+  fetchError.value = "";
+  const baseUrl = form.value.provider_base_url.trim();
+  if (baseUrl === "") {
+    fetchError.value = t("cloudModels.fetchModelsNeedUrl");
+    return;
+  }
+  const keyOptional = selectedPreset.value?.requires_api_key === false;
+  const typedKey = form.value.provider_api_key.trim();
+  if (typedKey === "" && !keyOptional) {
+    fetchError.value = t("cloudModels.fetchModelsNeedKey");
+    return;
+  }
+  fetchingModels.value = true;
+  try {
+    // Nothing is saved: the key travels in this one request only.
+    const res = await apiJson<ProbeResponse>("POST", "/api/model-catalog/probe", {
+      base_url: baseUrl,
+      api_key: typedKey === "" ? null : typedKey,
+    });
+    if (!res.ok) {
+      fetchedModels.value = [];
+      fetchError.value = t("cloudModels.fetchModelsFailed", {
+        error: res.error ?? `HTTP ${res.status ?? "?"}`,
+      });
+      return;
+    }
+    fetchedModels.value = res.models ?? [];
+    if (fetchedModels.value.length === 0) {
+      fetchError.value = t("cloudModels.fetchModelsEmpty");
+    }
+  } catch (e) {
+    fetchedModels.value = [];
+    fetchError.value = t("cloudModels.fetchModelsFailed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  } finally {
+    fetchingModels.value = false;
+  }
+}
+
+/** Pick a fetched model: fill Model ID / name and the backend-suggested context window. */
+function pickFetchedModel(m: ProbedModel): void {
+  form.value.model_id = m.model_id;
+  if (form.value.name.trim() === "") form.value.name = m.model_id;
+  if (editKey.value === null && !contextLengthTouched.value) {
+    form.value.context_length = m.context_length > 0 ? m.context_length : DEFAULT_CONTEXT_LENGTH;
+  }
+}
+
+// ─── Model CRUD (side panel) ──────────────────────────────────────────────────
+
+// Once the user types their own context length, picking a fetched model no
+// longer overwrites it. Edit mode never touches a saved value.
 const contextLengthTouched = ref(false);
 
 function onContextLengthInput(): void {
   contextLengthTouched.value = true;
 }
 
-watch(
-  () => [form.value.model_id, form.value.api_model_id] as const,
-  ([modelId, apiModelId]) => {
-    if (editKey.value !== null || contextLengthTouched.value) return;
-    form.value.context_length =
-      guessContextLength(apiModelId) ?? guessContextLength(modelId) ?? DEFAULT_CONTEXT_LENGTH;
-  },
-);
-
 function openAddForm(): void {
   formError.value = "";
   showFormKey.value = false;
   editKey.value = null;
   contextLengthTouched.value = false;
+  presetChoice.value = CUSTOM_PRESET;
+  resetFetched();
   form.value = emptyForm();
   formRawParams.value = {};
   panelOpen.value = true;
@@ -443,6 +561,8 @@ function cloneForm(providerId: string, model: CloudModel): void {
   editKey.value = null; // add mode
   // A copied value the source model had set is the user's choice; keep it.
   contextLengthTouched.value = typeof model.context_length === "number";
+  presetChoice.value = CUSTOM_PRESET;
+  resetFetched();
   const prov = findProvider(providerId);
   const rawParams: RawParams =
     model.params !== null && typeof model.params === "object"
@@ -714,6 +834,7 @@ async function confirmDelete(providerId: string, model: CloudModel): Promise<voi
 
 onMounted(() => {
   void fetchProviders();
+  void fetchPresets();
   // V1 parity (app.js:2295-2298): Escape closes the cloud-model side panel.
   window.addEventListener("keydown", onGlobalKeydown);
 });
@@ -947,6 +1068,100 @@ function onGlobalKeydown(event: KeyboardEvent): void {
           ⚠️ {{ formError }}
         </div>
         <div class="cloud-model-side-panel-body">
+          <!-- Step 1 (add mode): pick a built-in provider, or Custom. Both then use the same
+               Base URL / API Key inputs and the same "Fetch models" probe below. -->
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.presetLabel") }}</label>
+            <select
+              v-model="presetChoice"
+              class="config-input"
+              data-testid="preset-select"
+              @change="onPresetChange"
+            >
+              <option :value="CUSTOM_PRESET">{{ t("cloudModels.presetCustom") }}</option>
+              <option v-for="p in presets" :key="p.id" :value="p.id">
+                {{ p.name_zh ? `${p.name} · ${p.name_zh}` : p.name }}
+              </option>
+            </select>
+            <div v-if="selectedPreset" class="config-comment">
+              <a
+                v-if="selectedPreset.api_key_url"
+                :href="selectedPreset.api_key_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ t("cloudModels.presetGetKey") }}</a>
+              <span v-if="!selectedPreset.requires_api_key">{{ t("cloudModels.presetLocalNoKey") }}</span>
+            </div>
+          </div>
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.provider") }}</label>
+            <input
+              v-model="form.provider"
+              class="config-input"
+              list="cloud-model-providers"
+              @change="onProviderInputChange"
+            />
+          </div>
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.providerBaseUrl") }}</label>
+            <input
+              v-model="form.provider_base_url"
+              class="config-input mono"
+              data-testid="base-url"
+            />
+            <div class="config-comment">{{ t("cloudModels.providerBaseUrlDesc") }}</div>
+          </div>
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.providerApiKey") }}</label>
+            <div class="config-input-wrap">
+              <input
+                v-model="form.provider_api_key"
+                :type="showFormKey ? 'text' : 'password'"
+                class="config-input mono"
+                data-testid="api-key"
+                :placeholder="t('cloudModels.apiKeyKeepHint')"
+              />
+              <button type="button" class="config-eye-btn" @click="showFormKey = !showFormKey">
+                {{ showFormKey ? "🙈" : "👁" }}
+              </button>
+            </div>
+          </div>
+          <!-- Step 2 (add mode): fetch the live model list with the values typed above (nothing saved yet). -->
+          <div v-if="!editKey" class="config-field">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              data-testid="fetch-models"
+              :disabled="fetchingModels"
+              @click="fetchModels"
+            >
+              {{ fetchingModels ? t("cloudModels.fetchingModels") : t("cloudModels.fetchModels") }}
+            </button>
+            <div v-if="fetchError !== ''" class="config-comment" style="color:var(--error)" data-testid="fetch-error">
+              {{ fetchError }}
+            </div>
+            <template v-if="fetchedModels.length > 0">
+              <div class="config-comment">{{ t("cloudModels.fetchedModelsCount", { count: fetchedModels.length }) }} · {{ t("cloudModels.fetchedModelsPick") }}</div>
+              <input
+                v-model="fetchedSearch"
+                class="config-input"
+                :placeholder="t('cloudModels.fetchedModelsSearch')"
+              />
+              <div v-if="form.model_id !== ''" class="config-comment" data-testid="fetched-selected">✔ {{ form.model_id }}</div>
+              <div style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;margin-top:6px" data-testid="fetched-models">
+                <div
+                  v-for="m in visibleFetchedModels"
+                  :key="m.model_id"
+                  class="fetched-model-row mono"
+                  :class="{ active: form.model_id === m.model_id }"
+                  style="padding:4px 8px;cursor:pointer"
+                  @click="pickFetchedModel(m)"
+                >
+                  {{ m.model_id }}
+                </div>
+              </div>
+            </template>
+          </div>
           <div class="config-field">
             <label class="config-label">{{ t("cloudModels.modelId") }} <span style="color:var(--error)">*</span></label>
             <input
@@ -975,7 +1190,15 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               class="config-input"
             />
           </div>
-          <div class="config-field">
+          <datalist id="cloud-model-providers">
+            <option
+              v-for="p in knownProviderIds"
+              :key="p"
+              :value="p"
+            />
+          </datalist>
+          <!-- Edit mode keeps the original provider fields (add mode shows them at the top). -->
+          <div v-if="editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.provider") }}</label>
             <input
               v-model="form.provider"
@@ -983,15 +1206,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               list="cloud-model-providers"
               @change="onProviderInputChange"
             />
-            <datalist id="cloud-model-providers">
-              <option
-                v-for="p in knownProviderIds"
-                :key="p"
-                :value="p"
-              />
-            </datalist>
           </div>
-          <div class="config-field">
+          <div v-if="editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.providerBaseUrl") }}</label>
             <input
               v-model="form.provider_base_url"
@@ -1001,7 +1217,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               {{ t("cloudModels.providerBaseUrlDesc") }}
             </div>
           </div>
-          <div class="config-field">
+          <div v-if="editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.providerApiKey") }}</label>
             <div class="config-input-wrap">
               <input
@@ -1145,6 +1361,18 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
+.fetched-model-row {
+  user-select: none;
+  border-left: 3px solid transparent;
+}
+.fetched-model-row:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+.fetched-model-row.active {
+  background: var(--accent-bg, rgba(124, 92, 255, 0.25));
+  border-left-color: var(--accent, #7c5cff);
+  font-weight: 600;
+}
 .cloud-models-empty-hint {
   margin-top: var(--space-1, 4px);
   font-size: var(--text-sm, 0.85rem);
