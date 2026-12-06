@@ -56,7 +56,9 @@ async def _exec_then_background(manager, tmp_path: Path):
     )
     token = _CTX_VAR.set(ctx)
     try:
-        cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        script = tmp_path / "sleep30.py"
+        script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+        cmd = f"{sys.executable} {script}"
         return await asyncio.wait_for(
             tool_exec({"command": cmd, "cwd": str(tmp_path), "shell": "cmd"}, file_guard=_AllowAll()),
             timeout=20,
@@ -97,3 +99,21 @@ def test_the_caller_is_scoped_to_the_call() -> None:
     with set_tool_caller("S", "C"):
         assert get_tool_caller() == ("S", "C")
     assert get_tool_caller() is None
+
+
+async def test_the_backgrounded_receipt_tells_a_subagent_to_wait_if_it_depends_on_the_job(
+    manager, tmp_path: Path
+) -> None:
+    """The one-shot receipt and the streaming one (apps/api/di.py) must say the same thing."""
+    from pathlib import Path as _P
+
+    with set_tool_caller("SUBAGENT1", CONV):
+        result = await _exec_then_background(manager, tmp_path)
+    text = str(result.get("message") or result.get("stdout") or result)
+    for must in ("background_process wait", "stopped"):
+        assert must in text, text
+
+    # the streaming twin lives in the composition root; keep its wording in step
+    di_src = (_P(__file__).resolve().parents[4] / "apps" / "api" / "di.py").read_text(encoding="utf-8")
+    assert "wait for it with" in di_src and "background_process wait before" in di_src
+    await manager.stop_owner(CONV, "SUBAGENT1")

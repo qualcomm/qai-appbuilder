@@ -1572,7 +1572,11 @@ class _StreamingToolInvocationBridge:
                     f" keeps running. Its result will be delivered to you"
                     f" automatically when it finishes — you do NOT need to"
                     f" poll for it. Handle the new message; do not report this"
-                    f" command as finished or failed, and do not re-run it."
+                    f" command as finished or failed, and do not re-run it. If"
+                    f" you are a sub-agent and your answer depends on this job's"
+                    f" result, wait for it with background_process wait before"
+                    f" you finish: a job still running when you finish is"
+                    f" stopped."
                 )
                 ok = True
             else:

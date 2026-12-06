@@ -222,11 +222,6 @@ class Active:
     publish_handle: asyncio.TimerHandle | None
     ready_event: asyncio.Event
     disposed: bool = False
-    #: Set by :meth:`stop_owner`: the owning agent is gone, so NO further
-    #: ``BackgroundProcessUpdated`` is published for this record (neither the
-    #: ``stopping`` / ``stopped`` transitions nor late output). The state itself
-    #: still advances normally - ``get`` / ``wait`` read memory, not events.
-    muted: bool = False
     # 2026-07-13 (D2-C): wall-clock stamp captured immediately BEFORE
     # ``asyncio.create_subprocess_exec`` so ``_on_exit`` can pass a
     # ``since`` filter to :attr:`native_denial_probe`. Must be an aware
@@ -614,9 +609,14 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
         """Terminate the live processes ``owner_agent_id`` started in ``session_id``.
 
         Used when an agent's loop ends: whatever it left running must not
-        outlive it. Only NON-terminal records are touched, and the stop is
-        ``silent`` — the owner is gone, so no completion notice is published
-        (it would only wake an agent that has nothing to do with the outcome).
+        outlive it. Only NON-terminal records are touched.
+
+        The ``stopping`` / ``stopped`` updates ARE published, deliberately: other
+        subscribers need them to settle (the async-job ledger frees the job's
+        concurrency slot on the terminal update; the UI card leaves "running").
+        ``silent`` only drops the final ``Deleted``. Keeping a stale notice away
+        from an owner that is gone is the notice channel's job (its mailbox is
+        closed), not a reason to hide the event from everyone else.
 
         Returns the :class:`Info` snapshots of the processes that were stopped
         (taken BEFORE termination, so the caller can name them in a report).
@@ -629,15 +629,6 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             and a.info.status not in TERMINAL_STATUSES
         ]
         stopped: list[Info] = []
-        # Mute BEFORE terminating: ``_terminate`` publishes ``stopping`` and the
-        # exit path publishes ``stopped``, and ``silent`` only covers the final
-        # ``Deleted``. Those would reach the dispatcher as a notice for an agent
-        # that has already finished.
-        for active in targets:
-            active.muted = True
-            if active.publish_handle is not None:
-                active.publish_handle.cancel()
-                active.publish_handle = None
 
         async def _stop_one(active: Active) -> Info | None:
             snapshot = _clone_info(active.info)
@@ -1215,7 +1206,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
 
     def _publish_now(self, active: Active) -> None:
         """Publish a BackgroundProcessUpdated synchronously (best-effort)."""
-        if active.disposed or active.muted:
+        if active.disposed:
             return
         scope = self._event_scope(active)
         event = BackgroundProcessUpdated(

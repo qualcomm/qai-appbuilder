@@ -30,6 +30,15 @@ pytestmark = pytest.mark.unit
 CONV = "conv-1"
 
 
+def _sleeper(directory) -> str:
+    """A command that really stays alive on any shell the host auto-selects (no quoting to mangle)."""
+    import sys
+
+    script = directory / "sleep30.py"
+    script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    return f"{sys.executable} {script}"
+
+
 def _info(status: str, *, owner: str, pid_id: str = "bgp_aaa", exit_code: int | None = None) -> Info:
     return Info(
         id=pid_id, session_id=CONV, pid=123, command="python -m http.server", cwd="C:/w",
@@ -338,7 +347,7 @@ async def test_end_to_end_stopping_a_subagents_process_leaves_nothing_in_any_mai
     await d.start()
     try:
         info = await mgr.start(StartInput(
-            session_id=CONV, command=f'"{sys.executable}" -c "import time; time.sleep(30)"',
+            session_id=CONV, command=_sleeper(tmp_path),
             owner_agent_id="SUB1",
         ))
         await asyncio.sleep(0.3)
@@ -379,5 +388,76 @@ async def test_end_to_end_a_process_that_exits_by_itself_reaches_its_owner(tmp_p
         (item,) = inbox.drain("SUB1")
         assert item[0].startswith("bgp")
     finally:
+        await d.stop()
+        await mgr.shutdown()
+
+
+async def test_end_to_end_stopping_a_subagents_process_frees_its_concurrency_slot(tmp_path) -> None:
+    """The stop must still settle the process's job in the async-job ledger.
+
+    A muted stop published no terminal event, so the job registered when the process went
+    ``running`` was never completed: it kept one of the (default 16) shared slots for the life of
+    the server, and the front-end card never left "running".
+    """
+    import asyncio
+    import sys
+
+    from qai.chat.adapters.async_job_manager import AsyncJobManager, AsyncJobStatus
+    from qai.platform.background_process.manager import SubprocessBackgroundProcessManager
+    from qai.platform.background_process.ports import StartInput
+    from qai.platform.events import EventBus
+
+    bus = EventBus()
+    inbox = AgentNoticeInbox()
+    ajm = AsyncJobManager(max_running=1)
+    mgr = SubprocessBackgroundProcessManager(events=bus, data_root=tmp_path)
+    d = BackgroundJobDispatcher(
+        bus=bus, conversations=_Conversations(), coordinator=_Coordinator(),  # type: ignore[arg-type]
+        ids=UlidGenerator(), agent_notice_inbox=inbox, async_job_manager=ajm,
+    )
+
+    class _D(BackgroundJobDispatcher):
+        async def _resolve_bgp_owner(self, session_id: str):  # type: ignore[override]
+            return TabId.of("tab-1"), ConversationId(CONV)
+
+    d = _D(
+        bus=bus, conversations=_Conversations(), coordinator=_Coordinator(),  # type: ignore[arg-type]
+        ids=UlidGenerator(), agent_notice_inbox=inbox, async_job_manager=ajm,
+    )
+    seen: list[str] = []
+
+    async def _spy(envelope) -> None:
+        seen.append(envelope.event.info.status)
+
+    from qai.platform.background_process.events import BackgroundProcessUpdated
+
+    spy = await bus.subscribe(BackgroundProcessUpdated, _spy)
+    await d.start()
+    try:
+        await mgr.start(StartInput(
+            session_id=CONV, command=_sleeper(tmp_path),
+            owner_agent_id="SUB1",
+        ))
+        for _ in range(40):  # wait for the job to be registered (first ``running`` event)
+            if d._bgp_job_ids:  # noqa: SLF001
+                break
+            await asyncio.sleep(0.05)
+        (job_id,) = d._bgp_job_ids.values()  # noqa: SLF001
+        assert ajm.get(job_id).status is AsyncJobStatus.RUNNING
+
+        await mgr.stop_owner(CONV, "SUB1")
+        inbox.close("SUB1")
+        for _ in range(40):
+            if ajm.get(job_id).is_terminal:
+                break
+            await asyncio.sleep(0.05)
+
+        assert ajm.get(job_id).is_terminal, f"slot never released; events seen: {seen}"
+        assert not inbox.has_pending("SUB1")  # and the stale notice still did not queue
+        # the freed slot is usable again
+        again = await ajm.register_job(kind=__import__("qai.chat.adapters.async_job_manager", fromlist=["AsyncJobKind"]).AsyncJobKind.BASH, owner_id=CONV)
+        assert ajm.get(again).status is AsyncJobStatus.RUNNING
+    finally:
+        await spy.unsubscribe()
         await d.stop()
         await mgr.shutdown()

@@ -30,6 +30,10 @@ __all__ = ["AgentNoticeInbox", "format_notice_batch"]
 _MAX_PER_AGENT = 64
 #: Dedup keys remembered across all agents (oldest evicted first).
 _SEEN_MAX = 2048
+#: Closed agents remembered (oldest forgotten first). A run that ended long ago is not
+#: resumed with a stale notice in flight, so forgetting it costs nothing; without a cap
+#: every sub-agent id ever run would stay here for the life of the server.
+_CLOSED_MAX = 4096
 
 
 class AgentNoticeInbox:
@@ -41,7 +45,8 @@ class AgentNoticeInbox:
         self._boxes: dict[str, deque[tuple[str, str, str]]] = {}
         self._seen: OrderedDict[tuple[str, str], None] = OrderedDict()
         #: Agents whose run has ended: they accept nothing (see :meth:`close`).
-        self._closed: set[str] = set()
+        #: Insertion-ordered and capped at :data:`_CLOSED_MAX`.
+        self._closed: OrderedDict[str, None] = OrderedDict()
 
     def post(
         self, agent_id: str, *, dedup_key: str, source_id: str, text: str
@@ -71,6 +76,12 @@ class AgentNoticeInbox:
         wait``): if the completion event beat that call into the mailbox, the same
         result would reach the agent a second time on its next round. The key stays
         in the dedup memory, so it cannot be queued again either.
+
+        Known limit: a notice the agent's loop has ALREADY drained (it is on the wire
+        of the round being sent) cannot be taken back, so a ``wait`` issued in that
+        window can still return a result the agent has just been told. The window is
+        one round boundary wide and the duplicate is harmless (same text), so it is
+        accepted rather than tracked.
         """
         removed = 0
         for agent_id, box in list(self._boxes.items()):
@@ -101,7 +112,10 @@ class AgentNoticeInbox:
         """
         if not agent_id:
             return 0
-        self._closed.add(agent_id)
+        self._closed[agent_id] = None
+        self._closed.move_to_end(agent_id)
+        while len(self._closed) > _CLOSED_MAX:
+            self._closed.popitem(last=False)
         return self.discard(agent_id)
 
     def open(self, agent_id: str) -> None:
@@ -110,7 +124,7 @@ class AgentNoticeInbox:
         Forgets the keys it was sent before, so a NEW process that happens to
         reuse an id is never mistaken for an old delivery.
         """
-        self._closed.discard(agent_id)
+        self._closed.pop(agent_id, None)
         for marker in [m for m in self._seen if m[0] == agent_id]:
             self._seen.pop(marker, None)
 

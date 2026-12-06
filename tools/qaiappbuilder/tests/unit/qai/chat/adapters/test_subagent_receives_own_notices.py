@@ -163,10 +163,10 @@ def _wire(model: _Model, *, inbox: AgentNoticeInbox | None, running: list[str] |
     return bridge, sessions, asked
 
 
-async def _run(bridge: SubAgentBridge) -> str:
+async def _run(bridge: SubAgentBridge, agent_type: str = "explore") -> str:
     handle = await bridge.spawn(
         conv_id="conv-1", parent_depth=0, parent_agent_type=None, tab_id="tab-1",
-        spawn_request=SubAgentSpawnRequest(prompt="look into it", agent_type="explore"),
+        spawn_request=SubAgentSpawnRequest(prompt="look into it", agent_type=agent_type),
     )
     for _ in range(300):
         job = bridge.status(handle.subagent_id)
@@ -303,25 +303,168 @@ async def test_a_short_ack_after_the_reminder_does_not_replace_the_real_conclusi
     assert "FINDINGS: the port is 8000" in result
 
 
-async def test_a_real_followup_answer_is_kept_next_to_the_earlier_conclusion() -> None:
-    first = "Analysis so far: A and B are done."
-    second = "After the process finished: C also passes."
+async def test_a_fuller_answer_after_the_reminder_replaces_the_earlier_conclusion() -> None:
+    """Not concatenated: the parent would read two summaries ("in progress" next to "failed")."""
+    first = "Build is in progress; I will report when it finishes and the numbers are in."
+    second = "The build FAILED: link error in module X. Details: ... " * 3
     model = _TextModel([first, second])
     bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
     sid = await _run(bridge)
     result = await _result_of(bridge, sid)
-    assert "A and B are done" in result and "C also passes" in result
+    assert "link error in module X" in result
+    assert "in progress" not in result  # the stale conclusion is gone, not appended
 
 
-async def test_the_reminder_round_is_not_taken_on_the_last_allowed_round() -> None:
-    """``max_rounds`` reached: a retry would end the loop with no event at all (empty result)."""
-    model = _TextModel(["the final answer"])
+async def test_the_fallback_is_only_for_a_bare_acknowledgement() -> None:
+    from qai.chat.adapters.agent_tool import _is_bare_acknowledgement as ack
+
+    real = "FINDINGS: the port is 8000 and the build passes; details follow. " * 4
+    assert ack("OK, finishing.", real)
+    assert ack("", real)
+    assert not ack("The build FAILED: link error in module X.", "Build is in progress.")  # similar size
+    assert not ack("x" * 200, real)  # long: a real answer however it is worded
+    assert not ack("fine", "")  # nothing earlier to fall back to
+
+
+async def test_an_error_marker_is_never_replaced_by_the_earlier_conclusion() -> None:
+    """If the extended run then FAILS, the parent must see the failure, not the old success."""
+    first = "FINDINGS: everything passes; details follow. " * 4
+
+    class _FailsAfter(_TextModel):
+        async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
+            if n == 2:
+                self.sent.append([])
+                yield StreamFrame.error(
+                    frame_id="x2", sequence=0, code="chat.llm.http_error", message="upstream 500"
+                )
+                return
+            async for fr in super()._frames(n, request):
+                yield fr
+
+    model = _FailsAfter([first])
     bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
-    handler = _HANDLERS[id(bridge)]
-    handler._max_rounds = 1  # noqa: SLF001
     sid = await _run(bridge)
+    job = bridge.status(sid)
+    assert job is not None and job.is_terminal
+    assert "FINDINGS" not in str(job.result_text or "")
+    assert "upstream 500" in str((job.error.message if job.error else "") or job.result_text or "")
+
+def _spy_round_end_decisions(monkeypatch) -> list[tuple[int, bool]]:
+    """Record ``(round_no, retry)`` of every ``on_round_end`` the sub-agent loop answers.
+
+    The kernel ends silently when a retry is requested from the LAST allowed round, and the
+    loop's own fallbacks can mask that in the final result - so assert the DECISION, which is
+    what the guard actually controls.
+    """
+    import qai.chat.application.use_cases._single_agent_turn as kernel
+
+    seen: list[tuple[int, bool]] = []
+    original = kernel.SingleAgentTurnKernel.run
+
+    async def traced(self, **kw):  # noqa: ANN001, ANN202
+        hook = kw["on_round_end"]
+
+        async def wrapped(round_no, end_payload, round_text, tool_calls):  # noqa: ANN001, ANN202
+            decision = await hook(round_no, end_payload, round_text, tool_calls)
+            seen.append((round_no, bool(decision.retry)))
+            return decision
+
+        kw["on_round_end"] = wrapped
+        async for ev in original(self, **kw):
+            yield ev
+
+    monkeypatch.setattr(kernel.SingleAgentTurnKernel, "run", traced)
+    return seen
+
+
+async def test_the_reminder_round_is_not_requested_from_the_last_allowed_round(monkeypatch) -> None:
+    """A retry from the last round makes the kernel end with no terminal event."""
+    seen = _spy_round_end_decisions(monkeypatch)
+    model = _TextModel(["the final answer", "ok"])
+    bridge, _, asked = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
+    _HANDLERS[id(bridge)]._max_rounds = 1  # noqa: SLF001
+    sid = await _run(bridge, "general")  # ``explore`` has its own max_rounds that would win
+    assert seen == [(1, False)], seen
     assert model.calls == 1
     assert "the final answer" in await _result_of(bridge, sid)
+
+
+async def test_the_reminder_round_is_still_requested_when_there_is_room(monkeypatch) -> None:
+    """The guard must not be a blanket disable: with a round to spare the reminder happens."""
+    seen = _spy_round_end_decisions(monkeypatch)
+    model = _TextModel(["the final answer", "ok"])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
+    _HANDLERS[id(bridge)]._max_rounds = 3  # noqa: SLF001
+    await _run(bridge, "general")
+    assert seen[0] == (1, True), seen
+    assert model.calls == 2
+
+async def test_the_empty_reply_retry_is_not_requested_from_the_last_allowed_round(monkeypatch) -> None:
+    """Round 2 (the last) is empty after a tool round: a retry would end the run silently."""
+    seen = _spy_round_end_decisions(monkeypatch)
+
+    class _ToolThenEmpty(_Model):
+        async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
+            self.sent.append(list((request.extra or {}).get("messages") or []))
+            if n == 1:
+                yield StreamFrame.tool_call(
+                    frame_id="t1", sequence=0, tool_name="read", arguments={"path": "a"}
+                )
+            yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=dict(USAGE))
+
+    model = _ToolThenEmpty(["tool"])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox())
+    _HANDLERS[id(bridge)]._max_rounds = 2  # noqa: SLF001
+    await _run(bridge, "general")
+    assert seen[-1] == (2, False), seen
+    assert model.calls == 2
+
+
+async def test_the_empty_reply_retry_is_still_requested_when_there_is_room(monkeypatch) -> None:
+    seen = _spy_round_end_decisions(monkeypatch)
+
+    class _ToolThenEmpty(_Model):
+        async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
+            self.sent.append([])
+            if n == 1:
+                yield StreamFrame.tool_call(
+                    frame_id="t1", sequence=0, tool_name="read", arguments={"path": "a"}
+                )
+            yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=dict(USAGE))
+
+    model = _ToolThenEmpty(["tool"])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox())
+    _HANDLERS[id(bridge)]._max_rounds = 4  # noqa: SLF001
+    await _run(bridge, "general")
+    assert (2, True) in seen, seen
+
+
+async def test_an_incomplete_marker_is_never_replaced_by_the_earlier_conclusion() -> None:
+    """Extended by the reminder, then ran out of rounds: the parent must still be told so.
+
+    Without the guard the short "[sub-agent INCOMPLETE ...]" text counts as a bare
+    acknowledgement and the earlier (long) conclusion replaces it, so the parent reads a
+    finished answer for a run that never finished.
+    """
+
+    class _ExtendThenKeepWorking(_TextModel):
+        async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
+            self.sent.append([])
+            if n == 1:
+                yield StreamFrame.chunk(frame_id="c1", sequence=0, text="Z" * 3000)
+            else:
+                yield StreamFrame.tool_call(
+                    frame_id="t2", sequence=0, tool_name="read", arguments={"path": "a"}
+                )
+            yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=dict(USAGE))
+
+    model = _ExtendThenKeepWorking(["x"])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
+    _HANDLERS[id(bridge)]._max_rounds = 2  # noqa: SLF001
+    sid = await _run(bridge, "general")
+    result = await _result_of(bridge, sid)
+    assert result.startswith("[sub-agent INCOMPLETE"), result[:80]
+    assert "ZZZZZZZZ" not in result
 
 
 async def test_a_finished_run_closes_its_mailbox_so_late_notices_do_not_pile_up_or_leak_into_a_resume() -> None:
@@ -332,3 +475,15 @@ async def test_a_finished_run_closes_its_mailbox_so_late_notices_do_not_pile_up_
     # a process of that run reports after the run settled: nobody is left to read it
     assert not box.post(sid, dedup_key="late", source_id="bgp_9", text="stale")
     assert not box.has_pending(sid)
+
+
+def test_the_closed_set_is_bounded() -> None:
+    import qai.chat.adapters.agent_notice_inbox as mod
+
+    box = AgentNoticeInbox()
+    for i in range(mod._CLOSED_MAX + 50):  # noqa: SLF001
+        box.close(f"agent-{i}")
+    assert len(box._closed) == mod._CLOSED_MAX  # noqa: SLF001
+    # the OLDEST forgot, the newest still refuse
+    assert box.post("agent-0", dedup_key="k", source_id="s", text="x")
+    assert not box.post(f"agent-{mod._CLOSED_MAX + 49}", dedup_key="k", source_id="s", text="x")  # noqa: SLF001

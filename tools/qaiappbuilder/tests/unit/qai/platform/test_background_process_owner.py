@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,19 @@ from qai.platform.events import EventBus
 
 pytestmark = pytest.mark.unit
 
-_SLEEP = f'"{sys.executable}" -c "import time; time.sleep(60)"'
+def _sleeper() -> str:
+    """A command that really stays alive on every shell the host may auto-select.
+
+    ``python -c "import time; ..."`` does NOT: cmd.exe mangles its quoted argument and it is
+    a ParserError in PowerShell, so the "sleeping" process dies within ~200 ms and every
+    "still running" assertion races it. A script file has no quoting to get wrong.
+    """
+    script = Path(tempfile.mkdtemp(prefix="bgp_sleeper_")) / "sleep60.py"
+    script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    return f"{sys.executable} {script}"
+
+
+_SLEEP = _sleeper()
 _CONV = "01CONVERSATIONAAAAAAAAAAAA"
 
 
@@ -109,34 +122,50 @@ async def test_stop_owner_stops_only_that_agents_live_processes(manager) -> None
 
 
 @pytest.mark.asyncio
-async def test_stop_owner_is_silent_no_completion_event(tmp_path: Path) -> None:
-    """The owner is gone, so a completion event would only wake an agent with nothing to do."""
-    from qai.platform.background_process.events import BackgroundProcessUpdated
+async def test_stop_owner_still_publishes_the_terminal_update_but_not_deleted(
+    tmp_path: Path,
+) -> None:
+    """Other subscribers settle on the terminal update (job slot, UI card); ``Deleted`` is dropped.
+
+    Keeping the owner from being told about its own cleanup is the notice mailbox's job (it is
+    closed), NOT a reason to hide the event from everyone: hiding it left the process's job in
+    the async-job ledger RUNNING for good, holding one of the shared concurrency slots.
+    """
+    from qai.platform.background_process.events import (
+        BackgroundProcessDeleted,
+        BackgroundProcessUpdated,
+    )
 
     bus = EventBus()
-    seen: list[str] = []
+    updated: list[str] = []
+    deleted: list[str] = []
 
-    async def _on(envelope) -> None:
-        ev = envelope.event
-        if isinstance(ev, BackgroundProcessUpdated):
-            seen.append(ev.info.status)
+    async def _on_updated(envelope) -> None:
+        updated.append(envelope.event.info.status)
 
-    # ``subscribe`` is a coroutine: without the ``await`` nothing is subscribed, ``seen``
-    # stays empty and this test passes whatever the manager does.
-    sub = await bus.subscribe(BackgroundProcessUpdated, _on)
+    async def _on_deleted(envelope) -> None:
+        deleted.append(envelope.event.process_id)
+
+    # ``subscribe`` is a coroutine: without the ``await`` nothing is subscribed, the lists
+    # stay empty and the test passes whatever the manager does.
+    subs = [
+        await bus.subscribe(BackgroundProcessUpdated, _on_updated),
+        await bus.subscribe(BackgroundProcessDeleted, _on_deleted),
+    ]
     mgr = SubprocessBackgroundProcessManager(events=bus, data_root=tmp_path)
     try:
-        info = await _start(mgr, owner="SUBAGENT1")
+        await _start(mgr, owner="SUBAGENT1")
         await asyncio.sleep(0.2)  # let the debounced "running" publish flush
-        assert seen, "the subscription must be live, or this test proves nothing"
-        seen.clear()
+        assert updated, "the subscription must be live, or this test proves nothing"
+        updated.clear()
         await mgr.stop_owner(_CONV, "SUBAGENT1")
         await asyncio.sleep(0.8)  # longer than the publish debounce window
     finally:
         await mgr.shutdown()
-        await sub.unsubscribe()
-    # Nothing at all - not ``stopping`` and not ``stopped`` either: the owner is gone.
-    assert seen == [], f"unexpected notice(s) for {info.id}: {seen}"
+        for sub in subs:
+            await sub.unsubscribe()
+    assert updated and updated[-1] == "stopped", updated  # the card / job ledger can settle
+    assert deleted == []  # silent: the record is retired without a ``Deleted``
 
 
 @pytest.mark.asyncio
@@ -155,3 +184,31 @@ async def test_stop_owner_ignores_already_finished_processes(manager) -> None:
 @pytest.mark.asyncio
 async def test_stop_owner_with_nothing_running_is_a_noop(manager) -> None:
     assert await manager.stop_owner(_CONV, "NOBODY") == []
+
+
+@pytest.mark.asyncio
+async def test_stop_owner_stops_its_processes_concurrently(tmp_path: Path, monkeypatch) -> None:
+    """Each kill may wait out a grace period; the owner's run is held open until they are all done."""
+    import qai.platform.background_process.manager as mod
+
+    mgr = SubprocessBackgroundProcessManager(events=EventBus(), data_root=tmp_path)
+    try:
+        for _ in range(3):
+            await _start(mgr, owner="SUBAGENT1")
+        await asyncio.sleep(0.2)
+
+        real_kill = mod.kill_module.kill_session
+
+        async def slow_kill(**kw):  # noqa: ANN003, ANN202
+            await asyncio.sleep(0.5)
+            return await real_kill(**kw)
+
+        monkeypatch.setattr(mod.kill_module, "kill_session", slow_kill)
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        stopped = await mgr.stop_owner(_CONV, "SUBAGENT1")
+        elapsed = loop.time() - t0
+        assert len(stopped) == 3
+        assert elapsed < 1.2, f"stops ran one after another ({elapsed:.2f}s for 3 x 0.5s)"
+    finally:
+        await mgr.shutdown()

@@ -275,6 +275,27 @@ def _is_local_model_hint(model_hint: str | None) -> bool:
     )
 
 
+#: A closing reply shorter than this, AND under a third of the conclusion it follows,
+#: is a bare acknowledgement ("ok, finishing"), not a new answer.
+_ACK_MAX_CHARS = 120
+
+
+def _is_bare_acknowledgement(last: str, earlier: str) -> bool:
+    """Is ``last`` just a short sign-off after the real conclusion ``earlier``?
+
+    Used when a finishing sub-agent was given one more round (a live process / an unread
+    notice). Deliberately conservative: when in doubt the LAST round wins, because a fuller
+    answer after waiting is the up-to-date one and keeping the earlier text would show the
+    parent a stale conclusion ("build in progress" next to "build failed").
+    """
+    last, earlier = last.strip(), earlier.strip()
+    if not earlier:
+        return False
+    if not last:
+        return True
+    return len(last) <= _ACK_MAX_CHARS and len(last) * 3 <= len(earlier)
+
+
 def _is_anthropic_family(model_id: str | None) -> bool:
     """Return True when ``model_id`` is a Claude / Anthropic-family model.
 
@@ -3126,7 +3147,11 @@ class AgentToolHandler:
         # ``AgentNoticeInbox``). ``folds`` bounds consecutive end-of-run
         # re-opens caused by late notices; ``hinted`` makes the "you still have
         # processes running" reminder fire once per run.
-        _notice_state = {"folds": 0, "hinted": False, "extended": False}
+        _notice_state: dict[str, Any] = {
+            "folds": 0,
+            "hinted": False,
+            "earlier": "",
+        }
         _MAX_NOTICE_FOLDS = 3
 
         def _own_agent_id() -> str | None:
@@ -3509,6 +3534,11 @@ class AgentToolHandler:
                 and last_tool_round > 0
                 and not _empty_completion_retry_used["used"]
                 and round_no > 1
+                # Not on the last allowed round: the kernel's ``continue`` would end
+                # its loop with no terminal event at all (an empty result).
+                and not (
+                    effective_max_rounds > 0 and round_no >= effective_max_rounds
+                )
             ):
                 _log.info(
                     "chat.subagent.empty_completion_retry",
@@ -3596,13 +3626,15 @@ class AgentToolHandler:
             if not has_pending and not _last_round:
                 _wrapped = await _wrap_up_wire(wire_messages, round_text)
                 if _wrapped is not None:
-                    # What the agent just said IS its conclusion so far. The
-                    # retry round replaces the kernel's wire, and only the LAST
-                    # round's text reaches the caller, so keep this one: a bare
-                    # "ok, finishing" in the next round must not erase it.
+                    # What the agent just said IS its conclusion so far. Remember
+                    # it: only the LAST round's text reaches the caller, and if
+                    # that round turns out to be a bare "ok, finishing" it must not
+                    # erase the real findings. It is NOT appended to the result -
+                    # a fuller answer after the wait replaces it (see the end of
+                    # the run), otherwise the parent reads two summaries that may
+                    # contradict each other.
                     if round_text.strip():
-                        accumulated_text.append(round_text)
-                    _notice_state["extended"] = True
+                        _notice_state["earlier"] = round_text.strip()
                     return RoundEndDecision(retry=True, retry_wire=_wrapped)
             return RoundEndDecision()
 
@@ -3801,14 +3833,19 @@ class AgentToolHandler:
             if part and part.strip():
                 final = part.strip()
                 break
-        # A run held open for one more round (``_wrap_up_wire``) left earlier
-        # conclusions in ``accumulated_text``: keep them, ahead of the last one.
-        # Error / interrupt / incomplete markers are always the only fragment, so
-        # the "did not finish" signal is untouched.
-        if _notice_state["extended"]:
-            kept = [p.strip() for p in accumulated_text if p and p.strip()]
-            if kept:
-                final = "\n\n".join(kept)
+        # A run held open for one more round (``_wrap_up_wire``) said something
+        # before it was extended. The LAST round normally supersedes it (a fuller
+        # answer after the wait); only when the last round is a bare
+        # acknowledgement does the earlier conclusion stand in for it. A run that
+        # ended abnormally (error / interrupt / incomplete marker) is never
+        # touched - that marker is the "did not finish" signal the parent needs.
+        _earlier = _notice_state["earlier"]
+        if (
+            _earlier
+            and not (_end_error or interrupted or _hit_max_rounds)
+            and _is_bare_acknowledgement(final, _earlier)
+        ):
+            final = _earlier
         if not final:
             final = "[sub-agent produced no output]"
 

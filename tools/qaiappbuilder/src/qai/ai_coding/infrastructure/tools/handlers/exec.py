@@ -1442,11 +1442,12 @@ async def _dispatch_exec(
             f"[Backgrounded] {_why}, so it is now job"
             f" {adopted_process_id or 'unknown'} and keeps running. Its"
             f" result will be delivered to you automatically when it"
-            f" finishes — you do NOT need to poll for it. (If you are a"
-            f" sub-agent, a job still running when you finish is stopped.)"
-            f" Handle the new"
+            f" finishes — you do NOT need to poll for it. Handle the new"
             f" message; do not report this command as finished or failed,"
-            f" and do not re-run it.",
+            f" and do not re-run it. If you are a sub-agent and your answer"
+            f" depends on this job's result, wait for it with"
+            f" background_process wait before you finish: a job still"
+            f" running when you finish is stopped.",
             command=command,
             shell=shell,
             stdout=out_text,
