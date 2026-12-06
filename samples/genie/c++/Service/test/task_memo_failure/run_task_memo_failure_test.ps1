@@ -40,6 +40,7 @@ $incArgs = $inc | ForEach-Object { "-I$_" }
 $forced = @("-include", "cstdint", "-include", "cstddef", "-include", "cstring", "-include", "condition_variable", "-include", "mutex")
 
 $builderSource = Join-Path $handler "task_memo_builder.cpp"
+$scanSource = Join-Path $handler "task_memo_doc_scan.cpp"
 $testSource = Join-Path $here "test_task_memo_failure.cpp"
 $fixedSources = @(
     $testSource,
@@ -62,8 +63,12 @@ foreach ($s in $fixedSources) {
     $fixedObjects += $obj
 }
 
-function Link-And-Run([string]$BuilderObject, [string]$Exe, [bool]$Quiet) {
-    & $Gpp @fixedObjects $BuilderObject -static-libgcc -static-libstdc++ -o $Exe
+function Link-And-Run([string]$BuilderObject, [string]$Exe, [bool]$Quiet, [string]$ScanObject = "") {
+    $objects = $fixedObjects
+    if ($ScanObject) {
+        $objects = $fixedObjects | ForEach-Object { if ($_ -like "*task_memo_doc_scan.o") { $ScanObject } else { $_ } }
+    }
+    & $Gpp @objects $BuilderObject -static-libgcc -static-libstdc++ -o $Exe
     if ($LASTEXITCODE -ne 0) { throw "link failed: $Exe" }
     if ($Quiet) {
         & $Exe | Out-Null
@@ -91,21 +96,51 @@ $mutants = @(
     @{ Name = "prefix_matched_anywhere"; Find = 'if (content.compare(pos, strlen(prefix), prefix) == 0)'; Replace = 'if (content.find(prefix) != std::string::npos)' },
     @{ Name = "prefix_ignored_by_looks_like_failure"; Find = "if (HasToolFailurePrefix(content))`r`n            return true;"; Replace = "if (false)`r`n            return true;" },
     @{ Name = "first_line_branch_removed"; Find = 'if (HasToolFailurePrefix(content)) {'; Replace = 'if (false) {' },
-    @{ Name = "first_line_not_clipped"; Find = 'return safe_utf8_truncate(trimmed, 110, "");'; Replace = 'return trimmed;' }
+    @{ Name = "first_line_not_clipped"; Find = 'return safe_utf8_truncate(trimmed, 110, "");'; Replace = 'return trimmed;' },
+    @{ Name = "exec_cache_never_invalidated"; Find = '} else if (!tool_name.empty() && ChangesWorkspace(tool_name)) {'; Replace = '} else if (false) {' },
+    @{ Name = "failed_read_survives_success"; Find = 'task_memo_scan::ClearFailedRead(entry["failed_reads"], read_key);'; Replace = ';' },
+    @{ Name = "escaped_quote_ends_command"; Find = 'if (assistant_content[i] == ''\\'') {'; Replace = 'if (false) {' },
+    @{ Name = "workspace_change_ignored"; Find = 'return changes || !reads;'; Replace = 'return changes;' },
+    @{ Name = "every_tool_changes_workspace"; Find = 'return changes || !reads;'; Replace = 'return true;' },
+    @{ Name = "failure_without_tool_prefix_recorded"; Find = 'else if (HasToolFailurePrefix(m.content)) {'; Replace = 'else if (true) {' },
+    @{ Name = "write_keeps_failed_read"; Find = 'task_memo_scan::ClearFailedRead(entry["failed_reads"], query_path);'; Replace = ';' },
+    @{ Name = "newline_not_separator"; Target = "scan"; Find = 'return c == ''&'' || c == ''|'' || c == '';'' || c == ''\n'' || c == ''\r'';'; Replace = 'return c == ''&'' || c == ''|'' || c == '';'';' },
+    @{ Name = "redirect_target_unchecked"; Target = "scan"; Find = 'if (target != "nul" && target != "/dev/null")'; Replace = 'if (false)' },
+    @{ Name = "backtick_allowed"; Target = "scan"; Find = 'lower.find(''`'') != std::string::npos || '; Replace = '' },
+    @{ Name = "print_without_python"; Target = "scan"; Find = 'IsPythonLauncher(token) && HasPrintCall'; Replace = 'HasPrintCall' },
+    @{ Name = "print_word_boundary_ignored"; Target = "scan"; Find = 'if (!(std::isalnum(static_cast<unsigned char>(before)) || before == ''_'' || before == ''.''))'; Replace = 'if (true)' },
+    @{ Name = "single_quote_separator_allowed"; Target = "scan"; Find = 'if (IsShellSeparator(c) || c == ''<'' || c == ''>'')'; Replace = 'if (false)' },
+    @{ Name = "write_text_marker_missing"; Target = "scan"; Find = '"write_text", '; Replace = '' },
+    @{ Name = "cd_prefix_with_separator_stripped"; Target = "scan"; Find = 'if (c == ''&'' || c == ''|'' || c == '';'' || c == ''<'' || c == ''>'' || c == ''\n'' || c == ''\r'' || c == ''`'' || c == ''$'')'; Replace = 'if (false)' },
+    @{ Name = "failed_path_ref_registered_again"; Target = "scan"; Find = 'already_failed = PathMatches(ref.path, it.key());'; Replace = 'already_failed = false;' },
+    @{ Name = "failed_reads_unbounded"; Target = "scan"; Find = 'while (failed.size() > cap)'; Replace = 'while (false)' }
 )
+
+$originalScan = [IO.File]::ReadAllText($scanSource)
 
 $original = [IO.File]::ReadAllText($builderSource)
 $survivors = @()
 foreach ($mutant in $mutants) {
-    $count = ([regex]::Matches($original, [regex]::Escape($mutant.Find))).Count
+    $isScan = $mutant.Target -eq "scan"
+    $text = if ($isScan) { $originalScan } else { $original }
+    $count = ([regex]::Matches($text, [regex]::Escape($mutant.Find))).Count
     if ($count -ne 1) { throw "mutant $($mutant.Name): pattern matched $count times" }
     $dir = Join-Path $out ("mutant_" + $mutant.Name)
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $mutatedSource = Join-Path $dir "task_memo_builder.cpp"
-    [IO.File]::WriteAllText($mutatedSource, $original.Replace($mutant.Find, $mutant.Replace), (New-Object Text.UTF8Encoding $false))
-    $mutatedObject = Join-Path $dir "task_memo_builder.o"
-    Compile-Object $mutatedSource $mutatedObject
-    $mutantCode = Link-And-Run $mutatedObject (Join-Path $dir "test_task_memo_failure.exe") $true
+    $mutatedText = $text.Replace($mutant.Find, $mutant.Replace)
+    if ($isScan) {
+        $mutatedSource = Join-Path $dir "task_memo_doc_scan.cpp"
+        [IO.File]::WriteAllText($mutatedSource, $mutatedText, (New-Object Text.UTF8Encoding $false))
+        $mutatedScanObject = Join-Path $dir "task_memo_doc_scan.o"
+        Compile-Object $mutatedSource $mutatedScanObject
+        $mutantCode = Link-And-Run $baseObject (Join-Path $dir "test_task_memo_failure.exe") $true $mutatedScanObject
+    } else {
+        $mutatedSource = Join-Path $dir "task_memo_builder.cpp"
+        [IO.File]::WriteAllText($mutatedSource, $mutatedText, (New-Object Text.UTF8Encoding $false))
+        $mutatedObject = Join-Path $dir "task_memo_builder.o"
+        Compile-Object $mutatedSource $mutatedObject
+        $mutantCode = Link-And-Run $mutatedObject (Join-Path $dir "test_task_memo_failure.exe") $true
+    }
     if ($mutantCode -eq 0) {
         $survivors += $mutant.Name
         Write-Host "SURVIVED $($mutant.Name)"

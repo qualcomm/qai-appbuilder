@@ -193,10 +193,14 @@ bool EraseOldestRef(json &pending, bool marked, const std::string &keep = "");
 
 void MakeRoomForMarkedRef(json &pending, const std::string &keep);
 
-void FoldRefs(json &pending, const std::vector<DocRef> &refs, const json &read_files,
+void FoldRefs(json &pending, const std::vector<DocRef> &refs, const json &read_files, const json &failed_reads,
                      const std::string &own_path, size_t cap);
 
 void ClearReadRef(json &pending, const std::string &read_path);
+
+void RecordFailedRead(json &failed, const std::string &read_path, const std::string &failure, size_t cap);
+
+void ClearFailedRead(json &failed, const std::string &read_path);
 
 std::string LastNameOf(const std::string &path);
 
@@ -232,7 +236,7 @@ std::vector<std::string> SplitCommandWords(const std::string &command);
 
 std::string CompactCommand(const std::string &command);
 
-std::string RenderPendingRefs(const json &pending);
+std::string RenderPendingRefs(const json &pending, const json &failed_reads);
 
 bool IsWriteLikeRow(const std::string &row);
 

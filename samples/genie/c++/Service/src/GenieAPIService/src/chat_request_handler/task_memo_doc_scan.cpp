@@ -88,6 +88,122 @@ std::string FirstCommandToken(const std::string &command)
     return Lower(token);
 }
 
+namespace
+{
+std::string StripLeadingCd(const std::string &command)
+{
+    const size_t begin = command.find_first_not_of(" \t");
+    if (begin == std::string::npos || Lower(command.substr(begin, 3)) != "cd ")
+        return command;
+    bool in_quote = false;
+    for (size_t i = begin + 3; i < command.size(); ++i)
+    {
+        const char c = command[i];
+        if (c == '"')
+        {
+            in_quote = !in_quote;
+            continue;
+        }
+        if (in_quote)
+            continue;
+        if (c == '&' && i + 1 < command.size() && command[i + 1] == '&')
+            return Trim(command.substr(i + 2));
+        if (c == '&' || c == '|' || c == ';' || c == '<' || c == '>' || c == '\n' || c == '\r' || c == '`' || c == '$')
+            return command;
+    }
+    return command;
+}
+
+bool IsShellSeparator(char c)
+{
+    return c == '&' || c == '|' || c == ';' || c == '\n' || c == '\r';
+}
+
+bool SplitShellSegments(const std::string &command, std::vector<std::string> &segments)
+{
+    std::string current;
+    bool in_double = false;
+    bool in_single = false;
+    for (size_t i = 0; i < command.size(); ++i)
+    {
+        const char c = command[i];
+        if (in_double)
+        {
+            in_double = c != '"';
+            current += c;
+            continue;
+        }
+        if (in_single)
+        {
+            if (IsShellSeparator(c) || c == '<' || c == '>')
+                return false;
+            in_single = c != '\'';
+            current += c;
+            continue;
+        }
+        if (c == '"' || c == '\'')
+        {
+            in_double = c == '"';
+            in_single = c == '\'';
+            current += c;
+            continue;
+        }
+        if (c == '>')
+        {
+            size_t target_begin = i + 1;
+            while (target_begin < command.size() && command[target_begin] == '>')
+                ++target_begin;
+            if (target_begin < command.size() && command[target_begin] == '&')
+            {
+                current += command.substr(i, target_begin + 1 - i);
+                i = target_begin;
+                continue;
+            }
+            while (target_begin < command.size() && (command[target_begin] == ' ' || command[target_begin] == '\t'))
+                ++target_begin;
+            size_t target_end = target_begin;
+            while (target_end < command.size() && !IsShellSeparator(command[target_end]) &&
+                   command[target_end] != '<' && command[target_end] != '>' && command[target_end] != ' ' &&
+                   command[target_end] != '\t')
+                ++target_end;
+            const std::string target = Lower(command.substr(target_begin, target_end - target_begin));
+            if (target != "nul" && target != "/dev/null")
+                return false;
+            current += command.substr(i, target_end - i);
+            i = target_end - 1;
+            continue;
+        }
+        if (IsShellSeparator(c))
+        {
+            segments.push_back(current);
+            current.clear();
+            continue;
+        }
+        current += c;
+    }
+    if (in_double || in_single)
+        return false;
+    segments.push_back(current);
+    return true;
+}
+
+bool HasPrintCall(const std::string &lower)
+{
+    for (size_t pos = lower.find("print("); pos != std::string::npos; pos = lower.find("print(", pos + 1))
+    {
+        const char before = pos == 0 ? ' ' : lower[pos - 1];
+        if (!(std::isalnum(static_cast<unsigned char>(before)) || before == '_' || before == '.'))
+            return true;
+    }
+    return false;
+}
+
+bool IsPythonLauncher(const std::string &token)
+{
+    return token == "py" || token.rfind("python", 0) == 0;
+}
+}
+
 bool IsIdempotentExecCommand(const std::string &command)
 {
     if (command.empty())
@@ -95,24 +211,40 @@ bool IsIdempotentExecCommand(const std::string &command)
     static const char *kSideEffectMarkers[] = {
         "install", "write(", "writelines", "os.remove", "os.rename", "os.replace",
         "os.mkdir", "os.makedirs", "shutil.", "subprocess.", "del ", "rmdir",
-        "mkdir ", " > ", " >> ", "move ", "copy ", "rename ", "unlink(", "truncate",
+        "mkdir ", "move ", "copy ", "rename ", "unlink(", "truncate",
         "chmod", "chown", "rm ", "kill ", "taskkill", "set-content", "out-file",
-        "new-item", "remove-item", "tee "};
-    const std::string lower = Lower(command);
+        "new-item", "remove-item", "tee ", "write_text", "write_bytes", ".dump(", ".save(",
+        "to_csv(", "to_json(", ".touch(", "symlink", "rmtree", "os.system", "os.popen",
+        "'w'", "\"w\"", "'a'", "\"a\"", "'wb'", "\"wb\"", "'ab'", "\"ab\"", "'w+'", "\"w+\""};
+    const std::string stripped = StripLeadingCd(command);
+    const std::string lower = Lower(stripped);
     for (const char *marker : kSideEffectMarkers)
         if (lower.find(marker) != std::string::npos)
             return false;
-
-    if (lower.find("print(") != std::string::npos || lower.find("print ") != std::string::npos)
-        return true;
+    if (lower.find('`') != std::string::npos || lower.find("$(") != std::string::npos ||
+        lower.find("\\\"") != std::string::npos)
+        return false;
 
     static const char *kReadOnlyCommands[] = {
         "dir", "ls", "type", "cat", "findstr", "grep", "where", "echo", "head", "tail"};
-    const std::string first_token = FirstCommandToken(command);
-    for (const char *c : kReadOnlyCommands)
-        if (first_token == c)
-            return true;
-    return false;
+    std::vector<std::string> segments;
+    if (!SplitShellSegments(stripped, segments))
+        return false;
+    bool any_segment = false;
+    for (const std::string &raw : segments)
+    {
+        const std::string segment = Trim(raw);
+        if (segment.empty())
+            continue;
+        any_segment = true;
+        const std::string token = FirstCommandToken(segment);
+        bool read_only = IsPythonLauncher(token) && HasPrintCall(Lower(segment));
+        for (const char *c : kReadOnlyCommands)
+            read_only = read_only || token == c;
+        if (!read_only)
+            return false;
+    }
+    return any_segment;
 }
 
 std::string NormalizeExecCommandForCache(const std::string &command)
@@ -1078,7 +1210,7 @@ void MakeRoomForMarkedRef(json &pending, const std::string &keep)
     }
 }
 
-void FoldRefs(json &pending, const std::vector<DocRef> &refs, const json &read_files,
+void FoldRefs(json &pending, const std::vector<DocRef> &refs, const json &read_files, const json &failed_reads,
                      const std::string &own_path, size_t cap)
 {
     if (!pending.is_object())
@@ -1086,6 +1218,12 @@ void FoldRefs(json &pending, const std::vector<DocRef> &refs, const json &read_f
     for (const DocRef &ref : refs)
     {
         if (PathMatches(ref.path, own_path))
+            continue;
+        bool already_failed = false;
+        if (failed_reads.is_object())
+            for (auto it = failed_reads.begin(); it != failed_reads.end() && !already_failed; ++it)
+                already_failed = PathMatches(ref.path, it.key());
+        if (already_failed)
             continue;
         auto existing = pending.find(ref.path);
         if (existing != pending.end())
@@ -1123,6 +1261,28 @@ void ClearReadRef(json &pending, const std::string &read_path)
             gone.push_back(it.key());
     for (const std::string &k : gone)
         pending.erase(k);
+}
+
+void RecordFailedRead(json &failed, const std::string &read_path, const std::string &failure, size_t cap)
+{
+    if (!failed.is_object())
+        failed = json::object();
+    ClearFailedRead(failed, read_path);
+    failed[read_path] = ClipHead(failure, 120);
+    while (failed.size() > cap)
+        failed.erase(failed.begin());
+}
+
+void ClearFailedRead(json &failed, const std::string &read_path)
+{
+    if (!failed.is_object())
+        return;
+    std::vector<std::string> gone;
+    for (auto it = failed.begin(); it != failed.end(); ++it)
+        if (PathMatches(it.key(), read_path))
+            gone.push_back(it.key());
+    for (const std::string &k : gone)
+        failed.erase(k);
 }
 
 void TrimSmallBodies(json &read_files, size_t keep)
@@ -1493,24 +1653,32 @@ std::string CompactCommand(const std::string &command)
     return out;
 }
 
-std::string RenderPendingRefs(const json &pending)
+std::string RenderPendingRefs(const json &pending, const json &failed_reads)
 {
-    if (!pending.is_object() || pending.empty())
-        return "";
-    std::string out =
-        "Documents named in what you read that have not been opened yet (state as of the last compaction; "
-        "open one when its step is reached):\n";
-    for (auto it = pending.begin(); it != pending.end(); ++it)
-    {
-        if (!it.value().is_object())
-            continue;
-        const std::string section = it.value().value("section", std::string());
-        const std::string cite = it.value().value("cite", std::string());
-        out += "- " + ClipKeepTail(it.key(), 120) + (section.empty() ? "" : " § " + section);
-        if (!cite.empty())
-            out += " -- \"" + cite + "\"";
-        out += "\n";
-    }
+    std::string unopened;
+    if (pending.is_object())
+        for (auto it = pending.begin(); it != pending.end(); ++it)
+        {
+            if (!it.value().is_object())
+                continue;
+            const std::string section = it.value().value("section", std::string());
+            const std::string cite = it.value().value("cite", std::string());
+            unopened += "- " + ClipKeepTail(it.key(), 120) + (section.empty() ? "" : " § " + section);
+            if (!cite.empty())
+                unopened += " -- \"" + cite + "\"";
+            unopened += "\n";
+        }
+    std::string failed_attempts;
+    if (failed_reads.is_object())
+        for (auto it = failed_reads.begin(); it != failed_reads.end(); ++it)
+            if (it.value().is_string())
+                failed_attempts += "- " + ClipKeepTail(it.key(), 160) + " -> " + it.value().get<std::string>() + "\n";
+    std::string out;
+    if (!unopened.empty())
+        out += "Documents named in what you read that have not been opened yet (state as of the last compaction; "
+               "open one when its step is reached):\n" + unopened;
+    if (!failed_attempts.empty())
+        out += "Paths whose last open attempt failed (the reason follows each path; fix the cause or the path before retrying):\n" + failed_attempts;
     return out;
 }
 

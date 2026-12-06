@@ -168,6 +168,7 @@ namespace {
     constexpr size_t kMaxCommandResourceKeyChars = 120;
 
     constexpr size_t kMaxPendingRefs = 3;
+    constexpr size_t kMaxFailedReads = 3;
     constexpr size_t kMaxRecoveryEpisodes = 8;
     constexpr size_t kMaxExecCacheEntries = 10;
     constexpr size_t kMaxRecoveryAttempts = 6;
@@ -644,6 +645,40 @@ namespace {
         return lower.find("read") != std::string::npos && lower.find("exec") == std::string::npos;
     }
 
+    bool ChangesWorkspace(const std::string& tool_name) {
+        static const char* kReadVerbs[] = {
+            "read", "get", "list", "search", "find", "grep", "glob", "fetch", "view", "show", "stat",
+            "query", "describe", "inspect", "lookup", "ls", "cat", "head", "tail"};
+        static const char* kChangeVerbs[] = {
+            "exec", "run", "bash", "shell", "write", "edit", "patch", "create", "delete", "remove", "move",
+            "rename", "save", "mkdir", "apply", "update", "insert", "replace", "append", "install", "copy",
+            "kill"};
+        bool reads = false;
+        bool changes = false;
+        std::string token;
+        char previous = ' ';
+        auto flush = [&]() {
+            for (const char* verb : kReadVerbs)
+                reads = reads || token.rfind(verb, 0) == 0;
+            for (const char* verb : kChangeVerbs)
+                changes = changes || token.rfind(verb, 0) == 0;
+            token.clear();
+        };
+        for (char c : tool_name) {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            if (!std::isalnum(uc)) {
+                flush();
+            } else {
+                if (std::isupper(uc) && std::islower(static_cast<unsigned char>(previous)))
+                    flush();
+                token += static_cast<char>(std::tolower(uc));
+            }
+            previous = c;
+        }
+        flush();
+        return changes || !reads;
+    }
+
     bool ExtractToolNameAndSearchFrom(const std::string& assistant_content, std::string& name_out, size_t& search_from_out) {
         size_t name_pos = assistant_content.find("to=functions.");
         if (name_pos != std::string::npos) {
@@ -700,7 +735,17 @@ namespace {
                 continue;
             size_t colon = assistant_content.find(':', kp);
             size_t q1 = (colon == std::string::npos) ? std::string::npos : assistant_content.find('"', colon + 1);
-            size_t q2 = (q1 == std::string::npos) ? std::string::npos : assistant_content.find('"', q1 + 1);
+            size_t q2 = std::string::npos;
+            for (size_t i = (q1 == std::string::npos) ? assistant_content.size() : q1 + 1; i < assistant_content.size(); ++i) {
+                if (assistant_content[i] == '\\') {
+                    ++i;
+                    continue;
+                }
+                if (assistant_content[i] == '"') {
+                    q2 = i;
+                    break;
+                }
+            }
             if (q1 != std::string::npos && q2 != std::string::npos)
                 return assistant_content.substr(q1 + 1, q2 - q1 - 1);
         }
@@ -1182,6 +1227,8 @@ json TaskMemoBuilder::BuildRuleLayer(
         entry["read_files"] = json::object();
     if (!entry.contains("pending_refs") || !entry["pending_refs"].is_object())
         entry["pending_refs"] = json::object();
+    if (!entry.contains("failed_reads") || !entry["failed_reads"].is_object())
+        entry["failed_reads"] = json::object();
     if (!entry.contains("_episode_attempts") || !entry["_episode_attempts"].is_array())
         entry["_episode_attempts"] = json::array();
 
@@ -1314,15 +1361,17 @@ json TaskMemoBuilder::BuildRuleLayer(
                 entry["last_success"][tool] = ReplaceInvalidUtf8(safe_utf8_truncate(FullToolCall(call_content), kMaxLastSuccessChars, "..."));
                 CapObjectSize(entry["last_success"], 6);
             }
-            if (!failed && !binary) {
-                const std::string idempotent_cmd = ExtractIdempotentExecCommandImpl(call_content);
-                if (!idempotent_cmd.empty()) {
+            const std::string idempotent_cmd = ExtractIdempotentExecCommandImpl(call_content);
+            if (!idempotent_cmd.empty()) {
+                if (!failed && !binary) {
                     const std::string cache_key = safe_utf8_truncate(idempotent_cmd, kMaxCommandResourceKeyChars, "...");
                     if (!entry.contains("exec_cache") || !entry["exec_cache"].is_object())
                         entry["exec_cache"] = json::object();
                     entry["exec_cache"][cache_key] = ReplaceInvalidUtf8(preview);
                     CapObjectSize(entry["exec_cache"], kMaxExecCacheEntries);
                 }
+            } else if (!tool_name.empty() && ChangesWorkspace(tool_name)) {
+                entry.erase("exec_cache");
             }
 
             if (!failed && !call.empty() && !reads_content) {
@@ -1354,8 +1403,11 @@ json TaskMemoBuilder::BuildRuleLayer(
                 if (!query_path.empty()) {
                     const std::string lower_tool = task_memo_scan::Lower(tool_name);
                     if (query_path.rfind("cmd:", 0) != 0 &&
-                        (lower_tool.find("write") != std::string::npos || lower_tool.find("edit") != std::string::npos))
+                        (lower_tool.find("write") != std::string::npos || lower_tool.find("edit") != std::string::npos)) {
                         task_memo_scan::DropBodyForPath(entry["read_files"], query_path);
+                        if (!failed)
+                            task_memo_scan::ClearFailedRead(entry["failed_reads"], query_path);
+                    }
                     if (!entry.contains("tried_queries") || !entry["tried_queries"].is_object())
                         entry["tried_queries"] = json::object();
                     json& bucket = entry["tried_queries"][query_path];
@@ -1413,9 +1465,10 @@ json TaskMemoBuilder::BuildRuleLayer(
                             entry["read_files"][read_key].value("_touch_count", (size_t) 0) + 1;
                         task_memo_scan::FoldPage(entry["read_files"][read_key], page.text, page.first);
                         task_memo_scan::ClearReadRef(entry["pending_refs"], read_key);
+                        task_memo_scan::ClearFailedRead(entry["failed_reads"], read_key);
                         const json pending_before = entry["pending_refs"];
                         task_memo_scan::FoldRefs(entry["pending_refs"], task_memo_scan::ExtractDocRefs(page.text, 4, 160),
-                                                 entry["read_files"], read_key, kMaxPendingRefs);
+                                                 entry["read_files"], entry["failed_reads"], read_key, kMaxPendingRefs);
                         for (auto pit = pending_before.begin(); pit != pending_before.end(); ++pit) {
                             if (!entry["pending_refs"].contains(pit.key()))
                                 My_Log{My_Log::Level::kInfo} << "[TaskMemo] Pending ref evicted: path=" << pit.key()
@@ -1426,6 +1479,16 @@ json TaskMemoBuilder::BuildRuleLayer(
                         }
                         task_memo_scan::EvictReadFilesByValue(entry["read_files"], kMaxItemsPerField);
                         task_memo_scan::TrimSmallBodies(entry["read_files"], task_memo_scan::kMaxSmallBodies);
+                    } else if (!read_path.empty()) {
+                        const std::string failed_key = StripRangeSuffix(read_path);
+                        if (!failed) {
+                            task_memo_scan::ClearFailedRead(entry["failed_reads"], failed_key);
+                        } else if (HasToolFailurePrefix(m.content)) {
+                            const std::string failure_line = FirstFailureLineImpl(m.content);
+                            task_memo_scan::RecordFailedRead(entry["failed_reads"], failed_key,
+                                                             failure_line.empty() ? preview : failure_line, kMaxFailedReads);
+                            task_memo_scan::ClearReadRef(entry["pending_refs"], failed_key);
+                        }
                     }
                     if (!entry.contains("hard_rules") || !entry["hard_rules"].is_array())
                         entry["hard_rules"] = json::array();
@@ -1690,7 +1753,7 @@ TaskMemoBuilder::UpdateResult TaskMemoBuilder::Update(const json& raw_messages,
             model_entry["_next_page_id"] = entry["_next_page_id"];
 
             model_entry["read_files"] = entry["read_files"];
-            for (const char* k : {"hard_rules", "_hard_rule_src", "_hard_rule_files", "pending_refs", "artifacts", "last_success", "exec_cache", "tried_queries", "tried_queries_count", "recovery_ledger", "_episode_active", "_episode_attempt_count", "_episode_attempts"})
+            for (const char* k : {"hard_rules", "_hard_rule_src", "_hard_rule_files", "pending_refs", "failed_reads", "artifacts", "last_success", "exec_cache", "tried_queries", "tried_queries_count", "recovery_ledger", "_episode_active", "_episode_attempt_count", "_episode_attempts"})
                 if (entry.contains(k))
                     model_entry[k] = entry[k];
 
@@ -1866,8 +1929,10 @@ std::string TaskMemoBuilder::Render(const json& entry, size_t max_chars)
     if (entry.contains("read_files") && entry["read_files"].is_object() && !entry["read_files"].empty())
         read_files_block = RenderReadFilesBlock(entry["read_files"], max_chars > 0 ? max_chars * 9 / 40 : 2200);
 
-    const std::string pending_refs_block =
-        entry.contains("pending_refs") ? task_memo_scan::RenderPendingRefs(entry["pending_refs"]) : std::string();
+    const json no_entries = json::object();
+    const std::string pending_refs_block = task_memo_scan::RenderPendingRefs(
+        entry.contains("pending_refs") ? entry["pending_refs"] : no_entries,
+        entry.contains("failed_reads") ? entry["failed_reads"] : no_entries);
 
     std::string tried_queries_block;
     if (entry.contains("tried_queries") && entry["tried_queries"].is_object() && !entry["tried_queries"].empty()) {
@@ -1908,7 +1973,7 @@ std::string TaskMemoBuilder::Render(const json& entry, size_t max_chars)
     if (entry.contains("exec_cache") && entry["exec_cache"].is_object()
             && !entry["exec_cache"].empty()) {
         std::ostringstream oss;
-        oss << "Idempotent read-only commands already known (reuse the result instead of re-running):\n";
+        oss << "Idempotent read-only commands already known (state as of the last compaction; reuse the result instead of re-running unless something you ran since could have changed it):\n";
         for (auto it = entry["exec_cache"].begin(); it != entry["exec_cache"].end(); ++it)
             if (it.value().is_string())
                 oss << "- " << it.key() << " -> " << it.value().get<std::string>() << "\n";
