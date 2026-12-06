@@ -97,6 +97,22 @@ const cloudModels = {
   paramThoughtSigHint:
     "仅在需要回传思考签名的 Vertex AI 思考模型（如 Gemini）上开启。",
   title: "云端模型",
+  presetLabel: "服务商预设",
+  presetSearch: "输入关键字搜索服务商（留空为自定义）",
+  presetNoMatch: "没有匹配的服务商，请选择“自定义”手动填写地址。",
+  presetCustom: "自定义（手动输入 URL）",
+  presetPick: "选择服务商...",
+  presetGetKey: "获取 API Key",
+  presetLocalNoKey: "本地服务，无需 API Key。",
+  fetchModels: "获取模型列表",
+  fetchingModels: "获取中...",
+  fetchModelsNeedUrl: "请先填写 Base URL。",
+  fetchModelsNeedKey: "请先填写 API Key。",
+  fetchModelsFailed: "获取模型失败：{error}。仍可手动输入 Model ID。",
+  fetchModelsEmpty: "该地址未返回任何模型，请手动输入 Model ID。",
+  fetchedModelsCount: "共 {count} 个可用模型",
+  fetchedModelsSearch: "搜索模型...",
+  fetchedModelsPick: "选择一个模型以填入 Model ID",
   unpin: "取消置顶",
 };
 

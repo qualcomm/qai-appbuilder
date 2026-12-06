@@ -23,6 +23,7 @@ const PROVIDERS = {
           { model_id: "qai-service::qwen3.7-max", name: "Qwen3.7 Max", params: { temperature: { supported: false } } },
           { model_id: "qai-service::deepseek-v3", name: "DeepSeek V3" },
           { model_id: "qai-service::qwq-32b", name: "QwQ 32B" },
+          { model_id: "qai-service::pinned-body", name: "Pinned Body", params: { extra_body: { reasoning_effort: "none" } } },
         ],
       },
     },
@@ -86,6 +87,17 @@ describe("Supported Parameters", () => {
   it("hides thinking for non-Qwen and thinking-only models", async () => {
     expect(paramNames(await openEditor("DeepSeek V3"))).toEqual(["max_tokens"]);
     expect(paramNames(await openEditor("QwQ 32B"))).toEqual(["max_tokens"]);
+  });
+
+  it("has no extra-request-params input, and a stored params.extra_body survives an edit untouched", async () => {
+    const w = await openEditor("Pinned Body");
+    expect(w.find('[data-testid="cloud-model-param-extra-body"]').exists()).toBe(false);
+    await w.get(".cloud-model-side-panel-footer .btn-primary").trigger("click");
+    await flushPromises();
+    const put = calls.find((c) => c.method === "PUT")!;
+    type Body = { config: { models: Array<{ model_id: string; params?: Record<string, unknown> }> } };
+    const m = (put.body as Body).config.models.find((x) => x.model_id === "qai-service::pinned-body")!;
+    expect(m.params).toEqual({ extra_body: { reasoning_effort: "none" } });
   });
 
   it("saving with thinking off stores params.thinking.enabled=false and keeps hidden values", async () => {

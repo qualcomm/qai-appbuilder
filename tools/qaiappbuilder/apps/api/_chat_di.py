@@ -1464,6 +1464,13 @@ def build_chat_services(container: Container) -> ChatServices:
         local_stream_factory=_local_stream_factory,
         query_stream_factory=_query_stream_factory,
         family_max_tokens_overrides=family_max_tokens_overrides,
+        # Persist per-model wire quirks the transport learns (e.g. a gateway that
+        # needs reasoning_effort=none with tools) onto the model's saved config.
+        persist_model_param=(
+            getattr(_provider_lookup, "persist_model_param", None)
+            if _provider_lookup is not None
+            else None
+        ),
         # Forward the configured cloud stream base timeout so per-provider
         # transports built by ``_transport_for`` use the SAME (long, idle-gap)
         # read window as ``default_llm`` instead of falling back to the

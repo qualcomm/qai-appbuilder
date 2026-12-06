@@ -102,18 +102,54 @@ class HttpProviderProbe:
 
 
 def _extract_model_ids(payload_text: str) -> tuple[str, ...]:
-    """Best-effort parse of an OpenAI-style ``/v1/models`` body."""
+    """Best-effort parse of a ``/v1/models`` body.
+
+    Two shapes are understood:
+
+    * standard OpenAI: ``{"data": [{"id": "..."}, ...]}``;
+    * QGenie: ``{"models": [{"name": [alias, ...], "model_name": "...",
+      "capabilities": ["chat", ...], "model_type": {...}}]}`` -- every alias of
+      a chat-capable, tool-supporting model is a usable model id.
+    """
     try:
         payload = json.loads(payload_text)
     except (json.JSONDecodeError, ValueError):
         return ()
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, list):
+    if not isinstance(payload, dict):
         return ()
+    data = payload.get("data")
+    if isinstance(data, list):
+        ids: list[str] = []
+        for item in data:
+            if isinstance(item, dict):
+                mid = item.get("id") or item.get("model")
+                if isinstance(mid, str) and mid:
+                    ids.append(mid)
+        return tuple(ids)
+    models = payload.get("models")
+    if isinstance(models, list):
+        return _extract_qgenie_model_ids(models)
+    return ()
+
+
+def _extract_qgenie_model_ids(models: list) -> tuple[str, ...]:
+    seen: set[str] = set()
     ids: list[str] = []
-    for item in data:
-        if isinstance(item, dict):
-            mid = item.get("id") or item.get("model")
-            if isinstance(mid, str) and mid:
-                ids.append(mid)
-    return tuple(ids)
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        caps = m.get("capabilities") or []
+        mtype = m.get("model_type")
+        mtype = mtype if isinstance(mtype, dict) else {}
+        is_chat = "chat" in caps or bool(mtype.get("is_chat", False))
+        tool_ok = bool(mtype.get("is_tool_supported", True))
+        if not is_chat or not tool_ok:
+            continue
+        names = m.get("name") or []
+        if isinstance(names, str):
+            names = [names]
+        for alias in names:
+            if isinstance(alias, str) and alias and alias not in seen:
+                seen.add(alias)
+                ids.append(alias)
+    return tuple(sorted(ids))
