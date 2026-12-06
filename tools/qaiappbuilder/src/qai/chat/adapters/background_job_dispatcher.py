@@ -168,6 +168,7 @@ class BackgroundJobDispatcher:
     """
 
     __slots__ = (
+        "_agent_notice_inbox",
         "_async_job_manager",
         "_bgp_job_ids",
         "_bus",
@@ -182,6 +183,7 @@ class BackgroundJobDispatcher:
         "_suppressed",
         "_tab_resolver",
         "_tab_sessions",
+        "_task_ledger",
         "_write_queue",
     )
 
@@ -200,8 +202,16 @@ class BackgroundJobDispatcher:
         async_job_manager: Any = None,
         write_queue: Any = None,
         tab_sessions: Any = None,
+        agent_notice_inbox: Any = None,
+        task_ledger: Any = None,
     ) -> None:
         self._bus = bus
+        # Per-user-task ledger: lets a process's completion follow-up be booked
+        # to the task that started it. ``None`` (unit stubs) -> not attributed.
+        self._task_ledger = task_ledger
+        # Mailbox for notices addressed to a SUB-agent (a process it started).
+        # ``None`` (unit stubs) -> every notice takes the main-agent path.
+        self._agent_notice_inbox = agent_notice_inbox
         self._conversations = conversations
         self._coordinator = coordinator
         self._ids = ids
@@ -308,6 +318,7 @@ class BackgroundJobDispatcher:
             # CONVERSATION id, which needs the tab→conv resolution this
             # dispatcher already owns.
             if info.status == "running":
+                await self._bind_bg_task(info)
                 await self._register_bg_job(info)
             return
         dispatched_key = f"bgp:{info.id}:{info.status}"
@@ -327,7 +338,22 @@ class BackgroundJobDispatcher:
         # bail out (non-chat session / no active conv), but a registered job
         # must always reach a terminal state or it would hold an admission
         # slot and keep ``has_pending_work`` true forever.
+        await self._bind_bg_task(info)
         await self._complete_bg_job(info)
+
+        # A process a SUB-agent started reports to that sub-agent's mailbox. It
+        # needs neither the conversation nor a live tab (the mailbox is keyed by
+        # agent), and it must never wake the shared tab for work that is not the
+        # main agent's - so this is decided BEFORE the tab / conversation lookup.
+        owner = getattr(info, "owner_agent_id", "main") or "main"
+        if owner != "main" and self._agent_notice_inbox is not None:
+            self._post_to_agent_inbox(
+                owner_agent_id=owner,
+                dedup_key=dispatched_key,
+                source_id=info.id,
+                content_text=_format_bg_summary(info),
+            )
+            return
 
         resolved = await self._resolve_bgp_owner(info.session_id)
         if resolved is None:
@@ -351,6 +377,64 @@ class BackgroundJobDispatcher:
             # Addressed to whoever started the process.
             owner_agent_id=getattr(info, "owner_agent_id", "main") or "main",
         )
+
+    def _post_to_agent_inbox(
+        self,
+        *,
+        owner_agent_id: str,
+        dedup_key: str,
+        source_id: str,
+        content_text: str,
+    ) -> None:
+        """Put a notice in a sub-agent's mailbox (never the conversation).
+
+        Honours wait-suppression: a result the agent already collected with
+        ``background_process wait`` is not delivered a second time.
+        """
+        if dedup_key in self._suppressed:
+            _log.info(
+                "bg_dispatcher.suppressed_by_wait",
+                dedup_key=dedup_key,
+                owner_agent_id=owner_agent_id,
+            )
+            return
+        queued = self._agent_notice_inbox.post(
+            owner_agent_id,
+            dedup_key=dedup_key,
+            source_id=source_id,
+            text=content_text,
+        )
+        _log.info(
+            "bg_dispatcher.routed_to_agent_inbox",
+            dedup_key=dedup_key,
+            owner_agent_id=owner_agent_id,
+            queued=queued,
+        )
+
+    async def _bind_bg_task(self, info: Any) -> None:
+        """Record which user task started this process (first sighting only).
+
+        Called while the process is still young, so "the task in flight" is the
+        one that started it: a sub-agent's own task, else the conversation's
+        latest. Best-effort bookkeeping - never breaks the pipeline.
+        """
+        ledger = self._task_ledger
+        if ledger is None:
+            return
+        try:
+            owner = getattr(info, "owner_agent_id", "main") or "main"
+            task_id = (
+                ledger.task_for_subagent(owner)
+                if owner != "main"
+                else ledger.latest_task(info.session_id)
+            )
+            ledger.bind_process(info.id, task_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "bg_dispatcher.bind_task_failed",
+                process_id=getattr(info, "id", None),
+                error=type(exc).__name__,
+            )
 
     async def _register_bg_job(self, info: Any) -> None:
         """Mirror a newly-running background process into the job ledger.
@@ -488,6 +572,7 @@ class BackgroundJobDispatcher:
                 tab_id=str(tab_id),
             )
             return
+
 
         # 1. Load the conversation aggregate.
         try:

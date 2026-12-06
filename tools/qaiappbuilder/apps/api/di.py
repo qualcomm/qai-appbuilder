@@ -1983,6 +1983,18 @@ def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
 
     handler._stop_owned_processes = _stop_owned
 
+    async def _list_owned(conversation_id: str, subagent_id: str) -> list[str]:
+        infos = await manager.list(session_id=conversation_id)
+        return [
+            f"{info.id} ({info.description or info.command})"
+            for info in infos
+            if info.owner_agent_id == subagent_id
+            and info.status not in ("exited", "failed", "stopped")
+        ]
+
+    if hasattr(handler, "_list_owned_processes"):
+        handler._list_owned_processes = _list_owned
+
 
 def _wire_streaming_exec_into_chat(
     *, chat: ChatServices, container: Container | None = None

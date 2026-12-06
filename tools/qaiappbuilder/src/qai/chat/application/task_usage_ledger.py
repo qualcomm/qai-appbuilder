@@ -156,6 +156,21 @@ class TaskUsageLedger:
     def task_for_subagent(self, subagent_id: str | None) -> str | None:
         return self._task_by_subagent.get(subagent_id) if subagent_id else None
 
+    def bind_process(self, process_id: str | None, task_id: str | None) -> bool:
+        """Remember which task a background process was started for.
+
+        A process's completion notice later opens a follow-up turn; that turn
+        looks the task up here (:meth:`task_for_subagent` reads the same map,
+        keyed by the notice's source id) so it is booked to the ORIGINAL task
+        instead of opening a new one. First binding wins.
+        """
+        if not process_id or not self.has_task(task_id):
+            return False
+        if process_id in self._task_by_subagent:
+            return False
+        self._task_by_subagent[process_id] = task_id  # type: ignore[assignment]
+        return True
+
     def begin_subagent(
         self, task_id: str | None, subagent_id: str, name: str | None
     ) -> None:

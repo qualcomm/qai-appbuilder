@@ -148,7 +148,9 @@ from qai.chat.domain.ids import (
 from qai.chat.domain.message import Message
 from qai.chat.domain.model_profiles import get_context_limit, get_model_profile
 from qai.chat.domain.stream_frame import StreamFrame, StreamFrameType
+from qai.chat.adapters.agent_notice_inbox import format_notice_batch
 from qai.chat.application.use_cases._streaming_helpers import (
+    SYSTEM_NOTICE_WIRE_PREFIX as _SYSTEM_NOTICE_WIRE_PREFIX,
     classify_error_frame as _classify_error_frame,
     rebuild_history_wire_messages as _rebuild_history_wire_messages,
     repair_orphan_tool_messages as _repair_orphan_tool_messages,
@@ -609,6 +611,8 @@ class AgentToolHandler:
         "_budget_tracker",
         "_clock",
         "_stop_owned_processes",
+        "_list_owned_processes",
+        "_notice_inbox",
         "_compaction_engine",
         "_compress_threshold_ratio",
         "_compressor",
@@ -750,6 +754,15 @@ class AgentToolHandler:
         self._stop_owned_processes: (
             Callable[[str, str], Awaitable[list[str]]] | None
         ) = None
+        # Late-bound the same way: ``async (conversation_id, subagent_id) ->
+        # list[str]`` labels of the processes that sub-agent still has RUNNING.
+        self._list_owned_processes: (
+            Callable[[str, str], Awaitable[list[str]]] | None
+        ) = None
+        # Mailbox the dispatcher posts this sub-agent's background-process
+        # notices into (shared instance, wired at the composition root).
+        # ``None`` (legacy / unit stubs) -> the sub-agent receives none, as before.
+        self._notice_inbox: Any | None = None
         self._llm = llm
         self._tool_executor = tool_executor
         self._max_rounds = max_rounds
@@ -3094,6 +3107,79 @@ class AgentToolHandler:
         _last_tool_round_holder: dict[str, int] = {"round": 0}
         _empty_completion_retry_used = {"used": False}
         _no_progress_break = {"triggered": False}
+        # Background-process notices addressed to THIS sub-agent (see
+        # ``AgentNoticeInbox``). ``folds`` bounds consecutive end-of-run
+        # re-opens caused by late notices; ``hinted`` makes the "you still have
+        # processes running" reminder fire once per run.
+        _notice_state = {"folds": 0, "hinted": False}
+        _MAX_NOTICE_FOLDS = 3
+
+        def _own_agent_id() -> str | None:
+            return session.id.value if session is not None else None
+
+        async def _inject_own_notices(round_no: int) -> list[str]:
+            """Notices for this agent, as one ``user`` turn for the next round."""
+            box, me = self._notice_inbox, _own_agent_id()
+            if box is None or me is None:
+                return []
+            items = box.drain(me)
+            if not items:
+                return []
+            return [
+                format_notice_batch(items, prefix=_SYSTEM_NOTICE_WIRE_PREFIX)
+            ]
+
+        async def _wrap_up_wire(
+            wire: list[dict[str, Any]], round_text: str
+        ) -> list[dict[str, Any]] | None:
+            """Wire for one more round when the agent is about to finish early.
+
+            Two reasons to hold the run open, both about work this agent itself
+            started: a notice that has arrived but was not yet read, and (once)
+            a process still running that the agent may be counting on.
+            """
+            box, me = self._notice_inbox, _own_agent_id()
+            if me is None:
+                return None
+            add: str | None = None
+            if (
+                box is not None
+                and box.has_pending(me)
+                and _notice_state["folds"] < _MAX_NOTICE_FOLDS
+            ):
+                add = (await _inject_own_notices(0) or [None])[0]
+                if add is not None:
+                    _notice_state["folds"] += 1
+            if (
+                add is None
+                and not _notice_state["hinted"]
+                and self._list_owned_processes is not None
+            ):
+                try:
+                    running = await self._list_owned_processes(
+                        conversation_id.value, me
+                    )
+                except Exception:  # noqa: BLE001 - a hint is never worth a failure
+                    running = []
+                if running:
+                    _notice_state["hinted"] = True
+                    add = (
+                        _SYSTEM_NOTICE_WIRE_PREFIX
+                        + "You are about to finish, but these background "
+                        "processes you started are still running: "
+                        + "; ".join(running)
+                        + ". Their results are delivered to you automatically "
+                        "when they end; they are stopped when you finish. If "
+                        "your answer depends on them, wait for them "
+                        "(background_process wait); otherwise finish now."
+                    )
+            if add is None:
+                return None
+            out = list(wire)
+            if round_text.strip():
+                out.append({"role": "assistant", "content": round_text})
+            out.append({"role": "user", "content": add})
+            return out
         # Per-conversation token-budget (max_budget_tokens) sub-agent state.
         # ``triggered`` flips once a completed sub-agent round pushes the PARENT
         # conversation's shared pool at/over the cap; the loop then stops before
@@ -3484,6 +3570,12 @@ class AgentToolHandler:
                             "需求或换个说法让我重试。)_"
                         ),
                     )
+            # A finishing round (no tool calls) while this agent still has
+            # unread notices / live processes of its own: keep the run open.
+            if not has_pending:
+                _wrapped = await _wrap_up_wire(wire_messages, round_text)
+                if _wrapped is not None:
+                    return RoundEndDecision(retry=True, retry_wire=_wrapped)
             return RoundEndDecision()
 
         # Drive the kernel and adapt neutral events → ``subagent_*`` dicts.
@@ -3514,6 +3606,7 @@ class AgentToolHandler:
                 on_round_open=_on_round_open,
                 on_round_end=_on_round_end,
                 compact_hook=_compact_hook,
+                inject_hook=_inject_own_notices,
             ):
                 if isinstance(ev, KernelRoundStarted):
                     rounds_done = ev.round_no
