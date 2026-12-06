@@ -414,20 +414,24 @@ class BackgroundJobDispatcher:
     async def _bind_bg_task(self, info: Any) -> None:
         """Record which user task started this process (first sighting only).
 
-        Called while the process is still young, so "the task in flight" is the
-        one that started it: a sub-agent's own task, else the conversation's
-        latest. Best-effort bookkeeping - never breaks the pipeline.
+        A sub-agent's process belongs to that sub-agent's task. The main agent's
+        belongs to the task in flight WHEN IT STARTED (``info.time.started``), not
+        the latest one now: a process that exited before its ``running`` state was
+        ever observed is first seen here at its terminal event, by which time the
+        user may have opened a newer task. Best-effort - never breaks the pipeline.
         """
         ledger = self._task_ledger
         if ledger is None:
             return
         try:
             owner = getattr(info, "owner_agent_id", "main") or "main"
-            task_id = (
-                ledger.task_for_subagent(owner)
-                if owner != "main"
-                else ledger.latest_task(info.session_id)
-            )
+            started = getattr(getattr(info, "time", None), "started", None)
+            if owner != "main":
+                task_id = ledger.task_for_subagent(owner)
+            elif isinstance(started, int):
+                task_id = ledger.task_at(info.session_id, started)
+            else:
+                task_id = ledger.latest_task(info.session_id)
             ledger.bind_process(info.id, task_id)
         except Exception as exc:  # noqa: BLE001
             _log.warning(
@@ -538,6 +542,11 @@ class BackgroundJobDispatcher:
         (``done`` / ``error`` / ``interrupted`` for sub-agent;
         ``exited`` / ``failed`` / ``stopped`` for exec) — extra
         entries are harmless and evicted by the LRU."""
+        # A sub-agent's notice may already sit in its mailbox (the exit event can
+        # beat the ``wait`` that returns the same result): take it back out, or
+        # the agent reads that result twice.
+        if self._agent_notice_inbox is not None:
+            self._agent_notice_inbox.retract(dedup_key)
         if dedup_key in self._suppressed:
             self._suppressed.move_to_end(dedup_key)
             return

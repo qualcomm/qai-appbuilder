@@ -119,6 +119,32 @@ _CTX_VAR: contextvars.ContextVar[TurnSoftSteerCtx | None] = contextvars.ContextV
 )
 
 
+#: Which agent is making the CURRENT tool call (``"main"`` or a sub-agent id) and
+#: which conversation it runs in. A tool in another bounded context (exec) reads it
+#: when it hands a child process to the background-process manager, so the process
+#: is attributed to - and stopped with - the agent that started it. The tool's own
+#: ``args`` carry neither, and ``TurnSoftSteerCtx`` is per TURN, shared by the main
+#: agent and every sub-agent it spawns, so it cannot say who is calling.
+_CALLER_VAR: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "qai.tool_caller", default=None,
+)
+
+
+def get_tool_caller() -> tuple[str, str] | None:
+    """``(agent_id, conversation_id)`` of the running tool call, or ``None``."""
+    return _CALLER_VAR.get()
+
+
+@contextlib.contextmanager
+def set_tool_caller(agent_id: str, conversation_id: str):
+    """Publish who is calling for the duration of one tool call."""
+    token = _CALLER_VAR.set((agent_id or "main", conversation_id or ""))
+    try:
+        yield
+    finally:
+        _CALLER_VAR.reset(token)
+
+
 def get_turn_soft_steer_ctx() -> TurnSoftSteerCtx | None:
     """Return the current turn's soft-steer context, or ``None`` when unset."""
     return _CTX_VAR.get()

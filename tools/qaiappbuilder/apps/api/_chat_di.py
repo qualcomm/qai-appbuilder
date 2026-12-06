@@ -2784,6 +2784,10 @@ def build_chat_services(container: Container) -> ChatServices:
 
     if agent_handler is not None:
         agent_handler._notice_inbox = agent_notice_inbox
+    else:
+        # No handler => no sub-agents run, so there is nothing to deliver to; say so
+        # rather than leaving the dispatcher's mailbox silently unread.
+        _log.warning("chat.di.agent_notice_inbox_not_wired")
     background_job_dispatcher = BackgroundJobDispatcher(
         agent_notice_inbox=agent_notice_inbox,
         task_ledger=task_usage_ledger,

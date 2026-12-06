@@ -248,3 +248,136 @@ async def test_an_unknown_notice_source_still_opens_a_fresh_task() -> None:
         SimpleNamespace(_task_ledger=led), conv=conv, request=request, user_msg=anchor, started_ms=1,
     )
     assert request.extra["_task_id"] == "u-new" and led.has_task("u-new")
+
+
+# ------------------------------------------------------------------ review follow-ups
+async def test_a_process_that_died_before_it_was_seen_running_binds_to_the_task_at_its_start() -> None:
+    """First sighting is its terminal event; a NEWER task must not steal it."""
+    led = TaskUsageLedger()
+    led.open_task("T1", conversation_id=CONV, started_ms=0, model=None)
+    led.open_task("T2", conversation_id=CONV, started_ms=500, model=None)  # opened after the start
+    d, _, _ = _make(with_tab=True, inbox=AgentNoticeInbox(), ledger=led)
+    # _info() starts the process at t=1ms: T1 was the task in flight, T2 did not exist yet.
+    await _terminal(d, _info("failed", owner="main", exit_code=1))
+    assert led.task_for_subagent("bgp_aaa") == "T1"
+
+
+def test_ledger_task_at_picks_the_latest_task_started_at_or_before() -> None:
+    led = TaskUsageLedger()
+    led.open_task("A", conversation_id="c", started_ms=10, model=None)
+    led.open_task("B", conversation_id="c", started_ms=20, model=None)
+    led.open_task("X", conversation_id="other", started_ms=15, model=None)
+    assert led.task_at("c", 5) is None
+    assert led.task_at("c", 10) == "A" and led.task_at("c", 19) == "A"
+    assert led.task_at("c", 20) == "B" and led.task_at("c", 10**9) == "B"
+    assert led.task_at("nobody", 99) is None
+
+
+async def test_a_result_collected_with_wait_is_taken_back_out_of_the_mailbox() -> None:
+    """The exit event beat the ``wait`` call into the mailbox: the agent must not read it twice."""
+    inbox = AgentNoticeInbox()
+    d, _, _ = _make(with_tab=True, inbox=inbox, ledger=None)
+    await _terminal(d, _info("failed", owner="SUB1", exit_code=1))
+    assert inbox.has_pending("SUB1")
+    d.mark_delivered("bgp:bgp_aaa:failed")  # what the wait tool does
+    assert inbox.drain("SUB1") == []
+
+
+async def test_wait_before_the_event_suppresses_it_as_before() -> None:
+    inbox = AgentNoticeInbox()
+    d, _, _ = _make(with_tab=True, inbox=inbox, ledger=None)
+    d.mark_delivered("bgp:bgp_aaa:failed")
+    await _terminal(d, _info("failed", owner="SUB1", exit_code=1))
+    assert inbox.drain("SUB1") == []
+
+
+def test_a_closed_mailbox_drops_what_is_queued_and_refuses_the_rest() -> None:
+    box = AgentNoticeInbox()
+    box.post("S", dedup_key="a", source_id="s", text="x")
+    assert box.close("S") == 1
+    assert not box.post("S", dedup_key="b", source_id="s", text="late")  # run is over
+    assert box.drain("S") == [] and not box.has_pending("S")
+    assert box.post("OTHER", dedup_key="c", source_id="s", text="fine")  # others unaffected
+
+
+def test_a_resumed_agent_gets_a_clean_open_mailbox() -> None:
+    box = AgentNoticeInbox()
+    box.post("S", dedup_key="same", source_id="s", text="old")
+    box.close("S")
+    box.open("S")
+    # accepts again, and a reused key from the previous run is not mistaken for a duplicate
+    assert box.post("S", dedup_key="same", source_id="s", text="new")
+    assert box.drain("S") == [("s", "new")]
+
+
+def test_retract_removes_only_the_matching_notice() -> None:
+    box = AgentNoticeInbox()
+    box.post("S", dedup_key="a", source_id="1", text="one")
+    box.post("S", dedup_key="b", source_id="2", text="two")
+    assert box.retract("a") == 1
+    assert box.drain("S") == [("2", "two")]
+    assert box.retract("nope") == 0
+
+
+async def test_end_to_end_stopping_a_subagents_process_leaves_nothing_in_any_mailbox(tmp_path) -> None:
+    """Real manager + real bus + real dispatcher: the stop events must not reach a mailbox."""
+    import asyncio
+    import sys
+
+    from qai.platform.background_process.manager import SubprocessBackgroundProcessManager
+    from qai.platform.background_process.ports import StartInput
+    from qai.platform.events import EventBus
+
+    bus = EventBus()
+    inbox = AgentNoticeInbox()
+    mgr = SubprocessBackgroundProcessManager(events=bus, data_root=tmp_path)
+    d = BackgroundJobDispatcher(
+        bus=bus, conversations=_Conversations(), coordinator=_Coordinator(),  # type: ignore[arg-type]
+        ids=UlidGenerator(), agent_notice_inbox=inbox,
+    )
+    await d.start()
+    try:
+        info = await mgr.start(StartInput(
+            session_id=CONV, command=f'"{sys.executable}" -c "import time; time.sleep(30)"',
+            owner_agent_id="SUB1",
+        ))
+        await asyncio.sleep(0.3)
+        await mgr.stop_owner(CONV, "SUB1")   # the sub-agent's run ended
+        inbox.close("SUB1")                   # ... and its mailbox with it
+        await asyncio.sleep(1.0)              # let every published event reach the dispatcher
+        assert not inbox.has_pending("SUB1"), info.id
+    finally:
+        await d.stop()
+        await mgr.shutdown()
+
+
+async def test_end_to_end_a_process_that_exits_by_itself_reaches_its_owner(tmp_path) -> None:
+    import asyncio
+    import sys
+
+    from qai.platform.background_process.manager import SubprocessBackgroundProcessManager
+    from qai.platform.background_process.ports import StartInput
+    from qai.platform.events import EventBus
+
+    bus = EventBus()
+    inbox = AgentNoticeInbox()
+    mgr = SubprocessBackgroundProcessManager(events=bus, data_root=tmp_path)
+    d = BackgroundJobDispatcher(
+        bus=bus, conversations=_Conversations(), coordinator=_Coordinator(),  # type: ignore[arg-type]
+        ids=UlidGenerator(), agent_notice_inbox=inbox,
+    )
+    await d.start()
+    try:
+        await mgr.start(StartInput(
+            session_id=CONV, command=f'"{sys.executable}" -c "import sys; sys.exit(3)"',
+            owner_agent_id="SUB1",
+        ))
+        for _ in range(60):
+            if inbox.has_pending("SUB1"):
+                break
+            await asyncio.sleep(0.1)
+        (item,) = inbox.drain("SUB1")
+        assert item[0].startswith("bgp")
+    finally:
+        await d.stop()
+        await mgr.shutdown()

@@ -153,6 +153,21 @@ class TaskUsageLedger:
     def latest_task(self, conversation_id: str) -> str | None:
         return self._latest_by_conv.get(conversation_id)
 
+    def task_at(self, conversation_id: str, at_ms: int) -> str | None:
+        """The conversation's task that was in flight at ``at_ms``.
+
+        The latest task STARTED at or before that instant. For a process that
+        was only observed after it ended: by then a newer task may have opened,
+        and "the latest task now" would book the process to the wrong one.
+        """
+        best: _Task | None = None
+        for task in self._tasks.values():
+            if task.conversation_id != conversation_id or task.started_ms > at_ms:
+                continue
+            if best is None or task.started_ms >= best.started_ms:
+                best = task
+        return best.task_id if best is not None else None
+
     def task_for_subagent(self, subagent_id: str | None) -> str | None:
         return self._task_by_subagent.get(subagent_id) if subagent_id else None
 

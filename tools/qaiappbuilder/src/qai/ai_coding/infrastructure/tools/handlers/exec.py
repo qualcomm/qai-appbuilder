@@ -65,7 +65,10 @@ from qai.platform.process.ports import (
     ProcessStdoutFrame,
     ProcessTerminatedFrame,
 )
-from qai.platform.turn_soft_steer_ctx import get_turn_soft_steer_ctx
+from qai.platform.turn_soft_steer_ctx import (
+    get_tool_caller,
+    get_turn_soft_steer_ctx,
+)
 
 # ---------------------------------------------------------------------------
 # D2-B: native FileGuard denial probe type alias.
@@ -1194,13 +1197,25 @@ async def _dispatch_exec(
                 " — cannot adopt, command will keep blocking",
             )
             return False
+        # Who is running this exec decides who owns (and is told about) the
+        # process. ``session_id`` must be the CONVERSATION id - the key
+        # ``stop_owner`` and the ``background_process`` tool match on - not the
+        # tab id this context carries. Without a caller (non-chat use) the old
+        # attribution stands.
+        _caller = get_tool_caller()
+        _owner = _caller[0] if _caller else "main"
+        _session = (
+            (_caller[1] if _caller and _caller[1] else None)
+            or _soft_ctx.owner_session_id
+        )
         try:
             info = await bg_mgr.adopt(
                 proc=proc,
-                session_id=_soft_ctx.owner_session_id,
+                session_id=_session,
                 command=command,
                 cwd=str(cwd_str) if cwd_str else "",
                 description=None,
+                owner_agent_id=_owner,
             )
         except Exception as adopt_exc:  # noqa: BLE001 — never break the tool
             _log.warning(

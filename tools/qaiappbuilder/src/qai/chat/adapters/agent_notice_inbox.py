@@ -35,17 +35,19 @@ _SEEN_MAX = 2048
 class AgentNoticeInbox:
     """Per-agent FIFO of ``(dedup_key, source_id, text)`` notices."""
 
-    __slots__ = ("_boxes", "_seen")
+    __slots__ = ("_boxes", "_closed", "_seen")
 
     def __init__(self) -> None:
         self._boxes: dict[str, deque[tuple[str, str, str]]] = {}
         self._seen: OrderedDict[tuple[str, str], None] = OrderedDict()
+        #: Agents whose run has ended: they accept nothing (see :meth:`close`).
+        self._closed: set[str] = set()
 
     def post(
         self, agent_id: str, *, dedup_key: str, source_id: str, text: str
     ) -> bool:
         """Queue a notice. ``False`` when the same key was already posted."""
-        if not agent_id or not text:
+        if not agent_id or not text or agent_id in self._closed:
             return False
         marker = (agent_id, dedup_key)
         if marker in self._seen:
@@ -62,13 +64,55 @@ class AgentNoticeInbox:
         box = self._boxes.pop(agent_id, None)
         return [(src, text) for _key, src, text in box] if box else []
 
+    def retract(self, dedup_key: str) -> int:
+        """Remove a queued notice (any agent) whose key is ``dedup_key``.
+
+        For a result the agent already collected another way (``background_process
+        wait``): if the completion event beat that call into the mailbox, the same
+        result would reach the agent a second time on its next round. The key stays
+        in the dedup memory, so it cannot be queued again either.
+        """
+        removed = 0
+        for agent_id, box in list(self._boxes.items()):
+            keep = deque((k, s, t) for k, s, t in box if k != dedup_key)
+            removed += len(box) - len(keep)
+            if keep:
+                self._boxes[agent_id] = deque(keep, maxlen=_MAX_PER_AGENT)
+            else:
+                self._boxes.pop(agent_id, None)
+        return removed
+
     def has_pending(self, agent_id: str) -> bool:
         return bool(self._boxes.get(agent_id))
 
     def discard(self, agent_id: str) -> int:
-        """Drop everything queued for ``agent_id`` (its run ended)."""
+        """Drop everything queued for ``agent_id`` (without closing it)."""
         box = self._boxes.pop(agent_id, None)
         return len(box) if box else 0
+
+    def close(self, agent_id: str) -> int:
+        """The agent's run ended: drop what is queued and refuse anything later.
+
+        A notice can still be published after the run's last read - a process
+        that exits on its own just before the run settles, or the event of a
+        process the run itself stopped. With nobody left to read it, it would sit
+        here for good (a leak) and, worse, be injected into the first round if the
+        agent is later resumed. Returns how many queued notices were dropped.
+        """
+        if not agent_id:
+            return 0
+        self._closed.add(agent_id)
+        return self.discard(agent_id)
+
+    def open(self, agent_id: str) -> None:
+        """A resumed agent starts a new run: accept notices for it again.
+
+        Forgets the keys it was sent before, so a NEW process that happens to
+        reuse an id is never mistaken for an old delivery.
+        """
+        self._closed.discard(agent_id)
+        for marker in [m for m in self._seen if m[0] == agent_id]:
+            self._seen.pop(marker, None)
 
 
 def format_notice_batch(items: list[tuple[str, str]], *, prefix: str) -> str:

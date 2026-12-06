@@ -270,3 +270,65 @@ async def test_a_failing_process_listing_never_breaks_the_run() -> None:
     sid = await _run(bridge)
     job = bridge.status(sid)
     assert job is not None and job.is_terminal and model.calls == 1
+
+
+# ------------------------------------------------- the extra round must not lose the conclusion
+class _TextModel(_Model):
+    """Round n answers with ``texts[n-1]`` (no tools)."""
+
+    def __init__(self, texts: list[str]) -> None:
+        super().__init__(["text"])
+        self.texts = texts
+
+    async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
+        self.sent.append(list((request.extra or {}).get("messages") or []))
+        text = self.texts[min(n, len(self.texts)) - 1]
+        yield StreamFrame.chunk(frame_id=f"c{n}", sequence=0, text=text)
+        yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=dict(USAGE))
+
+
+async def _result_of(bridge: SubAgentBridge, sid: str) -> str:
+    job = bridge.status(sid)
+    assert job is not None and job.is_terminal
+    return str(job.result_text or "")
+
+
+async def test_a_short_ack_after_the_reminder_does_not_replace_the_real_conclusion() -> None:
+    real = "FINDINGS: the port is 8000 and the build passes; details follow ... " * 3
+    model = _TextModel([real, "OK, finishing."])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (http.server)"])
+    sid = await _run(bridge)
+    assert model.calls == 2  # the reminder round did happen
+    result = await _result_of(bridge, sid)
+    assert "FINDINGS: the port is 8000" in result
+
+
+async def test_a_real_followup_answer_is_kept_next_to_the_earlier_conclusion() -> None:
+    first = "Analysis so far: A and B are done."
+    second = "After the process finished: C also passes."
+    model = _TextModel([first, second])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
+    sid = await _run(bridge)
+    result = await _result_of(bridge, sid)
+    assert "A and B are done" in result and "C also passes" in result
+
+
+async def test_the_reminder_round_is_not_taken_on_the_last_allowed_round() -> None:
+    """``max_rounds`` reached: a retry would end the loop with no event at all (empty result)."""
+    model = _TextModel(["the final answer"])
+    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
+    handler = _HANDLERS[id(bridge)]
+    handler._max_rounds = 1  # noqa: SLF001
+    sid = await _run(bridge)
+    assert model.calls == 1
+    assert "the final answer" in await _result_of(bridge, sid)
+
+
+async def test_a_finished_run_closes_its_mailbox_so_late_notices_do_not_pile_up_or_leak_into_a_resume() -> None:
+    box = AgentNoticeInbox()
+    model = _Model(["tool", "text"])
+    bridge, _, _ = _wire(model, inbox=box)
+    sid = await _run(bridge)
+    # a process of that run reports after the run settled: nobody is left to read it
+    assert not box.post(sid, dedup_key="late", source_id="bgp_9", text="stale")
+    assert not box.has_pending(sid)

@@ -222,6 +222,11 @@ class Active:
     publish_handle: asyncio.TimerHandle | None
     ready_event: asyncio.Event
     disposed: bool = False
+    #: Set by :meth:`stop_owner`: the owning agent is gone, so NO further
+    #: ``BackgroundProcessUpdated`` is published for this record (neither the
+    #: ``stopping`` / ``stopped`` transitions nor late output). The state itself
+    #: still advances normally - ``get`` / ``wait`` read memory, not events.
+    muted: bool = False
     # 2026-07-13 (D2-C): wall-clock stamp captured immediately BEFORE
     # ``asyncio.create_subprocess_exec`` so ``_on_exit`` can pass a
     # ``since`` filter to :attr:`native_denial_probe`. Must be an aware
@@ -624,15 +629,31 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             and a.info.status not in TERMINAL_STATUSES
         ]
         stopped: list[Info] = []
+        # Mute BEFORE terminating: ``_terminate`` publishes ``stopping`` and the
+        # exit path publishes ``stopped``, and ``silent`` only covers the final
+        # ``Deleted``. Those would reach the dispatcher as a notice for an agent
+        # that has already finished.
         for active in targets:
+            active.muted = True
+            if active.publish_handle is not None:
+                active.publish_handle.cancel()
+                active.publish_handle = None
+
+        async def _stop_one(active: Active) -> Info | None:
             snapshot = _clone_info(active.info)
             try:
                 await self._terminate(active, remove=True, silent=True)
-                stopped.append(snapshot)
             except Exception:  # noqa: BLE001
                 logger.exception(
                     "stop_owner terminate failed id=%s", active.info.id
                 )
+                return None
+            return snapshot
+
+        # Concurrently: each kill may wait out a grace period, and the owner's
+        # run is held open until this returns.
+        results = await asyncio.gather(*(_stop_one(a) for a in targets))
+        stopped.extend(s for s in results if s is not None)
         return stopped
 
     async def adopt(
@@ -1194,7 +1215,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
 
     def _publish_now(self, active: Active) -> None:
         """Publish a BackgroundProcessUpdated synchronously (best-effort)."""
-        if active.disposed:
+        if active.disposed or active.muted:
             return
         scope = self._event_scope(active)
         event = BackgroundProcessUpdated(

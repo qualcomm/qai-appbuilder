@@ -501,7 +501,11 @@ class Container:
         try:
             _wire_subagent_process_cleanup(self.chat, self.background_process.manager)
         except Exception:  # noqa: BLE001 — never block startup
-            pass
+            from qai.platform.logging import get_logger as _gl
+
+            _gl(__name__).warning(
+                "chat.di.subagent_process_cleanup_wire_failed", exc_info=True
+            )
         # ``computer`` desktop-control platform module — wired right after
         # ``background_process`` (same phase-2 tail slot). The controller is
         # lazy (per conversation owner), so no worker subprocess spawns at
@@ -1970,9 +1974,19 @@ def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
     only ever sees ``async (conversation_id, subagent_id) -> list[str]`` — it
     never imports ``qai.platform.background_process``.
     """
+    from qai.platform.background_process.ports import TERMINAL_STATUSES
+    from qai.platform.logging import get_logger
+
     uc = getattr(chat, "stream_chat_use_case", None)
     handler = getattr(uc, "_agent_event_stream", None)
     if handler is None or not hasattr(handler, "_stop_owned_processes"):
+        # Without this a sub-agent's processes silently outlive it and a rename of
+        # the private attribute would disable the feature with no trace at all.
+        get_logger(__name__).warning(
+            "chat.di.subagent_process_cleanup_not_wired",
+            has_use_case=uc is not None,
+            has_handler=handler is not None,
+        )
         return
 
     async def _stop_owned(conversation_id: str, subagent_id: str) -> list[str]:
@@ -1989,11 +2003,10 @@ def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
             f"{info.id} ({info.description or info.command})"
             for info in infos
             if info.owner_agent_id == subagent_id
-            and info.status not in ("exited", "failed", "stopped")
+            and info.status not in TERMINAL_STATUSES
         ]
 
-    if hasattr(handler, "_list_owned_processes"):
-        handler._list_owned_processes = _list_owned
+    handler._list_owned_processes = _list_owned
 
 
 def _wire_streaming_exec_into_chat(

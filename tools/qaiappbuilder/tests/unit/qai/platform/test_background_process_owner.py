@@ -121,18 +121,22 @@ async def test_stop_owner_is_silent_no_completion_event(tmp_path: Path) -> None:
         if isinstance(ev, BackgroundProcessUpdated):
             seen.append(ev.info.status)
 
-    bus.subscribe(BackgroundProcessUpdated, _on)
+    # ``subscribe`` is a coroutine: without the ``await`` nothing is subscribed, ``seen``
+    # stays empty and this test passes whatever the manager does.
+    sub = await bus.subscribe(BackgroundProcessUpdated, _on)
     mgr = SubprocessBackgroundProcessManager(events=bus, data_root=tmp_path)
     try:
         info = await _start(mgr, owner="SUBAGENT1")
         await asyncio.sleep(0.2)  # let the debounced "running" publish flush
+        assert seen, "the subscription must be live, or this test proves nothing"
         seen.clear()
         await mgr.stop_owner(_CONV, "SUBAGENT1")
         await asyncio.sleep(0.8)  # longer than the publish debounce window
     finally:
         await mgr.shutdown()
-    terminal = [s for s in seen if s in ("exited", "failed", "stopped")]
-    assert terminal == [], f"unexpected terminal notice(s) for {info.id}: {seen}"
+        await sub.unsubscribe()
+    # Nothing at all - not ``stopping`` and not ``stopped`` either: the owner is gone.
+    assert seen == [], f"unexpected notice(s) for {info.id}: {seen}"
 
 
 @pytest.mark.asyncio

@@ -1431,6 +1431,15 @@ class AgentToolHandler:
                     # (``CancelledError`` is a BaseException: it is deliberately
                     # NOT swallowed here, so a cancel keeps propagating.)
                     pass
+            # The run is over: close its mailbox AFTER the processes are stopped
+            # (their events are published asynchronously and must find it
+            # closed), so nothing is left unread, and a later resume does not
+            # start by reading a stale notice.
+            if self._notice_inbox is not None and _abort_id:
+                try:
+                    self._notice_inbox.close(_abort_id)
+                except Exception:  # noqa: BLE001 — cleanup never masks the unwind
+                    pass
             if self._abort_registry is not None and _abort_id is not None:
                 try:
                     self._abort_registry.unregister(_abort_id)
@@ -1950,6 +1959,12 @@ class AgentToolHandler:
             # whether a broadcaster is wired (previously it was gated behind the
             # broadcaster, so a registry-only wiring leaked the flag on cancel).
             broadcast["id"] = session.id.value
+            # A resumed sub-agent starts a new run: its mailbox accepts again.
+            if self._notice_inbox is not None:
+                try:
+                    self._notice_inbox.open(session.id.value)
+                except Exception:  # noqa: BLE001
+                    pass
             # Task ledger: register this run under the spawning task (a resumed
             # session starts from ZERO for this task — historical
             # ``session.usage`` is never read).
@@ -3111,7 +3126,7 @@ class AgentToolHandler:
         # ``AgentNoticeInbox``). ``folds`` bounds consecutive end-of-run
         # re-opens caused by late notices; ``hinted`` makes the "you still have
         # processes running" reminder fire once per run.
-        _notice_state = {"folds": 0, "hinted": False}
+        _notice_state = {"folds": 0, "hinted": False, "extended": False}
         _MAX_NOTICE_FOLDS = 3
 
         def _own_agent_id() -> str | None:
@@ -3572,9 +3587,22 @@ class AgentToolHandler:
                     )
             # A finishing round (no tool calls) while this agent still has
             # unread notices / live processes of its own: keep the run open.
-            if not has_pending:
+            #
+            # Not on the last allowed round: a retry there makes the kernel's loop
+            # end without emitting ANY terminal event, i.e. an empty result.
+            _last_round = (
+                effective_max_rounds > 0 and round_no >= effective_max_rounds
+            )
+            if not has_pending and not _last_round:
                 _wrapped = await _wrap_up_wire(wire_messages, round_text)
                 if _wrapped is not None:
+                    # What the agent just said IS its conclusion so far. The
+                    # retry round replaces the kernel's wire, and only the LAST
+                    # round's text reaches the caller, so keep this one: a bare
+                    # "ok, finishing" in the next round must not erase it.
+                    if round_text.strip():
+                        accumulated_text.append(round_text)
+                    _notice_state["extended"] = True
                     return RoundEndDecision(retry=True, retry_wire=_wrapped)
             return RoundEndDecision()
 
@@ -3773,6 +3801,14 @@ class AgentToolHandler:
             if part and part.strip():
                 final = part.strip()
                 break
+        # A run held open for one more round (``_wrap_up_wire``) left earlier
+        # conclusions in ``accumulated_text``: keep them, ahead of the last one.
+        # Error / interrupt / incomplete markers are always the only fragment, so
+        # the "did not finish" signal is untouched.
+        if _notice_state["extended"]:
+            kept = [p.strip() for p in accumulated_text if p and p.strip()]
+            if kept:
+                final = "\n\n".join(kept)
         if not final:
             final = "[sub-agent produced no output]"
 
