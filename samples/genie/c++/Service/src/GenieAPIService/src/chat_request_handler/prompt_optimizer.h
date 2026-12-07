@@ -52,6 +52,7 @@ struct ScoredSkill {
 
 class PromptOptimizer {
 public:
+    static constexpr const char* kServerAuthoredKey = "x_server_authored";
 
     explicit PromptOptimizer(IModelConfig& config, ContextBase* context = nullptr,
                              int context_size = DEFAULT_CONTEXT_SIZE);

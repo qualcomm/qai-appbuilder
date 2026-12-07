@@ -6,6 +6,7 @@
 #
 #=============================================================================
 import json
+import random
 import re
 import time
 from pathlib import Path
@@ -366,6 +367,7 @@ def _run_prompt_fidelity_suite(args, models, remote_mode, out_dir):
         _pf_case_image_single_question(args, target, probe, all_results, all_crash_events)
         _pf_case_cross_language_relevance(args, target, probe, all_results, all_crash_events)
         _pf_case_relevance_still_filters(args, target, probe, all_results, all_crash_events)
+        _pf_case_server_authored_not_intent(args, target, probe, context_size, all_results, all_crash_events)
         _pf_case_stream_ledger(args, target, all_results, all_crash_events)
     except (RuntimeError, FileNotFoundError) as e:
         all_results.append(_pf_result(
@@ -762,6 +764,103 @@ def _pf_case_relevance_still_filters(args, model, probe, all_results, all_crash_
         return (weather_in and len(unrelated) < 3), detail, data
 
     _pf_run_request(args, model, probe, name, body, all_results, all_crash_events, evaluate)
+
+
+def _pf_padded_relevance_tools(context_size):
+    """相关性工具加一批无关填充工具，使工具总量超过 `keep_all_tools_ratio` 整批保留的上限，
+    否则小工具集会被整批放行，关键词怎么变工具集都不变，用例失去区分力。
+    填充工具名避开核心能力关键词子串（read/list/dir/run/cmd 等），描述不含任何查询里的词。"""
+    desc = ("Housekeeping routine for dormant archive volumes: compaction, checksum scrubbing, "
+            "retention sweeps and segment rotation across cold storage pools. ") * 3
+    ctx = context_size if context_size and context_size > 0 else 8192
+    count = min(100, max(8, int(0.15 * ctx / 120) + 3))
+    pads = [{"type": "function", "function": {
+        "name": f"zq_vol_{i}", "description": desc.strip(),
+        "parameters": {"type": "object",
+                        "properties": {"target": {"type": "string", "description": "Volume label."}},
+                        "required": ["target"]}}} for i in range(count)]
+    return _pf_relevance_tools() + pads
+
+
+def _pf_case_server_authored_not_intent(args, model, probe, context_size, all_results, all_crash_events):
+    """服务端软着陆重试追加的消息（带 `x_server_authored=true`）不当作用户意图。
+
+    对照组：同样的消息不带标记，会被当作用户意图，关键词膨胀、无关工具被加回。带标记组的工具集
+    必须保持只含 weather；对照组必须出现新工具，否则用例失灵（整批保留旁路生效或关键词没变），
+    判失败而不是放过。消息文字里不点工具名，判定只看工具描述里的独有短语，避免被消息正文污染。
+    两组首条用户消息带不同随机数，会话锁存键不同，互不继承。"""
+    name = "PROMPT_FIDELITY: server-authored retry message does not change tool set"
+    weather_marker = "current weather and forecast"
+    other_markers = ("latest trading price", "from one currency into another")
+    tools = _pf_padded_relevance_tools(context_size)
+    correction = ("Your previous reply repeated itself. Look up the latest trading price of a listed "
+                  "company and convert an amount between two currencies.")
+
+    def _body(first_user, marked):
+        assistant = {"role": "assistant", "content": "I am checking."}
+        nudge = {"role": "user", "content": correction}
+        if marked:
+            assistant["x_server_authored"] = True
+            nudge["x_server_authored"] = True
+        return {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "You are an assistant. Use tools when needed."},
+                {"role": "user", "content": first_user},
+                assistant,
+                nudge,
+            ],
+            "tools": tools,
+            "stream": False,
+            "max_tokens": 16,
+        }
+
+    def _send(first_user, marked):
+        if probe is not None:
+            probe.mark()
+        resp = _pf_post_chat(args.host, args.port, _body(first_user, marked))
+        prompt = probe.last_prompt_block() if probe is not None else ""
+        return resp, prompt
+
+    start = time.time()
+    _trace_request(model, name, 1, "prompt_fidelity")
+    try:
+        resp_marked, prompt_marked = _send(
+            f"What is the weather in Tokyo right now? ticket {random.randint(10**8, 10**9)}", True)
+        resp_ctrl, prompt_ctrl = _send(
+            f"What is the weather in Osaka right now? ticket {random.randint(10**8, 10**9)}", False)
+        latency = (time.time() - start) * 1000
+        if resp_marked.status_code != 200 or resp_ctrl.status_code != 200:
+            all_results.append(_pf_result(
+                name, model, False, resp_marked.status_code, latency,
+                f"HTTP 带标记组 {resp_marked.status_code} / 对照组 {resp_ctrl.status_code}"))
+            return
+        if not prompt_marked or not prompt_ctrl:
+            all_results.append(_pf_result(name, model, False, resp_marked.status_code, latency,
+                                          "未能抓取到最终提示词块，取证通道失效"))
+            return
+        marked_lower, ctrl_lower = prompt_marked.lower(), prompt_ctrl.lower()
+        marked_weather = weather_marker in marked_lower
+        marked_others = [m for m in other_markers if m in marked_lower]
+        ctrl_others = [m for m in other_markers if m in ctrl_lower]
+        kept_marked = resp_marked.headers.get("X-Genie-Prompt-Tools-Kept")
+        kept_ctrl = resp_ctrl.headers.get("X-Genie-Prompt-Tools-Kept")
+        total = resp_marked.headers.get("X-Genie-Prompt-Tools-Total")
+        data = {"marked_weather_visible": marked_weather, "marked_new_tools": marked_others,
+                "ctrl_new_tools": ctrl_others, "tools_total": total,
+                "tools_kept_marked": kept_marked, "tools_kept_ctrl": kept_ctrl}
+        detail = (f"带标记组 weather={marked_weather}、新增工具={marked_others}（期望为空）；"
+                  f"对照组新增工具={ctrl_others}（期望非空，否则用例失灵）；"
+                  f"tools total/kept 带标记={total}/{kept_marked} 对照={kept_ctrl}")
+        passed = marked_weather and not marked_others and bool(ctrl_others)
+        all_results.append(_pf_result(name, model, passed, resp_marked.status_code, latency, detail, data))
+    except Exception as e:
+        latency = (time.time() - start) * 1000
+        all_results.append(_pf_result(name, model, False, 0, latency, f"执行异常: {str(e)[:300]}"))
+        all_crash_events.append(CrashEvent(
+            timestamp=datetime.now().isoformat(), model_name=model, round_num=1,
+            endpoint=name, detail=f"prompt_fidelity server_authored 执行异常: {str(e)[:200]}",
+            request_history=_trace_snapshot()))
 
 
 def _pf_case_stream_ledger(args, model, all_results, all_crash_events):

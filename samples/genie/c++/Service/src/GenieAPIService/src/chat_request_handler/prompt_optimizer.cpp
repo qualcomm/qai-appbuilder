@@ -597,6 +597,15 @@ namespace
         const size_t first = text.find_first_not_of(" \t\r\n");
         return first != std::string::npos && text.compare(first, 8, "[SYSTEM]") == 0;
     }
+
+    bool IsServerAuthoredMessage(const nlohmann::ordered_json& msg)
+    {
+        if (!msg.is_object() || !msg.contains(PromptOptimizer::kServerAuthoredKey)) {
+            return false;
+        }
+        const auto& val = msg[PromptOptimizer::kServerAuthoredKey];
+        return val.is_boolean() && val.get<bool>();
+    }
 }
 
 std::vector<std::string> PromptOptimizer::BuildRelevanceKeywords(
@@ -613,6 +622,7 @@ std::vector<std::string> PromptOptimizer::BuildRelevanceKeywords(
     size_t non_system_count = 0;
     for (const auto& msg : messages) {
         if (!msg.is_object()) continue;
+        if (IsServerAuthoredMessage(msg)) continue;
         if (get_json_value<std::string>(msg, "role", "") != "system") {
             ++non_system_count;
         }
@@ -632,6 +642,7 @@ std::vector<std::string> PromptOptimizer::BuildRelevanceKeywords(
     size_t non_system_idx = 0;
     for (const auto& msg : messages) {
         if (!msg.is_object()) continue;
+        if (IsServerAuthoredMessage(msg)) continue;
         std::string role = get_json_value<std::string>(msg, "role", "");
         if (role == "system") continue;
 
