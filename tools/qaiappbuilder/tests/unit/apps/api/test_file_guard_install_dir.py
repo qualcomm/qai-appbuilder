@@ -5,9 +5,9 @@
 
 """FileGuard: bundled programs run without ASK wherever the app is installed.
 
-The default install (%LOCALAPPDATA%\\QAIAppBuilder) sits under %USERPROFILE%, whose rwx entry in
+The default install (%LOCALAPPDATA%\\QAIAppbuilder) sits under %USERPROFILE%, whose rwx entry in
 factory/config/file_guard_paths.json covers the whole install tree. Installed elsewhere
-(D:\\Program Files\\QAIAppBuilder) the root is only read-only, so launching Playwright's Chromium or
+(D:\\Program Files\\QAIAppbuilder) the root is only read-only, so launching Playwright's Chromium or
 ast-grep fell through to an ASK nobody answers and the tools hung. The resolver now adds READ+EXECUTE
 (never WRITE) for the install tree's bundled-executable folders. Same union rule as check_permission.
 """
@@ -44,7 +44,7 @@ def decide(rows, path: str, want: int) -> str:
 @pytest.fixture
 def install_root(tmp_path: Path) -> Path:
     """An install tree outside %USERPROFILE% semantics: a path with a space and the real config."""
-    root = tmp_path / "Program Files" / "QAIAppBuilder" / "app"
+    root = tmp_path / "Program Files" / "QAIAppbuilder" / "app"
     (root / "factory" / "config").mkdir(parents=True)
     shutil.copy(ROOT / "factory" / "config" / "file_guard_paths.json", root / "factory" / "config")
     return root
