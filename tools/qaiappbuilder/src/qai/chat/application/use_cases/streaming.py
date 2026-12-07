@@ -168,8 +168,12 @@ from qai.chat.application._token_estimate_helpers import (
     record_subagent_turn_usage as _record_subagent_turn_usage,
 )
 from qai.chat.application.use_cases._image_refs import (
+    HISTORY_IMAGE_REPLAY_MAX_IMAGES as _HISTORY_IMAGE_REPLAY_MAX_IMAGES,
+    attach_history_image_blocks as _attach_history_image_blocks,
+    collect_replayable_image_refs as _collect_replayable_image_refs,
     extract_image_refs as _extract_image_refs,
     resolve_image_refs_to_vision_blocks as _resolve_image_refs_to_vision_blocks,
+    revert_history_image_blocks as _revert_history_image_blocks,
 )
 from qai.chat.application.use_cases._single_agent_turn import (
     InjectedContent,
@@ -8610,6 +8614,7 @@ class StreamChatUseCase:
             ckpt = self._compaction_checkpoints.get(self._conv_key(conv))
             if ckpt is not None:
                 messages = self._assemble_history_wire(conv=conv, request=request)
+                history = self._history_messages(conv=conv, request=request)
                 _head = ckpt.compacted_wire
                 _ckpt_head_len = (
                     len(_head)
@@ -8640,6 +8645,17 @@ class StreamChatUseCase:
         # multimodal user shape ``_build_llm_request`` previously
         # constructed inline.
         messages.append(self._resolved_user_turn(request))
+        # Re-send the most recent history images (non-take-over only): this
+        # base wire feeds every follow-up round, the compact_hook re-base and
+        # the round-0 truncation retry, so they keep seeing what round 0 saw.
+        # Runs BEFORE the prefix-block injection so ``_ckpt_head_len`` still
+        # indexes the frozen compacted head, which is never touched.
+        self._attach_history_images(
+            messages,
+            history=history,
+            request=request,
+            start=_ckpt_head_len or 0,
+        )
         # REPAIR (not drop) orphan ``role=tool`` rows here too — this is the
         # base wire the multi-round followup loop GROWS each round and re-feeds
         # to the LLM. If the rebuilt history strands an orphan tool (e.g. an
@@ -9172,7 +9188,23 @@ class StreamChatUseCase:
                 count=len(request.user_message.media_refs),
             )
 
+        # A caller-supplied override (take-over wire, follow-up send wire,
+        # round-0 truncation retry) was built by ``_build_base_wire_messages``
+        # and already carries any history images — only a wire assembled HERE
+        # gets them attached below.
+        _messages_preset = "messages" in extra
         self._assemble_multimodal_messages(extra=extra, history=history)
+        # History images this model already accepted (empty for local /
+        # self-contained models or when replay is disabled). Non-empty forces
+        # the explicit ``extra["messages"]`` wire below: the adapter's flat
+        # ``request.history`` fallback can only send plain text.
+        _replay_refs = (
+            frozenset()
+            if _messages_preset
+            else self._history_image_refs_for_replay(
+                history=history, request=request
+            )
+        )
 
         # P11 — the take-over wire is now constructed ONCE in :meth:`_run`
         # right after :meth:`_maybe_load_subagent_takeover` returns
@@ -9231,7 +9263,9 @@ class StreamChatUseCase:
             and self._compaction_checkpoints.get(self._conv_key(conv)) is not None
         )
         if "messages" not in extra and (
-            _has_checkpoint or any(getattr(m, "tool_calls", None) for m in history)
+            _has_checkpoint
+            or bool(_replay_refs)
+            or any(getattr(m, "tool_calls", None) for m in history)
         ):
             _r0_head_len: int | None = None
             if _has_checkpoint:
@@ -9250,6 +9284,15 @@ class StreamChatUseCase:
                     "content": getattr(request.user_message, "text", "") or "",
                 }
             )
+            # Before the prefix injection, so ``_r0_head_len`` still indexes
+            # the frozen compacted head (never touched).
+            self._attach_history_images(
+                rebuilt,
+                history=history,
+                request=request,
+                start=_r0_head_len or 0,
+                eligible_refs=_replay_refs,
+            )
             if _has_checkpoint:
                 self._inject_compaction_prefix_blocks(
                     rebuilt, conv=conv, head_len=_r0_head_len,
@@ -9259,6 +9302,17 @@ class StreamChatUseCase:
                     ),
                 )
             extra["messages"] = rebuilt
+        elif not _messages_preset and _replay_refs:
+            # Multimodal current turn: ``_assemble_multimodal_messages``
+            # rebuilt the full history + this turn's vision blocks.
+            _mm = extra.get("messages")
+            if isinstance(_mm, list):
+                self._attach_history_images(
+                    _mm,
+                    history=history,
+                    request=request,
+                    eligible_refs=_replay_refs,
+                )
 
         # Single choke point: if ANY branch above assembled an
         # ``extra["messages"]`` override (take-over wire / multimodal /
@@ -9485,6 +9539,83 @@ class StreamChatUseCase:
         except Exception as exc:  # noqa: BLE001 — never break a turn on cfg
             _log.warning("chat.cloud_image_cfg_failed", error=str(exc))
             return ("webp", 50)
+
+    #: ``request.extra`` key holding this turn's history-image replay cache
+    #: (original row text -> resolved vision blocks): reused across agentic
+    #: rounds (files are read + encoded once per turn) and used to revert a
+    #: compaction input to plain text. ``__``-prefixed: the transport never
+    #: forwards it to the wire.
+    _HISTORY_IMAGE_REPLAY_KEY = "__history_image_replay__"
+
+    def _history_image_refs_for_replay(
+        self, *, history: tuple[Any, ...], request: StreamChatInput
+    ) -> frozenset[str]:
+        """Past image refs eligible for re-sending to this turn's model.
+
+        Empty when replay is disabled, no image store is wired, or the model
+        is local (on-device vision support / decoder formats differ) or a
+        self-contained ``query::`` agent (own adapter, ignores the wire).
+        Otherwise the refs whose answering assistant message was produced by
+        this SAME model (see :func:`collect_replayable_image_refs`).
+        """
+        if _HISTORY_IMAGE_REPLAY_MAX_IMAGES <= 0 or self._image_upload_store is None:
+            return frozenset()
+        model = request.model_hint
+        if (
+            not model
+            or _is_local_model_hint(model)
+            or _is_self_contained_agent(model)
+        ):
+            return frozenset()
+        return _collect_replayable_image_refs(history, model_id=model)
+
+    def _attach_history_images(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        history: tuple[Any, ...],
+        request: StreamChatInput,
+        start: int = 0,
+        eligible_refs: frozenset[str] | None = None,
+    ) -> int:
+        """Re-attach the most recent history images to ``messages`` in place.
+
+        ``messages`` must end with the current user turn (never touched);
+        ``start`` skips a compaction checkpoint's frozen head. Resolved
+        blocks are cached on ``request.extra`` (:attr:`_HISTORY_IMAGE_REPLAY_KEY`)
+        so later rounds reuse them and compaction can revert them. Never
+        raises.
+        """
+        refs = (
+            eligible_refs
+            if eligible_refs is not None
+            else self._history_image_refs_for_replay(
+                history=history, request=request
+            )
+        )
+        if not refs:
+            return 0
+        try:
+            if request.extra is None:
+                object.__setattr__(request, "extra", {})
+            cache = request.extra.setdefault(self._HISTORY_IMAGE_REPLAY_KEY, {})
+            fmt, quality = self._cloud_image_cfg()
+            attached = _attach_history_image_blocks(
+                messages,
+                store=self._image_upload_store,
+                eligible_refs=refs,
+                max_images=_HISTORY_IMAGE_REPLAY_MAX_IMAGES,
+                start=start,
+                cloud_format=fmt,
+                cloud_quality=quality,
+                cache=cache if isinstance(cache, dict) else None,
+            )
+        except Exception as exc:  # noqa: BLE001 — never break a turn on replay
+            _log.warning("chat.history_image_replay_failed", error=str(exc))
+            return 0
+        if attached:
+            _log.debug("chat.history_image_replay", images=attached)
+        return attached
 
     def _collect_tool_schemas(
         self,
@@ -10982,6 +11113,15 @@ class StreamChatUseCase:
             if live_wire is not None
             else self._assemble_history_wire(conv=conv, request=request)
         )
+        # Replayed history images (``_attach_history_images``) go back to
+        # their markdown text: the compressor keeps recent turns verbatim in
+        # the persisted ``compacted_wire``, which must never hold data URLs
+        # (they would also be re-sent from the head forever, past the budget).
+        if live_wire is not None:
+            assembled = _revert_history_image_blocks(
+                assembled,
+                (request.extra or {}).get(self._HISTORY_IMAGE_REPLAY_KEY),
+            )
         if len(assembled) <= _COMPRESS_PRESERVE_TAIL:
             return False
 
