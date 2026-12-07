@@ -1889,13 +1889,14 @@ public:
         kept_tokens.reserve((size_t) best_new);
         kept_pos.reserve((size_t) best_new);
         int deleted_tokens = 0;
+        const Chunk *prev_chunk = nullptr;
         for (size_t k = 0; k <= best_chunk; ++k)
         {
             const Chunk &ch = chunks[k];
             const int len = (k == best_chunk) ? (hit_pos - ch.t0) : ch.len;
-            if (k > 0)
+            if (prev_chunk != nullptr)
             {
-                const Chunk &pv = chunks[k - 1];
+                const Chunk &pv = *prev_chunk;
                 const int gap_a = pv.t0 + pv.len;
                 const int gap_b = ch.t0;
                 if (gap_b > gap_a)
@@ -1909,6 +1910,7 @@ public:
                 kept_tokens.push_back(prefix_cache_tokens_[(size_t) (ch.t0 + x)]);
                 kept_pos.push_back(pos_t(ch.t0 + x));
             }
+            prev_chunk = &ch;
         }
         if ((int) kept_tokens.size() != best_new)
         {

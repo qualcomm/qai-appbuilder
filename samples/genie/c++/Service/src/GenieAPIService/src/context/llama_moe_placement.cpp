@@ -78,7 +78,7 @@ Result PlanCpuMoe(const Inputs &in)
     {
         expert_suffix[i - 1] = expert_suffix[i] + in.expert_bytes_per_layer[i - 1];
     }
-    const uint64_t expert_total = expert_suffix[0];
+    const uint64_t expert_total = expert_suffix.front();
     const uint64_t fixed = FixedBytes(in);
 
     const auto fill = [&](uint32_t n)
