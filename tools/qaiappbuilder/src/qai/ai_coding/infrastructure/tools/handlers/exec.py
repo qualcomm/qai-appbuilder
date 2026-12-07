@@ -162,6 +162,12 @@ _PS_OPERATOR_PATTERN = re.compile(
 )
 _PS_PIPE_SHORTCUT_PATTERN = re.compile(r"\|\s*[%?]\s")
 _PS_LAST_STATUS_PATTERN = re.compile(r"\$\?")
+# A here-string opener ``@'`` / ``@"`` ends its line (PowerShell requires the newline); cmd and
+# sh have no such thing. Matched on the FULL text: the body is quoted and may hold anything.
+_PS_HERESTRING_PATTERN = re.compile(r"(?<![\w'\"])@['\"][ \t]*\r?$", re.MULTILINE)
+# The call operator after a pipe / ``;``: ``@'...'@ | & 'python.exe' -``. Rule 1 only knows it
+# at the START of a command. (cmd's ``a & b`` is a separator, so it is not matched bare.)
+_PS_CALL_OPERATOR_PATTERN = re.compile(r"(?:\|\s*|;\s*)&\s+(?:['\"$]|\w)")
 _PS_OUTFILE_PATTERN = re.compile(r"\|\s*Out-File\b", re.IGNORECASE)
 
 # A quoted string (``"..."`` / ``'...'``, backslash escapes honoured). Its CONTENT is data for
@@ -220,6 +226,11 @@ def _detect_shell_type(command: str) -> str:
     that is what the caller asked for.
     """
     cmd = command.strip()
+    # -1. A here-string is definitive PowerShell and is checked BEFORE the POSIX arm: its body is
+    #     free text and may contain ``&&`` / ``$(`` that would send it to sh. Run as cmd it died
+    #     with ``'import' is not recognized`` and ``Unable to initialize device PRN`` (2026-12-07).
+    if _PS_HERESTRING_PATTERN.search(cmd):
+        return "powershell"
     # 0. POSIX-only syntax → sh, provided a runnable PortableGit shell exists.
     if _uses_posix_syntax(cmd) and _resolve_portable_git_shell("sh") is not None:
         return "sh"
@@ -240,6 +251,9 @@ def _detect_shell_type(command: str) -> str:
     #     a string it is usually a regex (``/a$?/``) belonging to the program being run.
     #     ``node --version; if ($?) { ... }`` was sent to cmd, which passed ``--version;`` to node.
     if _PS_LAST_STATUS_PATTERN.search(syntax):
+        return "powershell"
+    # 3c. ``| & 'exe'`` / ``; & 'exe'``: the call operator after a pipe or ``;``.
+    if _PS_CALL_OPERATOR_PATTERN.search(syntax):
         return "powershell"
     # 4. PowerShell comparison / logic operators.
     if _PS_OPERATOR_PATTERN.search(syntax):

@@ -54,10 +54,38 @@ def test_text_inside_quotes_is_not_powershell_syntax(command):
         # ``$?`` outside quotes: cmd would hand ``--version;`` to node (exit 9)
         "node --version; if ($?) { node -e \"console.log(1)\" }",
         "npm test; if (-not $?) { exit 1 }",
+        # here-string piped into an exe: cmd died with ``'import' is not recognized`` (exit 255)
+        "@'\nimport sys\nprint(1)\n'@ | & 'C:\\py\\python.exe' -",
+        '@"\nhello\n"@ | Set-Content x.txt',
+        "$s = @'\r\nabc\r\n'@",
+        "Get-Content x.txt | & 'tool.exe' -",
+        "echo hi; & 'C:\\a b\\x.exe' --v",
     ],
 )
 def test_real_powershell_syntax_is_still_powershell(command):
     assert ex._detect_shell_type(command) == "powershell"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo a & echo b",  # cmd's separator, not the call operator
+        "dir | findstr foo",
+        "python -c \"print('@')\"",  # an ``@`` that does not end a line
+        "echo user@'host",
+        "node -e \"console.log('a | & b')\"",  # inside a string
+    ],
+)
+def test_cmd_commands_that_look_a_little_like_powershell_stay_cmd(command):
+    assert ex._detect_shell_type(command) == "cmd"
+
+
+def test_herestring_wins_over_posix_markers_in_its_body(monkeypatch):
+    # with a usable PortableGit the POSIX arm is live: the body's ``&&`` / ``$(x)`` must not win
+    monkeypatch.setattr(ex, "_resolve_portable_git_shell", lambda *_a, **_k: "C:/git/sh.exe")
+    body = "@'\nif a && b: print($(x))\n'@ | & 'python.exe' -"
+    assert ex._detect_shell_type(body) == "powershell"
+    assert ex._detect_shell_type("echo a && echo b") == "sh"  # POSIX arm still works
 
 
 def test_quoted_string_stripper_empties_strings_and_handles_escapes():
