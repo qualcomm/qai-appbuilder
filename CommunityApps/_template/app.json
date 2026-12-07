@@ -10,7 +10,7 @@
   },
   "description": {
     "short": "One-line summary shown on the gallery card and index table (<= 160 chars).",
-    "long": "Longer description: what the app does, why it is useful, and how it uses the Qualcomm NPU via QAI AppBuilder. Prefer keeping data/inference local and offline."
+    "long": "Longer description: what the app does, why it is useful, and how it uses the Qualcomm NPU via QAI Appbuilder. Prefer keeping data/inference local and offline."
   },
   "category": "vision",
   "tags": ["onnx", "offline", "npu"],

@@ -141,8 +141,12 @@ function Test-CiBlockedRecently {
 # (HKCU) and per-machine (HKLM) hives. Returns the InstallPath dir or $null.
 # ---------------------------------------------------------------------------
 function Get-RegisteredPythonCore([string]$MajorMinor) {
+    # PEP 514: python.org registers its ARM64 builds as "<major.minor>-arm64"; the plain "<major.minor>" key is
+    # the x64 build. Looking up the plain key for an arm64 install returned an x64 interpreter (and missed an
+    # installed ARM64 one), which then passed the 64-bit check and gave a wrong-architecture venv.
+    $tag = if ($InstallerArch -eq 'arm64') { "$MajorMinor-arm64" } else { $MajorMinor }
     foreach ($hive in @('HKCU:', 'HKLM:')) {
-        $key = "$hive\Software\Python\PythonCore\$MajorMinor\InstallPath"
+        $key = "$hive\Software\Python\PythonCore\$tag\InstallPath"
         try {
             $p = (Get-ItemProperty -Path $key -ErrorAction Stop).'(default)'
             if (-not $p) { $p = (Get-ItemProperty -Path $key -ErrorAction Stop).ExecutablePath }
@@ -239,7 +243,9 @@ function Install-SignedPython {
     #   Include_test/doc/tcltk=0 -> runtime footprint only (no tkinter/tests/docs)
     #   Include_pip=1          -> keep pip in the interpreter
     $piArgs = @(
-        '/quiet', 'InstallAllUsers=0', "TargetDir=$InstallDir",
+        # Quoted: Start-Process joins -ArgumentList with plain spaces, and InstallDir sits under the user
+        # profile - a user name with a space split the value ("TargetDir=C:\Users\John" + a stray argument).
+        '/quiet', 'InstallAllUsers=0', "TargetDir=`"$InstallDir`"",
         'PrependPath=0', 'AppendPath=0', 'AssociateFiles=0', 'Shortcuts=0',
         'Include_launcher=0', 'InstallLauncherAllUsers=0',
         'Include_pip=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0'
@@ -280,7 +286,7 @@ function Confirm-SignedPythonUsable([string]$PyExe, [string]$MajorMinor) {
     # block emits stderr and we want a clean $false, not a thrown exception.
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $out = & $PyExe -c "import platform,sys; print(sys.version.split()[0]); print(platform.architecture()[0])" 2>&1
+        $out = & $PyExe -c "import platform,sys; print(sys.version.split()[0]); print(platform.architecture()[0]); print(platform.machine())" 2>&1
         $rc = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $old
@@ -298,6 +304,13 @@ function Confirm-SignedPythonUsable([string]$PyExe, [string]$MajorMinor) {
     }
     if ($arch -and $arch -ne '64bit') {
         Write-Err "Architecture mismatch at ${PyExe}: expected 64bit, found $arch."
+        return $false
+    }
+    # 64-bit is not enough: an x64 interpreter on an ARM64 machine is 64-bit too.
+    $machine = [string]$lines[2]
+    $wantMachine = if ($InstallerArch -eq 'arm64') { 'ARM64' } else { 'AMD64' }
+    if ($machine -and $machine -ne $wantMachine) {
+        Write-Err "Architecture mismatch at ${PyExe}: expected $wantMachine, found $machine."
         return $false
     }
     $dll = Get-ChildItem -LiteralPath (Split-Path $PyExe -Parent) -Filter 'python3*.dll' -ErrorAction SilentlyContinue | Select-Object -First 1

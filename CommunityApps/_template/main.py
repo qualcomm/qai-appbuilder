@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 """
-{Your App Name} — QAI AppBuilder community app entry point.
+{Your App Name} — QAI Appbuilder community app entry point.
 
 Replace this skeleton with your app. Keep `python main.py` working as the
 default run command declared in app.json (run.command), so CI smoke tests and
@@ -14,8 +14,8 @@ Standards & review criteria: ../../docs/community.md
 
 
 def main() -> None:
-    print("Hello from your QAI AppBuilder community app!")
-    # TODO: initialize QAI AppBuilder, load your model, and run your app.
+    print("Hello from your QAI Appbuilder community app!")
+    # TODO: initialize QAI Appbuilder, load your model, and run your app.
     # from qai_appbuilder import (QNNContext, QNNConfig, ...)
 
 

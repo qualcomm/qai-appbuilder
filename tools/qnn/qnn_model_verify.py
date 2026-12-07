@@ -50,7 +50,7 @@ def _numpy_dtype_from_str(s: str):
 
 def _numpy_dtype_from_qnn_dtype(qnn_dt):
     """
-    Best-effort mapping from QAI AppBuilder DataType (or its string form) to numpy dtype.
+    Best-effort mapping from QAI Appbuilder DataType (or its string form) to numpy dtype.
     If qnn_dt is a list/tuple, use the first element.
     """
     if isinstance(qnn_dt, (list, tuple)) and len(qnn_dt) > 0:

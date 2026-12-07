@@ -156,7 +156,7 @@ def _numpy_dtype_from_str(s: str):
 
 
 def _numpy_dtype_from_qnn_dtype(qnn_dt):
-    """Map QAI AppBuilder DataType to numpy dtype."""
+    """Map QAI Appbuilder DataType to numpy dtype."""
     if isinstance(qnn_dt, (list, tuple)) and len(qnn_dt) > 0:
         qnn_dt = qnn_dt[0]
     try:

@@ -1105,7 +1105,21 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                         "description": (
                             "action=run: a JavaScript body run in the page "
                             "context; may use the 'tab' DOM facade, call "
-                            "display(x), and return a value."
+                            "display(x), and return a value. 'tab' is NOT "
+                            "Playwright; it has ONLY: url(), title(), "
+                            "query(sel) (returns the element NAME string, "
+                            "not an element), text(sel?), click(sel), "
+                            "fill(sel,value), type(sel,value), check(sel), "
+                            "observe() (returns an array of {id,role,tag,"
+                            "name}). Anything else (evaluate, locator, "
+                            "aria_snapshot, extract, wait_for_*, "
+                            "query(...).click) does not exist inside code; "
+                            "use op=... for those. observe() re-numbers "
+                            "ref/eN each call, so call it again after the "
+                            "page changes. text/ matches the first element "
+                            "whose textContent CONTAINS the text (a cell's "
+                            "aria-label is not its text: use css "
+                            "[aria-label=\"...\"] or ref/eN)."
                         ),
                     },
                     "op": {

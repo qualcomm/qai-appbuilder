@@ -45,7 +45,7 @@ if command -v pixi &> /dev/null; then
     if compgen -G "$scriptPath/qai-appbuilder/dist/qai_appbuilder-*.whl" > /dev/null; then
         echo "Wheel file already exists, skipping build..."
     else
-        echo "Building QAI AppBuilder..."
+        echo "Building QAI Appbuilder..."
         pixi run build-qai-appbuilder
     fi
 

@@ -26,7 +26,7 @@ const settings = {
   subtitle: {
     agent: "Agent loop tuning and per-profile sub-agent model overrides",
     aiCoding: "forge_config.json — AI coding assistant settings",
-    app: "forge_config.json — QAIModelBuilder application settings",
+    app: "forge_config.json — QAI Appbuilder application settings",
     claudeCode: "forge_config.json (claude_code) — Claude Code AI coding assistant settings",
     cloudModels: "cloud_models.json — Chat interface cloud model catalog",
     codingModes: "System prompts for the Coding mode personas (cloud models only)",
@@ -34,6 +34,7 @@ const settings = {
     mcp: "Model Context Protocol servers — connect external tool providers",
     opencode: "forge_config.json (opencode) — Open Code AI coding assistant settings",
     scheduledTasks: "Scheduled tasks — list, edit content, and set per-task tool / skill permissions",
+    extensions: "Extensions — add, configure, enable / disable and uninstall your own extensions",
     search: "Search engines behind the Agent search tool — toggles, measured quality, and API keys",
   },
   tab: {
@@ -45,6 +46,7 @@ const settings = {
     hooks: "Hooks",
     mcp: "MCP",
     scheduledTasks: "Scheduled Tasks",
+    extensions: "Extensions",
     search: "Search",
   },
   tabAiCoding: "AI Coding",

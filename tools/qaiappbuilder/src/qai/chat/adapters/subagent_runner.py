@@ -20,6 +20,7 @@ state, and no way for a run to settle a job twice.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -75,26 +76,39 @@ class SubAgentRunner:
     async def run(self, run: SubAgentRun) -> str:
         """Drain ``run``'s event stream and return its final text.
 
+        The stream is always read to its end. ``subagent_error`` is NOT the last
+        event: after it the run still settles its session (``error``), publishes
+        its terminal notice, writes ``subagent.end`` and yields ``subagent_done``.
+        Raising at the error left the generator suspended at that ``yield``, so
+        none of that ran until the generator was garbage-collected (tens of
+        seconds later, as a cancel: session ``interrupted``, ``subagent.end
+        outcome=cancelled``). ``aclosing`` closes the generator on every exit.
+
         Raises:
             SubAgentError: kind ``EXECUTION`` when the stream reported an
-                error event rather than a result.
+                error event; raised once the stream has finished.
         """
         parts: list[str] = []
         final: str | None = None
+        error_message: str | None = None
         handler = self._handler_factory()
         stream = handler.iter_events(_invocation(run), **_kwargs(run))
-        async for event in stream:
-            etype = event.get("type")
-            if etype == "subagent_output":
-                parts.append(str(event.get("content", "")))
-            elif etype == "subagent_done":
-                final = str(event.get("result", "")) or None
-            elif etype == "subagent_error":
-                raise SubAgentError(
-                    kind=SubAgentErrorKind.EXECUTION,
-                    message=str(event.get("message", "unknown")),
-                    subagent_id=run.subagent_id,
-                )
+        async with contextlib.aclosing(stream):
+            async for event in stream:
+                etype = event.get("type")
+                if etype == "subagent_output":
+                    parts.append(str(event.get("content", "")))
+                elif etype == "subagent_done":
+                    final = str(event.get("result", "")) or None
+                elif etype == "subagent_error" and error_message is None:
+                    # the first error is the cause; keep draining so the run settles
+                    error_message = str(event.get("message", "unknown"))
+        if error_message is not None:
+            raise SubAgentError(
+                kind=SubAgentErrorKind.EXECUTION,
+                message=error_message,
+                subagent_id=run.subagent_id,
+            )
         if final is not None:
             return final
         # No terminal event: fall back to whatever text the run streamed, so a

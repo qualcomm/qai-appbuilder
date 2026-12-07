@@ -2,7 +2,7 @@
 
 ## Overview
 
-**OpusMT En-Zh** translates English text to Chinese using the MarianMT encoder-decoder architecture, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**OpusMT En-Zh** translates English text to Chinese using the MarianMT encoder-decoder architecture, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Machine Translation (English → Chinese)
 - **Input**: English text (UTF-8)

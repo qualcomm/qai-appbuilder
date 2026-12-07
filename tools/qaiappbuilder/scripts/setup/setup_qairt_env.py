@@ -348,14 +348,39 @@ def _check_file(path, label):
     return exists
 
 
-def _run(cmd, capture=True):
+#: Upper bound for one install command. Generous on purpose - tensorflow / torch wheels are hundreds of MB on slow
+#: links - but finite: a stalled pip / uv used to hang setup forever.
+_RUN_TIMEOUT_SEC = 3 * 60 * 60
+
+
+def _kill_tree(pid):
+    """Kill a process and everything it started (shell=True: cmd.exe -> pip / uv -> ...)."""
     try:
-        result = subprocess.run(
-            cmd, capture_output=capture, text=True, shell=True
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        else:
+            os.killpg(os.getpgid(pid), 9)
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+
+
+def _run(cmd, capture=True, timeout=_RUN_TIMEOUT_SEC):
+    try:
+        pipe = subprocess.PIPE if capture else None
+        proc = subprocess.Popen(
+            cmd, stdout=pipe, stderr=pipe, text=True, shell=True,
+            start_new_session=(os.name != "nt"),
         )
-        stdout = (result.stdout or "").strip()
-        stderr = (result.stderr or "").strip()
-        return result.returncode == 0, stdout, stderr
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc.pid)
+            out, err = proc.communicate()
+            msg = f"timed out after {timeout} s: {cmd}"
+            _print_err(msg)
+            return False, (out or "").strip(), msg
+        return proc.returncode == 0, (out or "").strip(), (err or "").strip()
     except Exception as e:
         return False, "", str(e)
 
@@ -372,7 +397,7 @@ def _batch_check_imports(python, import_names):
         parts.append(f"_r['{name}']=_u.find_spec('{name}') is not None")
     parts.append("print(_j.dumps(_r))")
     script = "; ".join(parts)
-    ok, out, _ = _run(f'"{python}" -c "{script}"')
+    ok, out, _ = _run(f'"{python}" -c "{script}"', timeout=300)
     if not ok or not out:
         return set()
     try:
@@ -526,6 +551,22 @@ def check_inference_deps(root):
             _print_ok(f"{pkg}: {out}")
         else:
             _print_warn(f"{pkg} not installed in .venv")
+            all_ok = False
+    return all_ok
+
+
+def check_converter_deps(root):
+    """The x64 conversion venv imports the conversion stack (onnx, torch); verify used to stop at "python runs"."""
+    python = _python_exe(_venv_310_path(root))
+    if not python.exists():
+        return False
+    all_ok = True
+    for pkg in ["onnx", "torch"]:
+        ok, out, _ = _run(f'"{python}" -c "import {pkg}; print({pkg}.__version__)"', timeout=600)
+        if ok:
+            _print_ok(f"{pkg}: {out}")
+        else:
+            _print_warn(f"{pkg} not importable in venv_310")
             all_ok = False
     return all_ok
 
@@ -782,25 +823,18 @@ def install_python_deps(root):
     else:
         uv = uv_win if uv_win.exists() else None
 
-    import_names = [imp for _, imp, _ in packages]
-    available = _batch_check_imports(python, import_names)
+    # Every spec is handed to the installer on every run, not only the ones whose module is missing: an
+    # import-name check ignores versions (numpy 2.x passed for "numpy==1.26.4") and accepts a package an
+    # interrupted install left half-written, which then never got repaired. When everything already matches,
+    # uv / pip finish quickly without downloading anything.
+    to_install = [(pip_spec, use_torch_index) for pip_spec, _imp, use_torch_index in packages]
 
-    to_install = []
-    for pip_spec, import_name, use_torch_index in packages:
-        if import_name in available:
-            _print_ok(f"{pip_spec} already installed")
-        else:
-            to_install.append((pip_spec, use_torch_index))
-
-    if not to_install:
-        _print_ok("All packages already installed")
-        return True
-
-    print(f"[INFO] Installing {len(to_install)} packages into venv_310...")
+    print(f"[INFO] Installing / checking {len(to_install)} packages in venv_310...")
 
     # CPU-only PyTorch index: avoids pulling CUDA wheels (nvidia-cudnn-cu13 etc.)
     # from PyPI on Linux x86_64 where the default torch build includes CUDA.
     _torch_cpu_index = "https://download.pytorch.org/whl/cpu"
+    _TORCH_FINDLINKS_CN = "https://mirrors.aliyun.com/pytorch-wheels/cpu/"
 
     # Separate packages: normal (PyPI) vs torch (CPU-only index)
     to_install_normal = [spec for spec, use_idx in to_install if not use_idx]
@@ -830,14 +864,24 @@ def install_python_deps(root):
     # no risk of accidentally pulling the CUDA wheel regardless of uv/pip
     # fallback behaviour.  --extra-index-url (not --index-url) keeps PyPI
     # available for the wheel's own non-CUDA dependencies.
-    for spec in to_install_torch:
-        print(f"[INFO] Installing {spec} (CPU-only, pip + extra-index-url)...")
-        ok, _, _ = _run(
-            f'"{python}" -m pip install "{spec}" --extra-index-url {_torch_cpu_index}',
-            capture=False,
-        )
+    # One pip call for both (separately, torchvision could re-resolve torch). The +cpu wheels exist only on
+    # the PyTorch index, so under the cn profile they come from the aliyun mirror (find-links; same source
+    # as install_builder_env.py), with the official index as the fallback - and the other way round.
+    if to_install_torch:
+        specs = " ".join(f'"{s}"' for s in to_install_torch)
+        cn = os.environ.get("QAI_NET_PROFILE", "").lower() == "cn"
+        sources = [f"--find-links {_TORCH_FINDLINKS_CN}", f"--extra-index-url {_torch_cpu_index}"]
+        if not cn:
+            sources.reverse()
+        print(f"[INFO] Installing {' + '.join(to_install_torch)} (CPU-only, pip)...")
+        ok = False
+        for src in sources:
+            ok, _, _ = _run(f'"{python}" -m pip install {specs} {src}', capture=False)
+            if ok:
+                break
+            _print_warn(f"torch install via {src.split()[-1]} failed; trying the other source...")
         if not ok:
-            _print_err(f"Failed to install {spec}")
+            _print_err(f"Failed to install {' + '.join(to_install_torch)}")
             install_ok = False
 
     if not (uv and uv.exists()):
@@ -950,7 +994,7 @@ def install_inference_deps(root):
             # ultralytics raises numpy to 2.5.2 (via opencv-python 5.x dep)
             ("scipy<1.15",                  "scipy",            False),
             ("numpy==1.26.4",               "numpy",            False),
-            # ── QAI AppBuilder (Linux aarch64 wheel on PyPI) ──────────────────────────────────
+            # ── QAI Appbuilder (Linux aarch64 wheel on PyPI) ──────────────────────────────────
             (f"qai-appbuilder=={_appbuilder_version(_DEFAULT_QAIRT_VERSION)}", "qai_appbuilder", False),
         ]
     elif _detect_arch() == "aarch64":
@@ -1016,17 +1060,20 @@ def install_inference_deps(root):
             ("kaldi-native-fbank",      "kaldi_native_fbank", False),
             # ── ONNXRuntime (CPU EP; onnxruntime-qnn is Windows ARM64 only) ───
             ("onnxruntime",             "onnxruntime",  False),
-            # ── QAI AppBuilder (x64 wheel on PyPI) ────────────────────────────
-            ("qai-appbuilder",          "qai_appbuilder", False),
-            # ── PyTorch (x64 Windows wheels ARE on PyPI — no --index-url) ─────
-            ("torch",                   "torch",        False),
-            ("torchvision",             "torchvision",  False),
+            # qai-appbuilder is NOT listed: the PyPI win_amd64 wheel is an ARM64EC build that cannot load on
+            # an Intel/AMD CPU. x64 gets the GitHub release wheel (<tag>.1) from _setup_env.bat
+            # :install_qai_appbuilder / Setup.bat :qai_appbuilder_x64, which run before this step.
+            # ── PyTorch (x64 Windows wheels ARE on PyPI) ──────────────────────
+            # Flagged True only to merge them into ONE job (see below); on x64 that job uses no --index-url.
+            ("torch",                   "torch",        True),
+            ("torchvision",             "torchvision",  True),
         ]
     # fmt: on
     print(f"[INFO] Installing {len(packages)} inference packages into .venv...")
 
-    import_names = [imp for _, imp, _ in packages]
-    available = _batch_check_imports(python, import_names)
+    # Every job runs on every call (see install_python_deps): the import-name check accepted wrong versions,
+    # half-written packages and - on ARM64 - a standard onnxruntime in place of onnxruntime-qnn.
+    failed = []
 
     # Build the install jobs. Every package that comes from the PyTorch index
     # (torch + torchvision) is merged into ONE job at the position of the first
@@ -1037,9 +1084,6 @@ def install_inference_deps(root):
     jobs = []
     torch_job = None
     for pip_spec, import_name, use_torch_index in packages:
-        if import_name in available:
-            _print_ok(f"{pip_spec} already installed")
-            continue
         if use_torch_index:
             if torch_job is None:
                 torch_job = {"specs": [], "torch": True}
@@ -1058,8 +1102,10 @@ def install_inference_deps(root):
         if use_torch_index:
             if _detect_platform() == "linux":
                 _torch_index = "https://download.pytorch.org/whl/cpu"
-            else:
+            elif _detect_arch() == "aarch64":
                 _torch_index = "https://download.pytorch.org/whl"
+            else:
+                _torch_index = None  # Windows x64: PyPI (mirrored) - merged job only
         else:
             _torch_index = None
 
@@ -1087,6 +1133,7 @@ def install_inference_deps(root):
                 if not ok:
                     _print_err(f"Failed to install {label} (non-fatal)")
                     print(f"[WARN] Skipping {label} (non-fatal)")
+                    failed.append(label)
                     continue
         elif uv:
             # Prefer uv (faster) for non-Linux or non-torch packages
@@ -1112,6 +1159,7 @@ def install_inference_deps(root):
                 if not ok:
                     _print_err(f"Failed to install {label} (uv + pip both failed)")
                     print(f"[WARN] Skipping {label} (non-fatal)")
+                    failed.append(label)
                     continue
         else:
             # pip fallback (uv not available)
@@ -1125,8 +1173,12 @@ def install_inference_deps(root):
             if not ok:
                 _print_err(f"Failed to install {label}")
                 print(f"[WARN] Skipping {label} (non-fatal)")
+                failed.append(label)
                 continue
         _print_ok(f"{label} installed")
+
+    if failed:
+        _print_warn(f"{len(failed)} inference package job(s) failed: {', '.join(failed)}")
 
     # Auto-chain App Builder Pack dependency aggregation. Done here (rather
     # than from a separate .bat step) so the install flow — Setup.bat Step 8,
@@ -1137,13 +1189,14 @@ def install_inference_deps(root):
     # separate opt-in (--with-apps), so the builder must not pull them in.
     if os.environ.get("QAI_SKIP_PACK_DEPS") == "1":
         _print_info("App Builder Pack deps skipped (QAI_SKIP_PACK_DEPS=1; use --with-apps).")
-        return True
+        return not failed
     try:
         install_app_builder_deps(root)
     except Exception as e:  # noqa: BLE001 — never let aggregation crash setup
         _print_warn(f"App Builder Pack deps aggregation skipped: {e}")
 
-    return True
+    # The callers treat a False as a [WARN] (non-fatal) - but it must not be reported as success either.
+    return not failed
 
 
 # ─── App Builder Pack dep aggregation ─────────────────────────────────────────
@@ -1199,6 +1252,8 @@ def verify_all(root, sdk_root=None):
 
     print("\n[1] x86_64 Python 3.10 venv (for model conversion):")
     results["venv_310"] = check_venv_310(root)
+    if results["venv_310"]:
+        results["converter_deps"] = check_converter_deps(root)
 
     print(f"\n[2] QAIRT SDK {QAIRT_SDK_VERSION}:")
     results["qairt_sdk"] = check_qairt_sdk(sdk_root)

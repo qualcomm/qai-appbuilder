@@ -55,6 +55,10 @@ import {
   useChatModelList,
   type ChatModelItem,
 } from "@/composables/chat/useChatModelList";
+import {
+  commandWord,
+  useExtensionChatCommands,
+} from "@/composables/chat/useExtensionChatCommands";
 
 // ── Alias table (V1 useChat.js:1569-1573, verbatim) ──────────────────────────
 const TOP_LEVEL_ALIASES: Record<string, string> = {
@@ -100,6 +104,7 @@ export function useChatCommands() {
   const toast = useToastStore();
   const modelList = useChatModelList();
   const { requestRebootDirect } = useReboot();
+  const extensionCommands = useExtensionChatCommands();
 
   // ── helpers ────────────────────────────────────────────────────────────────
 
@@ -705,7 +710,8 @@ export function useChatCommands() {
     // V1 `/help` (useChat.js:1630-1636) — uses the help namespace text,
     // plus the support address so users who prefer /help (rather than the
     // sidebar user menu's "Contact support") can still find it.
-    const text = `${t("help.mainText")}\n\n📮 Support: qaiappbuilder.support@qti.qualcomm.com`;
+    const extra = extensionCommands.helpText(t("help.extensionCommands"));
+    const text = `${t("help.mainText")}${extra ? `\n\n${extra}` : ""}\n\n📮 Support: qaiappbuilder.support@qti.qualcomm.com`;
     reply(tab.id, text);
   }
 
@@ -739,7 +745,11 @@ export function useChatCommands() {
    * as a command (caller must then NOT send it to the model), `false`
    * when it was not a command at all.
    */
-  async function executeCommand(text: string): Promise<boolean> {
+  async function executeCommand(
+    text: string,
+    /** Sends a message as the user's next turn (an extension command's `prompt`). */
+    sendPrompt: (text: string) => void = () => undefined,
+  ): Promise<boolean> {
     if (!isCommand(text)) {
       return false;
     }
@@ -828,11 +838,25 @@ export function useChatCommands() {
         echoCommand(tabId, raw);
         reply(tab.id, t("help.webuiOcHint"));
         return true;
-      default:
-        // Unknown slash token: not a recognized command. V1 would let it
-        // fall through to the model; we mirror that by returning false so
-        // the caller sends it as a normal prompt.
-        return false;
+      default: {
+        // Not one of ours. An extension may own it (`ui.commands[]`): that is handled here and
+        // never reaches the model. Anything else is not a command: V1 let it fall through to the
+        // model, so do we (return false, the caller sends it as a normal prompt).
+        if (!/^[a-z][a-z0-9_:-]*$/.test(commandWord(raw))) return false;
+        const handled = await extensionCommands.run(raw, {
+          tabId,
+          conversationId: tab.conversationId ?? null,
+          echo: () => echoCommand(tabId, raw),
+          reply: (text) => reply(tabId, text),
+          sendPrompt,
+          leaveBuiltInMode: () => store.setActiveMode(tabId, null),
+          text: {
+            notAvailable: (name) => t("help.extensionCommandGone", { name }),
+            failed: (name, error) => t("help.extensionCommandFailed", { name, error }),
+          },
+        });
+        return handled;
+      }
     }
   }
 

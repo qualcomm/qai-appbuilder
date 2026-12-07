@@ -283,7 +283,7 @@ class ForceCompactChatUseCase:
             # GAIN into overhead, making the badge numerator go backwards.
             wire_anchor_index=new_anchor_index,
         )
-        _log.info(
+        _log.debug(
             "chat.compaction.overhead_estimate",
             conversation_id=conv.id.value,
             wire_estimate_before=sent_wire_estimate,

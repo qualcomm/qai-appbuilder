@@ -1223,7 +1223,7 @@ def _log_prompt_fingerprint(
     branch that produced it (the branches assemble DIFFERENT text, so mixing
     their digests would look like instability).
     """
-    _log.info(
+    _log.debug(
         "chat.diag.system_prompt_fingerprint",
         branch=branch,
         prompt_chars=len(prompt),
@@ -1242,7 +1242,7 @@ def _log_prompt_sections(parts: list[str]) -> None:
     chars — cheap enough for the send path, and no section TEXT is recorded.
     """
     kept = [p for p in parts if p.strip()]
-    _log.info(
+    _log.debug(
         "chat.diag.system_prompt_sections",
         section_count=len(kept),
         section_chars=[len(p) for p in kept],
@@ -1592,7 +1592,11 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         # ``_MODEL_BUILD_FALLBACK`` text already instructs the model to read
         # the model-builder SKILL.md on demand when the request truly needs it.
         auto_detected = False
-        if not effective_mode and self.auto_detect_model_build:
+        # A selected user-extension mode (``active_extensions``) is a mode the
+        # user chose, exclusive with the built-in ones: never auto-classify it
+        # (e.g. "QAIRT setup" inside Qualcomm Skill Manager is not a model-build turn).
+        extension_mode = bool(extra.get("active_extensions"))
+        if not effective_mode and self.auto_detect_model_build and not extension_mode:
             latest = extra.get("latest_user_message")
             if isinstance(latest, str):
                 detected = _auto_detect_tool_mode(latest)
@@ -2018,7 +2022,7 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         duplicated the authoritative ``payload["tools"]`` array.)
 
         ``skip_identity=True`` (discussion-mode opt-in, §3.1): omits the
-        QAI AppBuilder identity intro + working principles +
+        QAI Appbuilder identity intro + working principles +
         ``default_instructions`` + ``_MODEL_BUILD_FALLBACK`` routing block
         (those tell the model *it is QAI* — wrong for a user-defined
         discussion role). All knowledge sections (skill_rule /
@@ -2027,7 +2031,7 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         parts: list[str] = []
 
         # 1. identity_intro (skipped for discussion speakers — they are
-        # user-defined roles, NOT QAI AppBuilder; framing + persona via
+        # user-defined roles, NOT QAI Appbuilder; framing + persona via
         # ``extra["persona"]`` carry the speaker's identity instead).
         if not skip_identity:
             parts.append(self._effective_identity(extra))
@@ -2040,7 +2044,7 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
             parts.append(_AGENT_PRINCIPLES)
 
             # V1 parity (config/service_config.json system_prompts.identity_intro
-            # = "You are QAI AppBuilder, a personal AI assistant running on
+            # = "You are QAI Appbuilder, a personal AI assistant running on
             # Windows 11.\n\n" — nothing more): V1's DEFAULT cloud prompt goes
             # straight from identity to the model-build fallback. The extra
             # "Help the user with their questions about AI model building…"

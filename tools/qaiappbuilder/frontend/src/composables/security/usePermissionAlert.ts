@@ -11,7 +11,7 @@
  * -------
  * {@link usePermissionDialog} only feeds an in-page overlay
  * (`SecurityDialog.vue`, top-right, `v-if="isVisible && currentRequest"`).
- * When the QAI AppBuilder tab is backgrounded — the common case while the
+ * When the QAI Appbuilder tab is backgrounded — the common case while the
  * agent works — a `permission_request` frame still arrives on the global
  * `/api/events` stream and is enqueued, but the user sees NOTHING: the
  * overlay is off-screen, and there is no other cue. The backend then blocks

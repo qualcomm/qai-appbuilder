@@ -73,7 +73,7 @@ from qai.chat.domain.mode_template import ModeTemplate
 from qai.chat.domain.participant import Participant
 from qai.chat.domain.roster_template import RosterTemplate
 from qai.chat.domain.stream_frame import StreamFrame
-from qai.chat.domain.sub_agent_session import SubAgentSession
+from qai.chat.domain.sub_agent_session import SubAgentSession, SubAgentSessionStatus
 from qai.chat.domain.tab import ConversationTab
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -334,6 +334,23 @@ class ConversationRepositoryPort(Protocol):
 # ---------------------------------------------------------------------------
 # Sub-agent session repository
 # ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SubAgentStatusRow:
+    """The small columns of one sub-agent session (no transcript).
+
+    Returned by the OPTIONAL narrow reads ``find_status(id)`` and
+    ``list_statuses_by_root_conversation(root_id)`` a repository may offer
+    (they are not on :class:`SubAgentSessionRepositoryPort`, so existing
+    implementations stay valid; callers probe with ``getattr``). Pollers use
+    them so a 0.5 s wait loop does not decode every transcript each tick.
+    """
+
+    id: SubAgentSessionId
+    status: SubAgentSessionStatus
+    rounds: int
+    updated_at: datetime
+
+
 @runtime_checkable
 class SubAgentSessionRepositoryPort(Protocol):
     """Persistence port for :class:`SubAgentSession` aggregates (sub-agent context/memory).
@@ -723,6 +740,12 @@ class ToolInvocationRequest:
     conversation_id: ConversationId
     tool_name: str
     arguments: dict[str, Any]
+    # Which agent is making this call: ``"main"`` for the conversation's main
+    # agent, the sub-agent id for a sub-agent. The tab and conversation ids
+    # are SHARED by the main agent and all its sub-agents, so a tool that
+    # creates something with a lifetime (a background process) cannot tell
+    # who owns it without this. Tail-appended with a default (§3.1).
+    agent_id: str = "main"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1638,7 +1661,7 @@ class SystemPromptRequest:
     is_local_model: bool = False
     extra: dict[str, Any] | None = None
     skip_identity: bool = False
-    """Discussion-mode opt-in (additive, §3.1): skip the QAI AppBuilder
+    """Discussion-mode opt-in (additive, §3.1): skip the QAI Appbuilder
     identity intro + the ``_MODEL_BUILD_FALLBACK`` routing block in the
     default branch (those are about *who QAI is* + V1 routing fallbacks).
     Keep everything else (skill_rule / tools_intro / Python env / workspace
@@ -1697,6 +1720,30 @@ class SystemPromptBuilderPort(Protocol):
     def build(self, request: SystemPromptRequest) -> SystemPromptResult:
         """Return the system prompt text and effective tool mode."""
         ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PromptAddenda:
+    """Extra prompt text contributed by the composition root for one turn.
+
+    ``system_suffix`` is appended to the system prompt. It must only change
+    when the contributing configuration changes (never per turn), because the
+    whole system prompt is one prompt-cache prefix.
+
+    ``context`` varies with per-turn state (what the user has selected). It is
+    sent as a synthetic user-role message right before the real user message
+    -- the same channel as the SKILL body -- so the system prompt stays
+    byte-stable. Empty strings mean "nothing".
+    """
+
+    system_suffix: str = ""
+    context: str = ""
+
+
+#: ``provider(selected) -> PromptAddenda``. ``selected`` is the set of names the
+#: client marked active for this turn (``extra["active_extensions"]``). The chat
+#: context does not interpret the names; the provider does.
+PromptAddendaProvider = Callable[[frozenset[str]], PromptAddenda]
 
 
 # ---------------------------------------------------------------------------
@@ -2399,6 +2446,17 @@ class McpServerStatus:
     tool_count: int = 0
     tool_names: tuple[str, ...] = ()
     error: str = ""
+    # Who provides the server (tail-appended). ``""`` = the user's own
+    # (persisted, editable); otherwise e.g. ``"extension:<name>"`` -- a
+    # contributed server: never persisted, read-only except enable/disable.
+    source: str = ""
+
+
+class McpServerReadOnlyError(ValueError):
+    """An edit / remove of a contributed (e.g. extension-provided) MCP server.
+
+    Raised by the registry; such a server can only be enabled or disabled.
+    """
 
 
 @runtime_checkable
@@ -2888,6 +2946,9 @@ __all__ = [
     "SystemPromptBuilderPort",
     "SystemPromptRequest",
     "SystemPromptResult",
+    "PromptAddenda",
+    "PromptAddendaProvider",
+    "McpServerReadOnlyError",
     # PR-402 — title generation
     "TitleGeneratorPort",
     "TitleGenerationRequest",

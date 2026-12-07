@@ -93,11 +93,29 @@ const cloudModels = {
   supportsStreaming: "Supports Streaming",
   paramsTitle: "Supported Parameters",
   paramsDesc:
-    "Turn a parameter off when this model rejects it (the request would otherwise fail). The chat sampling panel still shows the control, but unsupported parameters are dropped before the request is sent.",
+    "Turn max_tokens off when this model rejects it (the request would otherwise fail). temperature and top_p are never sent to cloud models; the service's own defaults apply.",
+  paramThinkingHint:
+    "Qwen3 thinking. Off: requests carry enable_thinking: false, so the model answers without thinking.",
   paramThoughtSigHint:
     "Enable only for Vertex AI thinking models (e.g. Gemini) that require the thought signature to be echoed back.",
   title: "Cloud Models",
   unpin: "Unpin",
+  presetLabel: "Provider preset",
+  presetSearch: "Type to search providers (leave empty for Custom)",
+  presetNoMatch: "No matching provider. Pick Custom to enter a URL.",
+  presetCustom: "Custom (enter URL manually)",
+  presetPick: "Choose a provider...",
+  presetGetKey: "Get an API key",
+  presetLocalNoKey: "Local service, no API key needed.",
+  fetchModels: "Fetch models",
+  fetchingModels: "Fetching...",
+  fetchModelsNeedUrl: "Enter a Base URL first.",
+  fetchModelsNeedKey: "Enter the API Key first.",
+  fetchModelsFailed: "Could not fetch models: {error}. You can still type a Model ID manually.",
+  fetchModelsEmpty: "The endpoint returned no models. Type a Model ID manually.",
+  fetchedModelsCount: "{count} models available",
+  fetchedModelsSearch: "Search models...",
+  fetchedModelsPick: "Pick a model to fill Model ID",
 };
 
 export default cloudModels;
