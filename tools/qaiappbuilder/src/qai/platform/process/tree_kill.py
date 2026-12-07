@@ -107,10 +107,14 @@ def best_effort_tree_kill(proc: asyncio.subprocess.Process) -> None:
     immediate, non-awaiting kill is needed. For an awaited kill-and-reap use
     :func:`terminate_process_tree`.
     """
+    # Walk the subtree FIRST, while the parent is still alive: ``taskkill /T``
+    # finds children through the parent PID, so once ``proc.kill()`` has ended
+    # the parent it can no longer see them and they are orphaned (seen with a
+    # ``cmd.exe`` -> ``ping`` / ``npx.CMD`` -> ``node`` chain).
+    _taskkill_tree(proc.pid)
     # already exited / not yet started — best-effort
     with contextlib.suppress(ProcessLookupError, OSError):
         proc.kill()
-    _taskkill_tree(proc.pid)
 
 
 async def terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
