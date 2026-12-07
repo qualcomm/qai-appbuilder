@@ -17,7 +17,6 @@ Public API is intentionally small: ``configure_logging`` and ``get_logger``.
 
 from __future__ import annotations
 
-import json
 import logging
 import logging.handlers
 import sys
@@ -30,7 +29,6 @@ from structlog.types import EventDict, Processor
 
 from qai.platform.time import SystemClock
 
-from .redact_log import redact_log_text
 from .context import current_correlation_id, current_request_id
 
 LogFormat = Literal["json", "console"]
@@ -211,51 +209,10 @@ def _make_formatter(
         processors.append(structlog.processors.JSONRenderer(sort_keys=True))
     else:
         processors.append(structlog.dev.ConsoleRenderer(colors=colors, sort_keys=True))
-    return _RedactingFormatter(
-        json_output=(fmt == "json"),
+    return structlog.stdlib.ProcessorFormatter(
         foreign_pre_chain=shared_processors,
         processors=processors,
     )
-
-
-def _redact_json_values(obj: Any) -> Any:
-    if isinstance(obj, str):
-        return redact_log_text(obj)
-    if isinstance(obj, dict):
-        return {k: _redact_json_values(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_redact_json_values(v) for v in obj]
-    return obj
-
-
-class _RedactingFormatter(structlog.stdlib.ProcessorFormatter):
-    """Mask credentials in the FINAL text of every record (file and stderr).
-
-    Runs after rendering, so it also covers what no field processor can see: a traceback
-    (and the locals the rich renderer prints), dict-valued fields and foreign stdlib records.
-    Never raises and never leaks: if masking itself fails, a placeholder line is written
-    instead of the unmasked text.
-    """
-
-    def __init__(self, *args: Any, json_output: bool = False, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._json_output = json_output
-
-    def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
-        try:
-            out = redact_log_text(text)
-            if self._json_output and out != text:
-                try:
-                    json.loads(out)
-                except ValueError:
-                    # a mask cut a quote: redo it value by value so the line stays valid JSON
-                    out = json.dumps(
-                        _redact_json_values(json.loads(text)), sort_keys=True, ensure_ascii=False
-                    )
-            return out
-        except Exception:  # noqa: BLE001 - logging must not raise, and must not leak
-            return "<log line not written: redaction failed>"
 
 
 class _SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):

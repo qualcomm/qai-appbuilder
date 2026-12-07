@@ -50,7 +50,6 @@ import { attachActiveChatRun } from "./useActiveChatRunAttach";
 import { useConversationsStore } from "@/stores/conversations";
 import { useUiStore } from "@/stores/ui";
 import { gomasterMode } from "@/composables/useForgeConfig";
-import { activeExtensionsFor } from "@/composables/useExtensionModes";
 
 export type TransportKind = "ws" | "sse";
 
@@ -1073,9 +1072,6 @@ export function useChatTransport(
         maxTokens: sampling.maxTokens,
         disabledTools: sessionOverride.disabledTools,
         disabledSkills: sessionOverride.disabledSkills,
-        // The extension whose mode is selected in this tab (its "active"
-        // prompt fragments join the turn's context).
-        activeExtensions: toolMode === null ? activeExtensionsFor(tab?.id) : [],
         // UI language so the backend localizes its feature-mode system-prompt
         // framing to the language the user selected (additive; §3.1).
         locale: uiStore.locale,
@@ -1482,11 +1478,6 @@ export function useChatTransport(
       qs.push(
         `disabled_skills=${encodeURIComponent(JSON.stringify(sessionOverride.disabledSkills))}`,
       );
-    }
-    // Exclusive with built-in modes: never both on one turn.
-    const activeExtensions = toolMode === null ? activeExtensionsFor(tabId) : [];
-    if (activeExtensions.length > 0) {
-      qs.push(`active_extensions=${encodeURIComponent(JSON.stringify(activeExtensions))}`);
     }
     const url = `${path}?${qs.join("&")}`;
 

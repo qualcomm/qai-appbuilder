@@ -28,7 +28,7 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: bash setup.sh [--frontend | --no-frontend]
 
-Set up QAI Appbuilder on Linux.
+Set up QAI AppBuilder on Linux.
 
 The web UI (frontend/dist) is normally shipped prebuilt in the release
 package; in that case it is used as is and Node.js/pnpm are not needed. When
@@ -165,7 +165,7 @@ fi
 # file (e.g. libcdsprpc.so.1 -> libcdsprpc.so.1.0.0) and does NOT create
 # the unversioned symlink that dlopen("libcdsprpc.so") needs. This is a
 # known OS-packaging defect — unrelated to the QAIRT SDK version or the
-# QAI Appbuilder code — affecting every QCS8300 (and similar Qualcomm IoT)
+# QAI AppBuilder code — affecting every QCS8300 (and similar Qualcomm IoT)
 # board that uses this package. Detect + auto-install + auto-fix here so
 # every new board hits this exactly once, during setup.
 if [[ "$OS_TYPE" == "linux" && "$ARCH" == "aarch64" ]]; then

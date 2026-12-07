@@ -159,12 +159,6 @@ class Ready:
                 )
 
 
-#: ``owner_agent_id`` of a process started by the conversation's MAIN agent.
-#: Never empty: every process names its starter, so a notice about it can be
-#: addressed to exactly one agent. A sub-agent uses its own sub-agent id.
-MAIN_AGENT_ID: str = "main"
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Info:
     """Externally-visible state of one tracked background process.
@@ -209,12 +203,6 @@ class Info:
     # by :func:`qai.security.domain.native_guard_denial_message.
     # build_native_guard_denial_note`); consumers append it verbatim.
     exit_diagnostics: str = ""
-    # Which agent started this process: :data:`MAIN_AGENT_ID` for the main
-    # agent, the sub-agent id for a sub-agent. ``session_id`` is the
-    # CONVERSATION id and is shared by the main agent and every sub-agent, so
-    # it cannot say who started a process; this field can. Tail-appended with
-    # a default (AGENTS.md §3.1) so existing constructors keep working.
-    owner_agent_id: str = MAIN_AGENT_ID
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.startswith("bgp"):
@@ -301,14 +289,10 @@ class StartInput:
     # (e.g. writing to Temp). Callers that do NOT set this flag get the
     # same allow-all behaviour as before the guard was introduced.
     inject_file_guard: bool = False
-    # The agent that is starting this process (see :data:`MAIN_AGENT_ID`).
-    owner_agent_id: str = MAIN_AGENT_ID
 
     def __post_init__(self) -> None:
         if not isinstance(self.session_id, str) or not self.session_id:
             raise ValueError("session_id must be a non-empty str")
-        if not isinstance(self.owner_agent_id, str) or not self.owner_agent_id:
-            raise ValueError("owner_agent_id must be a non-empty str")
         if not isinstance(self.command, str) or not self.command.strip():
             raise ValueError("command must be a non-empty (after-strip) str")
         if self.lifetime != "session":
@@ -524,17 +508,6 @@ class BackgroundProcessManagerPort(Protocol):
         """
         ...
 
-    async def stop_owner(
-        self, session_id: str, owner_agent_id: str
-    ) -> "list[Info]":
-        """Silently terminate the live processes one agent started.
-
-        Matches ``session_id`` AND ``owner_agent_id``; only non-terminal
-        records are touched and no completion notice is published. Returns
-        the pre-termination snapshots of what was stopped.
-        """
-        ...
-
     async def adopt(
         self,
         *,
@@ -543,7 +516,6 @@ class BackgroundProcessManagerPort(Protocol):
         command: str,
         cwd: str,
         description: str | None = None,
-        owner_agent_id: str = MAIN_AGENT_ID,
     ) -> "Info":
         """Adopt an already-running :class:`asyncio.subprocess.Process` into the manager.
 
@@ -573,8 +545,6 @@ class BackgroundProcessManagerPort(Protocol):
             cwd: The cwd the child was spawned with.
             description: Optional human-readable description; when ``None``
                 the manager derives one from ``command``.
-            owner_agent_id: The agent whose ``exec`` was handed off
-                (:data:`MAIN_AGENT_ID` or a sub-agent id).
 
         Returns the freshly-minted :class:`Info` snapshot.
 

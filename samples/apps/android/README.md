@@ -33,7 +33,7 @@ Native TFLite C API/JNI integration belongs to a separate runtime project and is
 
 ## Build and Run SuperResolution sample app on Mobile Phone(Snapdragon® 8 Elite and Snapdragon® 8 Elite Gen 5)
 
-The SuperResolution Android app demonstrates on-device **4x image super-resolution** powered by [QAI Appbuilder](https://github.com/qualcomm/qai-appbuilder) on Snapdragon-based Android devices. It runs inference entirely on the device's Neural Processing Unit (NPU / HTP) via the Qualcomm AI Runtime SDK, with no cloud dependency.
+The SuperResolution Android app demonstrates on-device **4x image super-resolution** powered by [QAI AppBuilder](https://github.com/qualcomm/qai-appbuilder) on Snapdragon-based Android devices. It runs inference entirely on the device's Neural Processing Unit (NPU / HTP) via the Qualcomm AI Runtime SDK, with no cloud dependency.
 
 ### Key Features
 
@@ -140,7 +140,7 @@ You can set up all required dependencies either **automatically** using the prov
 A `setup.bat` script is provided in the project root directory to automate the dependency setup steps below. It performs the following actions automatically:
 
 1. **Checks for Android Studio** — if not installed, downloads and installs [Android Studio](https://developer.android.com/studio) silently.
-2. **Downloads QAIRT SDK** (`QAIRT_v2.48.40.260702.zip`) from the [QAI Appbuilder releases](https://github.com/qualcomm/qai-appbuilder/releases/download/v2.48.40/QAIRT_v2.48.40.260702.zip), extracts it, copies `QAIAppBuilder` to `app\src\main\cpp\External\` and `arm64-v8a` libraries to `app\libs\`, then deletes the zip.
+2. **Downloads QAIRT SDK** (`QAIRT_v2.48.40.260702.zip`) from the [QAI AppBuilder releases](https://github.com/qualcomm/qai-appbuilder/releases/download/v2.48.40/QAIRT_v2.48.40.260702.zip), extracts it, copies `QAIAppBuilder` to `app\src\main\cpp\External\` and `arm64-v8a` libraries to `app\libs\`, then deletes the zip.
 3. **Clones xtensor** (v0.25.0) and **xtl** (v0.7.7) into `app\src\main\cpp\External\`.
 4. **Downloads OpenCV Android SDK** (`opencv-4.12.0-android-sdk.zip`), extracts it, copies `OpenCV-android-sdk\sdk\native` to `app\src\main\cpp\External\OpenCV`, then deletes the zip.
 
@@ -174,7 +174,7 @@ For QNN `.bin` model support (required):
 • **Set up QAIAppBuilder:**<br>
 Under `SuperResolution\app\src\main\cpp\External\`, create folder `QAIAppBuilder\include\`.<br>
 Copy `qai-appbuilder\src\LibAppBuilder.hpp` and `qai-appbuilder\src\Lora.hpp` to that folder.<br>
-Refer to [Build QAI Appbuilder for android](https://github.com/qualcomm/qai-appbuilder/blob/main/BUILD.md) to build `libappbuilder.so`, then copy it to `SuperResolution\app\src\main\cpp\External\QAIAppBuilder\`.<br>
+Refer to [Build QAI AppBuilder for android](https://github.com/qualcomm/qai-appbuilder/blob/main/BUILD.md) to build `libappbuilder.so`, then copy it to `SuperResolution\app\src\main\cpp\External\QAIAppBuilder\`.<br>
 
 • **Get xtensor and xtl** (used by the C++ pre/post-processing mode):<br>
 ```

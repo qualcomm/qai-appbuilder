@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Whisper Tiny EN** is OpenAI's Whisper Tiny model (English-only) for automatic speech recognition (ASR), running on the Snapdragon NPU (HTP) via QAI Appbuilder. It is the smallest and fastest Whisper variant, ideal for real-time or resource-constrained applications.
+**Whisper Tiny EN** is OpenAI's Whisper Tiny model (English-only) for automatic speech recognition (ASR), running on the Snapdragon NPU (HTP) via QAI AppBuilder. It is the smallest and fastest Whisper variant, ideal for real-time or resource-constrained applications.
 
 - **Task**: Automatic Speech Recognition (ASR)
 - **Language**: English

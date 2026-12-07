@@ -1,8 +1,8 @@
-# QAI Appbuilder Python Samples Guide
+# QAI AppBuilder Python Samples Guide
 
 ## Introduction
 
-This guide describes how to run the Python sample inference scripts in this repository using QAI Appbuilder on Windows on Snapdragon (WoS) and other supported platforms. It covers the interactive launcher (`run_inference.py`), the shared utility modules in `common/`, and the inference patterns used by each sample category.
+This guide describes how to run the Python sample inference scripts in this repository using QAI AppBuilder on Windows on Snapdragon (WoS) and other supported platforms. It covers the interactive launcher (`run_inference.py`), the shared utility modules in `common/`, and the inference patterns used by each sample category.
 
 All sample scripts are located under `samples/` and follow a consistent `Init → Inference → Release` pattern backed by `QNNContext` from `qai_appbuilder`.
 
@@ -82,7 +82,7 @@ The `common/` directory contains shared modules imported by the sample scripts. 
 
 ### 2.1 `setup.py` — Environment Setup
 
-Automates installation of QAI Appbuilder and QNN runtime libraries.
+Automates installation of QAI AppBuilder and QNN runtime libraries.
 
 ```
 cd qai-appbuilder\samples\common

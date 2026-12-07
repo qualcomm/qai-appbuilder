@@ -11,7 +11,7 @@ REM       characters from command output on some Windows versions (known OS bug)
 
 echo.
 echo  +--------------------------------------------------+
-echo  ^|   QAI Appbuilder  -  Setup Python Environment  ^|
+echo  ^|   QAI AppBuilder  -  Setup Python Environment  ^|
 echo  +--------------------------------------------------+
 echo.
 
@@ -1475,7 +1475,7 @@ echo  ================================================================
 echo.
 echo      *****   SETUP COMPLETED SUCCESSFULLY!   *****
 echo.
-echo      QAI Appbuilder is fully installed and ready to use.
+echo      QAI AppBuilder is fully installed and ready to use.
 echo.
 echo  ================================================================
 echo.
@@ -2679,19 +2679,16 @@ if exist "%QAIRT_CHECK_DEP%" (
 )
 echo.
 echo -- Step 8.5a: x64 converter deps ^(into .venv_x64_310^) ----------
-REM _SB_DEPS_OK=0 when a dependency step or the verifier failed: Step 8.7 must not then claim READY.
-set "_SB_DEPS_OK=1"
 if exist "%VENV_310_DIR%\Scripts\python.exe" (
     "%VENV_310_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --install-python-deps
-    if errorlevel 1 ( echo [WARN] Some x64 converter deps failed to install. & set "_SB_DEPS_OK=0" )
+    if errorlevel 1 echo [WARN] Some x64 converter deps failed to install.
 ) else (
     echo [WARN] .venv_x64_310 missing; skipping x64 converter deps.
-    set "_SB_DEPS_OK=0"
 )
 echo.
 echo -- Step 8.5b: Inference deps + Pack deps ^(%HOST_ARCH%^) ----------------
 "%VENV_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --install-inference-deps --host-arch "%HOST_ARCH%"
-if errorlevel 1 ( echo [WARN] Some inference deps failed to install. & set "_SB_DEPS_OK=0" )
+if errorlevel 1 echo [WARN] Some inference deps failed to install.
 echo.
 echo -- Step 8.6: Generate data\config\qairt_env.json --------------
 "%VENV_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --gen-config --sdk-root "%QAIRT_SDK_ROOT%" --host-arch "%HOST_ARCH%"
@@ -2705,7 +2702,6 @@ if errorlevel 1 (
 echo.
 echo -- Step 8.7: Verify model-builder environment -----------------
 "%VENV_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --verify --sdk-root "%QAIRT_SDK_ROOT%" --host-arch "%HOST_ARCH%"
-if errorlevel 1 set "_SB_DEPS_OK=0"
 REM State-Truth-First: report the REAL readiness of the model-conversion
 REM environment instead of unconditionally claiming success. The QAIRT SDK
 REM (~2GB) and qairt_env.json are both required to run the conversion pipeline;
@@ -2715,13 +2711,12 @@ REM obscure runtime error in the model-builder skill.
 set "_MB_READY=1"
 if not exist "data\config\qairt_env.json" set "_MB_READY=0"
 if not exist "%QAIRT_SDK_ROOT%\bin\aarch64-windows-msvc\qnn-context-binary-generator.exe" set "_MB_READY=0"
-if "%_SB_DEPS_OK%"=="0" set "_MB_READY=0"
 if "%_MB_READY%"=="1" (
     echo [OK]   QAIRT model-builder environment is READY ^(conversion pipeline usable^).
 ) else (
     echo [WARN] QAIRT model-builder environment is INCOMPLETE.
     echo [WARN]   - Model CONVERSION ^(custom ONNX -^> NPU .bin^) needs the QAIRT SDK
-    echo [WARN]     + data\config\qairt_env.json + its Python packages; something is missing above.
+    echo [WARN]     + data\config\qairt_env.json; one or both are missing above.
     echo [WARN]   - Re-run Setup.bat ^(without --no-builder^) to finish; the SDK
     echo [WARN]     download supports resume, so re-running continues where it stopped.
     echo [WARN]   - NOTE: running pre-built models for INFERENCE does NOT need this

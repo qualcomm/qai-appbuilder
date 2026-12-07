@@ -43,9 +43,6 @@ from qai.service_release.domain.value_objects import (
 )
 
 _VERSION_RE = re.compile(r"^\d+(\.\d+)*$")
-# GenieAPIService versions offered on the Downloads page. The remote manifest
-# may list older builds (e.g. v2.3.7); only these are shown to the user.
-_SUPPORTED_SERVICE_VERSIONS = frozenset({"2.48.40"})
 _MODEL_ID_RE = re.compile(r"^[\w\-\.]+$")
 _VALID_FORMATS = {"qnn", "gguf", "mnn"}
 _VALID_HARDWARE = {"npu", "gpu", "cpu"}
@@ -217,10 +214,9 @@ class HttpCatalogSource(ServiceCatalogSourcePort):
             entries = _parse_release_manifest(data)
         else:
             entries = _parse_version_list_text(text)
-        entries = [e for e in entries if e.version in _SUPPORTED_SERVICE_VERSIONS]
         if not entries:
             raise CatalogUnavailableError(
-                "No supported versions found. Expected JSON release_manifest or "
+                "No valid versions found. Expected JSON release_manifest or "
                 "plain-text '<version> <url>' lines."
             )
         return entries

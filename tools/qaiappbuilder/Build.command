@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 # =============================================================================
-# Build.command  —  编译 QAI Appbuilder 的 Vue/Vite 前端（macOS 版）
+# Build.command  —  编译 QAI AppBuilder 的 Vue/Vite 前端（macOS 版）
 #
 # 等价复刻 Windows 的 Setup.bat Step 5b（Node + pnpm 工具链）+ Build.bat：
 #   1. 确保 Node.js >= 22（使用系统已安装的 Node）
@@ -24,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FRONTEND_DIR="$SCRIPT_DIR/frontend"
 
 echo "============================================================"
-echo " QAI Appbuilder — 前端构建 (Vue 3 + Vite)"
+echo " QAI AppBuilder — 前端构建 (Vue 3 + Vite)"
 echo " 仓库根 : $SCRIPT_DIR"
 echo " 前端目录: $FRONTEND_DIR"
 echo "============================================================"

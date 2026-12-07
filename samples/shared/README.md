@@ -14,7 +14,7 @@ shared/
 
 | File | Used By | Description |
 |------|---------|-------------|
-| `setup.py` | — | Automated environment setup: installs QAI Appbuilder + QNN runtime libraries |
+| `setup.py` | — | Automated environment setup: installs QAI AppBuilder + QNN runtime libraries |
 | `install.py` | All samples | `download_qai_hubmodel()`, `download_url()`, `detect_device_model()`, `get_cpu_name()`, `validate_chipset()` |
 | `image_processing.py` | CV + Multimodal | `preprocess_PIL_image`, `pil_resize_pad`, `pil_undo_resize_pad`, `preprocess_inputs`, `resize_pad` |
 | `_image_classification.py` | beit, googlenet, inception_v3 | `ImageClassificationQNNContext`, `preprocess_for_classification`, `top_k_classifications`, `load_imagenet_labels` |
@@ -38,7 +38,7 @@ python setup.py
 ```
 
 This automatically:
-1. Downloads and installs the QAI Appbuilder Python package
+1. Downloads and installs the QAI AppBuilder Python package
 2. Downloads and installs the required QNN runtime libraries for your device
 
 ## C++ Dependencies (`cpp/`)

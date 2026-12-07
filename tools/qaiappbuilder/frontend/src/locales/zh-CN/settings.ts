@@ -26,7 +26,7 @@ const settings = {
   subtitle: {
     agent: "Agent 循环调优与各子智能体档位的模型覆盖",
     aiCoding: "forge_config.json — AI 编程助手设置",
-    app: "forge_config.json — QAI Appbuilder 应用设置",
+    app: "forge_config.json — QAIModelBuilder 应用设置",
     claudeCode: "forge_config.json (claude_code) — Claude Code AI 编程助手设置",
     cloudModels: "cloud_models.json — 聊天界面云端模型目录",
     codingModes: "\"编程\"模式下各工作角色的系统提示词（仅云端模型生效）",
@@ -34,7 +34,6 @@ const settings = {
     mcp: "Model Context Protocol 服务器 — 连接外部工具提供方",
     opencode: "forge_config.json (opencode) — Open Code AI 编程助手设置",
     scheduledTasks: "定时任务 — 查看、编辑内容，并设置每个任务的工具 / 技能权限",
-    extensions: "扩展 — 添加、配置、启用/停用和卸载你自己的扩展",
     search: "Agent 搜索工具背后的搜索引擎 — 开关、实测质量与 API Key",
   },
   tab: {
@@ -46,7 +45,6 @@ const settings = {
     hooks: "Hook",
     mcp: "MCP",
     scheduledTasks: "定时任务",
-    extensions: "扩展",
     search: "搜索",
   },
   tabAiCoding: "AI 编程",

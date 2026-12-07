@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Real-ESRGAN x4plus** upscales images by 4× using a deep residual network, running on the Snapdragon NPU (HTP) via QAI Appbuilder. Supports multiple model formats: `.bin` (precompiled HTP binary), `.dlc` (float DLC), and `.onnx` (FP16, auto-generated).
+**Real-ESRGAN x4plus** upscales images by 4× using a deep residual network, running on the Snapdragon NPU (HTP) via QAI AppBuilder. Supports multiple model formats: `.bin` (precompiled HTP binary), `.dlc` (float DLC), and `.onnx` (FP16, auto-generated).
 
 - **Task**: Image Super-Resolution (4× upscaling)
 - **Input**: Any RGB image

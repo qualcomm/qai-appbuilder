@@ -1,7 +1,7 @@
 ﻿# Audio Generation
 
 Text-to-speech (TTS) models that synthesize natural-sounding speech from text,
-running fully on the Snapdragon NPU (HTP) via QAI Appbuilder.
+running fully on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 ## Models
 

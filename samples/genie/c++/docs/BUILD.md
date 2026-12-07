@@ -81,7 +81,7 @@ For manual configuration and troubleshooting, see [BUILD_ANDROID_README.md](BUIL
 ## Build for Linux (ARM64)
 
 Building the service on a Qualcomm-based ARM64 Linux device uses the **same
-toolchain and SDK** as the QAI Appbuilder Linux build. If your machine can
+toolchain and SDK** as the QAI AppBuilder Linux build. If your machine can
 already build the `qai_appbuilder` Python wheel, it can build GenieAPIService
 without any extra setup.
 

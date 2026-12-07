@@ -1,4 +1,4 @@
-# QAI Appbuilder Install SOP (Reusable)
+# QAI AppBuilder Install SOP (Reusable)
 
 ## Purpose
 Install `qai_appbuilder` from PyPI on an Ubuntu 24.04 target
@@ -71,7 +71,7 @@ Expected:
 
   and confirm the output ends with `Done!!` before continuing.
 
-## 2. Install QAI Appbuilder with pip
+## 2. Install QAI AppBuilder with pip
 
 Use PyPI as the default install path:
 

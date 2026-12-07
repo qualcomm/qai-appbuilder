@@ -3,7 +3,7 @@
 本文档说明如何在基于 Qualcomm 的 ARM64 Linux 设备上（或在与 QAIRT 运行时 ABI 匹配的任意
 aarch64 Linux 环境中）构建 **GenieAPIService** C++ 二进制文件。
 
-> 该构建环境**与 QAI Appbuilder 的 Linux 构建环境完全相同**。如果你的机器已经能够构建
+> 该构建环境**与 QAI AppBuilder 的 Linux 构建环境完全相同**。如果你的机器已经能够构建
 > `qai_appbuilder` wheel，那么在同一台机器上构建 GenieAPIService 不需要任何额外依赖。
 
 ---

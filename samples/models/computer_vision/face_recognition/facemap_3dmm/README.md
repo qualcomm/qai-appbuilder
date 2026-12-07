@@ -2,7 +2,7 @@
 
 ## Overview
 
-**FaceMap 3DMM** predicts 264 3D Morphable Model (3DMM) parameters from a face image and renders 68 facial landmarks, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**FaceMap 3DMM** predicts 264 3D Morphable Model (3DMM) parameters from a face image and renders 68 facial landmarks, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: 3D Face Modeling + Facial Landmark Detection
 - **Input**: Face image

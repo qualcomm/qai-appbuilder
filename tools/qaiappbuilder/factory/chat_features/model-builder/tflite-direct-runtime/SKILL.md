@@ -1,6 +1,6 @@
 ---
 name: tflite-direct-runtime
-description: Use when running a custom TensorFlow Lite `.tflite` model directly with QAI Appbuilder on Linux ARM64, Windows, or Android, including QNN LiteRT delegate and CPU-provider selection.
+description: Use when running a custom TensorFlow Lite `.tflite` model directly with QAI AppBuilder on Linux ARM64, Windows, or Android, including QNN LiteRT delegate and CPU-provider selection.
 ---
 
 # TFLite Direct Runtime

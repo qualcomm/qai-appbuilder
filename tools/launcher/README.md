@@ -1,7 +1,7 @@
 <br>
 
 <div align="center">
-  <h3>Setup the QAI Appbuilder runtime environment fast and easily.</h3>
+  <h3>Setup the QAI AppBuilder runtime environment fast and easily.</h3>
   <p><i> SIMPLE | EASY | FAST </i></p>
 </div>
 <br>
@@ -10,8 +10,8 @@
 This software is provided “as is,” without any express or implied warranties. The authors and contributors shall not be held liable for any damages arising from its use. The code may be incomplete or insufficiently tested. Users are solely responsible for evaluating its suitability and assume all associated risks. <br>
 Note: Contributions are welcome. Please ensure thorough testing before deploying in critical systems.
 
-## QAI Appbuilder Launcher 
-This guide introduces how to setup the QAI Appbuilder runtime environment fast and easily through our Windows batch scripts. <br>
+## QAI AppBuilder Launcher 
+This guide introduces how to setup the QAI AppBuilder runtime environment fast and easily through our Windows batch scripts. <br>
 Note: If the following automatic installation script doesn't work for some reason, please try to manually configure what you are interested in according to the following guidelines. <br>
 [Setup Python Environment](../../docs/python.md) <br>
 [WebUI Apps](../../samples/apps/webui/) | [GenieAPIService (Python)](../../samples/genie/python/) | [GenieAPIService (C++)](../../samples/genie/c++/) | [Samples](../../samples/)
@@ -27,7 +27,7 @@ There are two ways to get our Windows batch scripts:
 
 |  Script   | Description  |
 |  ----  | :----    |
-| `1.Install_QAI_AppBuilder.bat` | **[Run first]** Sets up the complete QAI Appbuilder environment. Installs [aria2c](https://github.com/minnyres/aria2-windows-arm64/releases) (ARM64 multi-threaded downloader) and [Pixi](https://pixi.sh/) (v0.49.0, ARM64) if not present, configures Pixi TLS settings, then runs `Install_Tools.py` to install wget, Git (ARM64 portable), Visual C++ Redistributable, clone/update the `qai-appbuilder` repository, and download [GenieAPIService](https://github.com/qualcomm/qai-appbuilder/releases/download/v2.44.0/GenieAPIService_Stable_QAIRT_v73.zip). Finally installs the QAI Appbuilder Python package. Re-running this script will pull the latest changes from the repository. |
+| `1.Install_QAI_AppBuilder.bat` | **[Run first]** Sets up the complete QAI AppBuilder environment. Installs [aria2c](https://github.com/minnyres/aria2-windows-arm64/releases) (ARM64 multi-threaded downloader) and [Pixi](https://pixi.sh/) (v0.49.0, ARM64) if not present, configures Pixi TLS settings, then runs `Install_Tools.py` to install wget, Git (ARM64 portable), Visual C++ Redistributable, clone/update the `qai-appbuilder` repository, and download [GenieAPIService](https://github.com/qualcomm/qai-appbuilder/releases/download/v2.44.0/GenieAPIService_Stable_QAIRT_v73.zip). Finally installs the QAI AppBuilder Python package. Re-running this script will pull the latest changes from the repository. |
 | `2.Install_LLM_Models.bat` | Downloads and installs the [IBM-Granite-v3.1-8B-Instruct](https://aihub.qualcomm.com/compute/models/ibm_granite_v3_1_8b_instruct) LLM model (serialized `.bin` files) and its tokenizer automatically into `qai-appbuilder/samples/genie/python/models/IBM-Granite-v3.1-8B/`. <br>You can replace this model with your own LLM model. See [here](../../samples/genie/python/README.md#setup-custom-model) for steps on using a custom model. |
 | `3.Start_GenieAPIService.bat` | Starts the [GenieAPIService](../../samples/genie/c++/) — an OpenAI-compatible C++ API service. Defaults to `IBM-Granite-v3.1-8B` model config. Supports passing a custom model config name as a parameter, e.g.: `3.Start_GenieAPIService.bat "Qwen2.0-7B-SSD"`. Keep this window open while the service is running. |
 | `4.Start_WebUI.bat` | Launches one of the following WebUI applications (interactive selection): <br>**1. ImageRepairApp** — AI-powered image inpainting/repair WebUI. <br>**2. GenieWebUI** — LLM chat WebUI powered by Genie. |
@@ -50,7 +50,7 @@ tools/launcher/
     ├── Install_Helper.py          # Download utilities (aria2c / wget / requests fallback)
     ├── Install_LLM_Models.py      # LLM model download & extraction logic
     ├── Install_Pixi.ps1           # Pixi installer & environment setup
-    ├── Install_QAI_AppBuilder.ps1 # QAI Appbuilder package installer
+    ├── Install_QAI_AppBuilder.ps1 # QAI AppBuilder package installer
     ├── Install_Tools.py           # Installs wget, Git, VC++ Redist, clones repo, downloads GenieAPIService
     ├── Install_Visual_Studio.ps1  # Visual Studio Build Tools checker & installer
     ├── Install_Visual_Studio.py   # VS Build Tools download & silent install

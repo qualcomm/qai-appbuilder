@@ -65,7 +65,6 @@ dependencies = [
   # MCP SDK: capped below 2.0 -- mcp 2.x removed ``mcp.server.fastmcp`` which
   # the MCP client/installer (chat/adapters/mcp_client.py) relies on.
   "mcp>=1.19,<2.0",
-  "packaging>=24.0",  # Qualcomm skill wheel requirement/version checks
 
   # data / serialization
   "pydantic>=2.7,<3.0",
@@ -139,7 +138,7 @@ dependencies = [
   # Has a native cp313 win_arm64 wheel on PyPI.
   "regex>=2023.10.3",
 
-  # QAI Appbuilder inference binding (NPU). Windows ARM64 only: PyPI has a native
+  # QAI AppBuilder inference binding (NPU). Windows ARM64 only: PyPI has a native
   # cp313 ``win_arm64`` wheel. Do NOT widen the marker to AMD64: the PyPI
   # ``win_amd64`` wheel is not a real x64 build and fails to load on an x64 CPU
   # ("DLL initialization routine failed"); x64 installs the ``<version>.1`` wheel

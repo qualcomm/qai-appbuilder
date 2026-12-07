@@ -56,11 +56,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from interfaces.http.sse import stream_progress_frames as _stream_progress_frames
 
-from qai.chat.domain.model_profiles import get_context_limit
-from qai.model_catalog.application.use_cases.probe_endpoint import (
-    ProbeProviderEndpointCommand,
-)
-from qai.model_catalog.domain.provider_presets import PROVIDER_PRESETS
 from qai.model_catalog.application.use_cases.register_model_entry import (
     RegisterModelEntryCommand,
 )
@@ -241,46 +236,6 @@ class ProviderConfigsResponse(BaseModel):
     """List of provider configs."""
 
     providers: list[dict[str, Any]]
-
-
-class ProviderPresetDTO(BaseModel):
-    """One built-in provider preset (endpoint info only, no models)."""
-
-    id: str
-    name: str
-    name_zh: str
-    region: str
-    category: str
-    base_url: str
-    api_key_url: str
-    requires_api_key: bool
-
-
-class ProviderPresetsResponse(BaseModel):
-    presets: list[ProviderPresetDTO]
-
-
-class ProbeEndpointRequest(BaseModel):
-    """Body for ``POST /api/model-catalog/probe`` (nothing is persisted)."""
-
-    base_url: str
-    api_key: str | None = None
-
-
-class ProbedModelDTO(BaseModel):
-    model_config = ConfigDict(protected_namespaces=())
-
-    model_id: str
-    #: Suggested context window from the backend's single model table
-    #: (``get_context_limit``); the user may override it in the form.
-    context_length: int
-
-
-class ProbeEndpointResponse(BaseModel):
-    ok: bool
-    status: int | None = None
-    error: str | None = None
-    models: list[ProbedModelDTO] = Field(default_factory=list)
 
 
 class CloudModelDTO(BaseModel):
@@ -859,51 +814,6 @@ def build_router(*, container: "Container") -> APIRouter:
     async def list_providers() -> ProviderConfigsResponse:
         rows = await container.model_catalog.list_provider_configs_use_case.execute()
         return ProviderConfigsResponse(providers=rows)
-
-    @router.get("/presets", response_model=ProviderPresetsResponse)
-    async def list_provider_presets() -> ProviderPresetsResponse:
-        """Built-in provider presets (base_url + key link; no models)."""
-        return ProviderPresetsResponse(
-            presets=[
-                ProviderPresetDTO(
-                    id=p.id,
-                    name=p.name,
-                    name_zh=p.name_zh,
-                    region=p.region,
-                    category=p.category,
-                    base_url=p.base_url,
-                    api_key_url=p.api_key_url,
-                    requires_api_key=p.requires_api_key,
-                )
-                for p in PROVIDER_PRESETS
-            ]
-        )
-
-    @router.post("/probe", response_model=ProbeEndpointResponse)
-    async def probe_endpoint(
-        body: ProbeEndpointRequest,
-    ) -> ProbeEndpointResponse:
-        """Fetch the model list for an UNSAVED ``base_url`` + ``api_key``.
-
-        Same call for presets and custom endpoints. Nothing is stored and the
-        key is never echoed back; save with ``PUT /providers/{id}`` afterwards.
-        """
-        result = await container.model_catalog.probe_provider_endpoint_use_case.execute(
-            ProbeProviderEndpointCommand(
-                base_url=body.base_url, api_key=body.api_key
-            )
-        )
-        return ProbeEndpointResponse(
-            ok=result.ok,
-            status=result.status,
-            error=result.error,
-            models=[
-                ProbedModelDTO(
-                    model_id=mid, context_length=get_context_limit(mid)
-                )
-                for mid in result.model_ids
-            ],
-        )
 
     @router.put(
         "/providers/{provider_id}",

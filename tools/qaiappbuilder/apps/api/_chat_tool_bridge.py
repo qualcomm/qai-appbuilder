@@ -191,14 +191,7 @@ def _wrap_ai_coding_handler(
         # ToolInvocationRequest.arguments is already that shape.  Defensive
         # ``dict(...)`` copy isolates mutations the handler might make.
         args = dict(request.arguments)
-        # Tell the tool WHO is calling: a command exec hands to the background
-        # manager is owned by this agent (see ``get_tool_caller``).
-        from qai.platform.turn_soft_steer_ctx import set_tool_caller
-
-        with set_tool_caller(
-            request.agent_id, request.conversation_id.value
-        ):
-            result = await ai_handler(args)
+        result = await ai_handler(args)
         # Project the structured result into V1-style plain text for the
         # LLM / UI tool card.  Non-dict results pass through ``str``
         # unchanged inside the renderer.

@@ -365,8 +365,6 @@ const chat = {
   modelDropdownSearchPlaceholder: "搜尋模型...",
   modelDropdownLoading: "載入模型中...",
   modelDropdownGroupLocal: "本機",
-  modelDropdownDblClickExpand: "雙擊展開",
-  modelDropdownDblClickCollapse: "雙擊收合",
   modelDropdownGroupCloud: "雲端模型",
   modelDropdownGroupQueryServices: "查詢服務",
   modelDropdownQueryServiceBadge: "查詢",

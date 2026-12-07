@@ -2,7 +2,7 @@
 
 ## Overview
 
-**YOLOv8** is a state-of-the-art real-time object detection model, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**YOLOv8** is a state-of-the-art real-time object detection model, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Object Detection (80 COCO classes)
 - **Input**: RGB image (resized to 640×640)

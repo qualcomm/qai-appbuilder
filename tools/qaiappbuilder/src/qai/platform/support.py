@@ -59,7 +59,7 @@ def build_support_mailto(
     No log text: a mailto URL is length-limited, so the body tells the user to
     paste the copied backend log instead.
     """
-    subject = f"QAI Appbuilder feedback (v{version})"
+    subject = f"QAI AppBuilder feedback (v{version})"
     body = "\r\n".join(
         [
             "Please describe the problem (what you did, what happened, what you expected):",
@@ -67,7 +67,7 @@ def build_support_mailto(
             "",
             "",
             "---",
-            f"QAI Appbuilder {version} ({edition})",
+            f"QAI AppBuilder {version} ({edition})",
             f"OS: {system} {release} ({machine})",
             "",
             "Tip: sidebar user menu > Copy log, then paste it here.",

@@ -1,7 +1,7 @@
 <br>
 
 <div align="center">
-  <h3>Setup the QAI Appbuilder runtime environment fast and easily.</h3>
+  <h3>Setup the QAI AppBuilder runtime environment fast and easily.</h3>
   <p><i> SIMPLE | EASY | FAST </i></p>
 </div>
 <br>
@@ -10,8 +10,8 @@
 This software is provided “as is,” without any express or implied warranties. The authors and contributors shall not be held liable for any damages arising from its use. The code may be incomplete or insufficiently tested. Users are solely responsible for evaluating its suitability and assume all associated risks. <br>
 Note: Contributions are welcome. Please ensure thorough testing before deploying in critical systems.
 
-## QAI Appbuilder Launcher 
-This guide introduces how to setup the QAI Appbuilder runtime environment fast and easily through our Windows batch scripts. <br>
+## QAI AppBuilder Launcher 
+This guide introduces how to setup the QAI AppBuilder runtime environment fast and easily through our Windows batch scripts. <br>
 Note: If the following automatic installation script doesn't work for some reason, please try to manually configure what you are interested in according to the following guidelines. <br>
 [Setup Python Environment](../../docs/python.md) <br>
 [WebUI Apps](../../samples/apps/webui/) | [GenieAPIService (Python)](../../samples/genie/python/) | [GenieAPIService (C++)](../../samples/genie/c++/) | [Samples](../../samples/)
@@ -46,7 +46,7 @@ export ADSP_LIBRARY_PATH=$QNN_SDK_ROOT/lib/hexagon-v75/unsigned
 
 |  Script   | Description  |
 |  ----  | :----    |
-| 1.Install_QAI_AppBuilder.bat | Setup QAI Appbuilder basic environment. If this script has been executed before, executing it again will upgrade the content of the project. |
+| 1.Install_QAI_AppBuilder.bat | Setup QAI AppBuilder basic environment. If this script has been executed before, executing it again will upgrade the content of the project. |
 | 2.Install_LLM_Models.bat | Download and install [IBM-Granite-v3.1-8B-Instruct](https://aihub.qualcomm.com/compute/models/ibm_granite_v3_1_8b_instruct) LLM model automatically. <br>You can replace this model with your owner LLM model. Getting detailed steps [here](../../samples/genie/python/README.md#setup-custom-model) for using your custom model. |
 | 3.Start_GenieAPIService.bat | Start [GenieAPIService](../../samples/genie/c++/). This is OpenAI Compatible API Service (C++ version). Support model name as parameter, e.g.: 3.Start_GenieAPIService.bat "Qwen2.0-7B-SSD" |
 | 4.Start_WebUI.bat | The launcher for starting 2 WebUI applications. If need the image generation feature, please run script '7.Start_StableDiffusion.bat' first. |

@@ -93,7 +93,6 @@ from qai.model_catalog.application.use_cases import (
     ListProviderConfigsUseCase,
     PermissionSnapshotStore,
     ProbeCloudModelPermissionsUseCase,
-    ProbeProviderEndpointUseCase,
     ProbeProviderUseCase,
     RefreshReleaseManifestUseCase,
     RegisterModelEntryUseCase,
@@ -180,8 +179,6 @@ class ModelCatalogServices:
     # provider connectivity probe (additive tail field — config wizard /
     # ``qai config provider test``; HTTP+CLI shareable)
     probe_provider_use_case: ProbeProviderUseCase
-    # Probe an UNSAVED base_url + key (add-model form; nothing persisted).
-    probe_provider_endpoint_use_case: ProbeProviderEndpointUseCase
     # Cloud-model permission snapshot (additive tail fields — scanned once
     # from lifespan; the chat dropdown reads the snapshot to hide models
     # the user's API key has no access to. Store is an in-memory dict;
@@ -323,17 +320,15 @@ def build_model_catalog_services(
         secret_store=getattr(container, "secret_store", None),
     )
     list_cloud_models = ListCloudModelsUseCase(registry=provider_registry)
-    _http_probe = HttpProviderProbe(
-        # 缺口 fix — route the (previously hardcoded verify=False) connectivity
-        # probe through the live global Settings.ssl_verify toggle.
-        ssl_verify_provider=build_ssl_verify_provider(container)
-    )
     probe_provider = ProbeProviderUseCase(
         registry=provider_registry,
-        probe=_http_probe,
+        # 缺口 fix — route the (previously hardcoded verify=False) connectivity
+        # probe through the live global Settings.ssl_verify toggle.
+        probe=HttpProviderProbe(
+            ssl_verify_provider=build_ssl_verify_provider(container)
+        ),
         secret_store=getattr(container, "secret_store", None),
     )
-    probe_provider_endpoint = ProbeProviderEndpointUseCase(probe=_http_probe)
 
     # ── Cloud-model permission snapshot ──────────────────────────────
     # Shared in-memory store (process-lifetime). Reused across the scan use
@@ -414,7 +409,6 @@ def build_model_catalog_services(
         update_provider_config_use_case=update_provider,
         list_cloud_models_use_case=list_cloud_models,
         probe_provider_use_case=probe_provider,
-        probe_provider_endpoint_use_case=probe_provider_endpoint,
         permission_snapshot_store=permission_store,
         probe_cloud_model_permissions_use_case=probe_permissions,
         sync_qai_service_models_use_case=sync_qai_service_models,

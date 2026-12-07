@@ -211,55 +211,6 @@ class ModelCatalogProviderLookupBridge(ProviderConfigLookupPort, ModelContextWin
             )
         return None
 
-    async def persist_model_param(
-        self, model_id: str, name: str, value: Any
-    ) -> None:
-        """Write ``params[name] = value`` onto *model_id*'s saved catalog entry.
-
-        Used when the chat transport learns a per-model wire quirk (e.g. a gateway
-        that needs ``reasoning_effort=none`` with tools) so it survives restarts and
-        the user never meets the same 400 again. Only that model's ``params`` change;
-        the provider's other fields are written back as read. ``api_key`` is not part
-        of the stored config (it lives in the SecretStore), so nothing secret moves.
-        Best effort: any failure is logged and swallowed.
-        """
-        try:
-            rows = await self._provider_registry.list_provider_configs()
-            for row in rows or ():
-                if not isinstance(row, dict):
-                    continue
-                provider_id = row.get("provider_id")
-                config = row.get("config")
-                if not isinstance(provider_id, str) or not isinstance(config, dict):
-                    continue
-                models = config.get("models")
-                if not isinstance(models, list):
-                    continue
-                for raw in models:
-                    if isinstance(raw, dict) and raw.get("model_id") == model_id:
-                        params = raw.get("params")
-                        params = dict(params) if isinstance(params, dict) else {}
-                        if params.get(name) == value:
-                            return
-                        params[name] = value
-                        raw["params"] = params
-                        await self._provider_registry.save_provider_config(
-                            provider_id, config
-                        )
-                        logger.info(
-                            "chat.model_resolver_bridge.model_param_persisted",
-                            model_id=model_id,
-                            param=name,
-                        )
-                        return
-        except Exception as exc:  # noqa: BLE001 - never break a chat turn
-            logger.warning(
-                "chat.model_resolver_bridge.model_param_persist_failed",
-                model_id=model_id,
-                param=name,
-                error=str(exc),
-            )
-
     async def context_window(
         self, model_id: str, provider: str | None = None,
     ) -> int:

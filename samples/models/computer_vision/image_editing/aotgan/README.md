@@ -2,7 +2,7 @@
 
 ## Overview
 
-**AOT-GAN** (Aggregated Contextual Transformations GAN) is a GAN-based image inpainting model that fills masked regions with realistic content, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**AOT-GAN** (Aggregated Contextual Transformations GAN) is a GAN-based image inpainting model that fills masked regions with realistic content, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Image Inpainting (object removal)
 - **Input**: RGB image + binary mask (white = region to fill)

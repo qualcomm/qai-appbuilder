@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Depth Anything** is a monocular depth estimation model that predicts per-pixel depth from a single RGB image, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**Depth Anything** is a monocular depth estimation model that predicts per-pixel depth from a single RGB image, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Monocular Depth Estimation
 - **Input**: RGB image (resized to 518×518)

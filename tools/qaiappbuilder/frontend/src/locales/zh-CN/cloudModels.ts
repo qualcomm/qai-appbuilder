@@ -91,28 +91,10 @@ const cloudModels = {
   supportsStreaming: "支持流式输出",
   paramsTitle: "支持的参数",
   paramsDesc:
-    "若该模型不支持 max_tokens（发送会导致请求失败），请将其关闭。temperature 和 top_p 不会发送给云端模型，由服务端使用自己的默认值。",
-  paramThinkingHint:
-    "Qwen3 思考模式。关闭后请求会带上 enable_thinking: false，模型将不经思考直接回答。",
+    "若该模型不支持某个参数（发送会导致请求失败），请将其关闭。聊天采样面板仍会显示对应控件，但不支持的参数会在请求发送前被自动剔除。",
   paramThoughtSigHint:
     "仅在需要回传思考签名的 Vertex AI 思考模型（如 Gemini）上开启。",
   title: "云端模型",
-  presetLabel: "服务商预设",
-  presetSearch: "输入关键字搜索服务商（留空为自定义）",
-  presetNoMatch: "没有匹配的服务商，请选择“自定义”手动填写地址。",
-  presetCustom: "自定义（手动输入 URL）",
-  presetPick: "选择服务商...",
-  presetGetKey: "获取 API Key",
-  presetLocalNoKey: "本地服务，无需 API Key。",
-  fetchModels: "获取模型列表",
-  fetchingModels: "获取中...",
-  fetchModelsNeedUrl: "请先填写 Base URL。",
-  fetchModelsNeedKey: "请先填写 API Key。",
-  fetchModelsFailed: "获取模型失败：{error}。仍可手动输入 Model ID。",
-  fetchModelsEmpty: "该地址未返回任何模型，请手动输入 Model ID。",
-  fetchedModelsCount: "共 {count} 个可用模型",
-  fetchedModelsSearch: "搜索模型...",
-  fetchedModelsPick: "选择一个模型以填入 Model ID",
   unpin: "取消置顶",
 };
 

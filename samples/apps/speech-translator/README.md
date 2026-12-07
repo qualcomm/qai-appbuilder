@@ -5,7 +5,7 @@
 **Speech Translator** is a command-line application that listens to speech in one language and
 speaks the translation in the other, entirely on the device. The neural networks (speech
 recognition, machine translation and speech synthesis) run on the Snapdragon NPU (HTP) through
-QAI Appbuilder as QNN context binaries. After the one-time model download no audio and no text
+QAI AppBuilder as QNN context binaries. After the one-time model download no audio and no text
 leave the machine.
 
 - **Task**: Speech-to-speech translation (ASR -> MT -> TTS)
@@ -45,7 +45,7 @@ and all text post-processing described below.
 
 ## Requirements
 
-Set up Python and QAI Appbuilder for Windows on Snapdragon first: see
+Set up Python and QAI AppBuilder for Windows on Snapdragon first: see
 [docs/python.md](../../../docs/python.md). Then install the packages for the direction you need.
 
 **Common (both directions)**

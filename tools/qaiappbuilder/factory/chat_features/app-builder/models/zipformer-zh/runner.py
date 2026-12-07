@@ -8,7 +8,7 @@ zipformer-zh - App Builder Pack runner
 ======================================
 
 Streaming Zipformer RNN-T Mandarin ASR runner adapted from the
-QAI Appbuilder reference sample
+QAI AppBuilder reference sample
 ``samples/python/zipformer/zipformer.py`` and wrapped into the App
 Builder Pack runner protocol (plan v3.1 sections C*.6 / I.4 / R.4).
 
@@ -137,7 +137,7 @@ class _UserError(Exception):
 
 # --- Model auto-download (fallback when weights missing) --------------------
 #
-# Mirrors the QAI Appbuilder reference sample
+# Mirrors the QAI AppBuilder reference sample
 # (samples/python/zipformer/zipformer.py · ensure_model_files): when the
 # canonical models/zipformer-zh/ directory is missing one or more of the
 # 3 context bins, we fetch the device-specific zip from qai-hub public

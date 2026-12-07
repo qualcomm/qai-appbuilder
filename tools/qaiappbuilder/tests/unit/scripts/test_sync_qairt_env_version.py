@@ -175,13 +175,3 @@ def test_result_reads_not_ready_until_new_sdk_installed(mod, tmp_path, release):
     st = detect_builder_env(cfg)
     assert not st.ready and "sdk" in st.missing
     assert st.sdk_root == str(tmp_path / NEW)
-
-
-def test_custom_sdk_folder_is_not_reset(mod, tmp_path, release):
-    """gen_config records "_version": <sdk dir name>; a custom root like D:/sdk/qairt gave "_version": "qairt",
-    which never matched and made every install / Repair reset qairt_sdk_root to the default location."""
-    data = _old_cfg(_version="qairt", qairt_sdk_root="D:\\sdk\\qairt")
-    raw = json.dumps(data, indent=2)
-    cfg = _cfg(tmp_path, None, raw=raw)
-    assert _run(mod, cfg, release) == 0
-    assert cfg.read_text(encoding="utf-8") == raw

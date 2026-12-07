@@ -1,6 +1,6 @@
 ﻿# Text Embedding
 
-Text embedding and neural machine translation models. These models turn text into dense vector representations for semantic search / RAG (Retrieval-Augmented Generation), or translate text between languages — all running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+Text embedding and neural machine translation models. These models turn text into dense vector representations for semantic search / RAG (Retrieval-Augmented Generation), or translate text between languages — all running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 ## Models
 

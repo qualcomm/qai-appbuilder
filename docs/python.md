@@ -5,10 +5,10 @@ This software is provided “as is,” without any express or implied warranties
 Note: Contributions are welcome. Please ensure thorough testing before deploying in critical systems.
 
 ## Introduction 
-This guide helps developers setup Python environment for using QAI Appbuilder on Windows on Snapdragon (WoS) platforms. <br>
-You can also run the batch file from [QAI Appbuilder Launcher](../tools/launcher/) to setup the environment automatically.
+This guide helps developers setup Python environment for using QAI AppBuilder on Windows on Snapdragon (WoS) platforms. <br>
+You can also run the batch file from [QAI AppBuilder Launcher](../tools/launcher/) to setup the environment automatically.
 
-## Setting Up QAI Appbuilder Python Environment:
+## Setting Up QAI AppBuilder Python Environment:
 
 ### Step 1: Install Dependencies
 Download and install [git](https://github.com/dennisameling/git/releases/download/v2.47.0.windows.2/Git-2.47.0.2-arm64.exe) and [X64 Python 3.12.8](https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe) <br>
@@ -32,7 +32,7 @@ Run below command in Windows terminal:
 pip install requests==2.32.3 py3-wget==1.0.12 tqdm==4.67.1 importlib-metadata==8.5.0 qai-hub==0.30.0
 ```
 
-### Step 3: Download QAI Appbuilder repository:
+### Step 3: Download QAI AppBuilder repository:
 Run below command in Windows terminal:
 ```
 git clone https://github.com/qualcomm/qai-appbuilder.git --recursive
@@ -42,7 +42,7 @@ If you have cloned it before, you can update the code by the following command:
 cd qai-appbuilder
 git pull --recurse-submodules
 ```
-### Step 4: Setup QAI Appbuilder Python Environment:
+### Step 4: Setup QAI AppBuilder Python Environment:
 Run below commands in Windows terminal:
 ```
 cd qai-appbuilder\samples

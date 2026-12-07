@@ -1,7 +1,7 @@
 💡 **提示**：完全根据文档来回答用户问题
 💡 **提示**：当用户问如何在 Qualcomm(高通) 平台上部署模型时，我们可以假设用户已经拥有在 Qualcomm 平台上直接部署的 QNN(*.bin) 格式的模型了。
-💡 **提示**：QAI Appbuilder只能用于在 Qualcomm 平台上加载 QNN 格式的模型并进行推理，无法用于模型格式转换。
-💡 **提示**：使用QAI Appbuilder时，不需要安装额外的 SDK，只需要安装 QAI Appbuilder 的 Python 扩展包。
+💡 **提示**：QAI AppBuilder只能用于在 Qualcomm 平台上加载 QNN 格式的模型并进行推理，无法用于模型格式转换。
+💡 **提示**：使用QAI AppBuilder时，不需要安装额外的 SDK，只需要安装 QAI AppBuilder 的 Python 扩展包。
 
 # 环境准备 (C++) 与 Python 配置
 
@@ -108,7 +108,7 @@ class QNNConfig:
 
 | 参数                | 类型  | 默认值                | 说明                                                                        |
 | ----------------- | --- | ------------------ | ------------------------------------------------------------------------- |
-| `qnn_lib_path`    | str | "None"             | QNN 库文件目录路径（包含 QnnHtp.dll 等，**从QAI Appbuilder v2.0.0开始，不需要设置此参数，默认置空即可**） |
+| `qnn_lib_path`    | str | "None"             | QNN 库文件目录路径（包含 QnnHtp.dll 等，**从QAI AppBuilder v2.0.0开始，不需要设置此参数，默认置空即可**） |
 | `runtime`         | str | Runtime.HTP        | `Runtime.HTP` (NPU) 或 `Runtime.CPU`                                       |
 | `log_level`       | int | LogLevel.ERROR     | ERROR(1), WARN(2), INFO(3), VERBOSE(4), DEBUG(5)                          |
 | `profiling_level` | int | ProfilingLevel.OFF | OFF(0), BASIC(1), DETAILED(2)                                             |

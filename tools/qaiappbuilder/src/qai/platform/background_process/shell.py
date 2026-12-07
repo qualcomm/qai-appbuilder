@@ -66,7 +66,6 @@ __all__ = [
     "acceptable",
     "args",
     "build_argv",
-    "nul_redirects_to_dev_null",
 ]
 
 
@@ -207,48 +206,6 @@ def _sanitize_win_paths_for_bash(command: str) -> str:
 
 
 
-# ``> nul`` / ``2>nul`` / ``>>nul`` / ``&>nul`` -- the cmd.exe null device. bash has no such device, so
-# it writes a FILE called ``nul`` in the cwd, which Windows cannot delete the normal way (found as
-# ``C:\WoS_AI\nul`` after a cmd-style ``del x 2>nul && ...`` was routed to bash by its ``&&``).
-_NUL_REDIRECT_RE = re.compile(r"(?<![\w/\\.])(\d*>>?|&>>?)(\s*)nul(?![\w./\\-])", re.IGNORECASE)
-_NUL_QUOTED_RE = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
-_NUL_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
-
-
-def _nul_to_dev_null_in_line(line: str) -> str:
-    out: list[str] = []
-    last = 0
-    for m in _NUL_QUOTED_RE.finditer(line):
-        out.append(_NUL_REDIRECT_RE.sub(r"\1\2/dev/null", line[last : m.start()]))
-        out.append(m.group(0))  # quoted text is data for the program: keep as is
-        last = m.end()
-    out.append(_NUL_REDIRECT_RE.sub(r"\1\2/dev/null", line[last:]))
-    return "".join(out)
-
-
-def nul_redirects_to_dev_null(command: str) -> str:
-    """Rewrite cmd-style ``>nul`` redirects to ``/dev/null`` for a POSIX shell.
-
-    Only redirects OUTSIDE quotes and outside heredoc bodies are touched, so
-    ``echo "2>nul"`` and a heredoc payload stay byte-for-byte. ``nul`` as a
-    plain word (``cat nul.txt``, ``> nullable``) is not a redirect target here
-    and is left alone.
-    """
-    if "nul" not in command.lower():
-        return command
-    out: list[str] = []
-    pending: list[str] = []
-    for line in command.split("\n"):
-        if pending:
-            out.append(line)
-            if line.strip() == pending[-1]:
-                pending.pop()
-            continue
-        out.append(_nul_to_dev_null_in_line(line))
-        pending.extend(m.group(2) for m in reversed(list(_NUL_HEREDOC_RE.finditer(line))))
-    return "\n".join(out)
-
-
 def args(shell: str, command: str, cwd: str) -> list[str]:
     """Build the argv tail (everything after ``shell``) for ``command``.
 
@@ -280,15 +237,9 @@ def args(shell: str, command: str, cwd: str) -> list[str]:
     """
     kind = _shell_kind(shell)
     if kind == "bash":
-        return [
-            "-l", "-c", BASH_BOOTSTRAP, "bgp", cwd,
-            nul_redirects_to_dev_null(_sanitize_win_paths_for_bash(command)),
-        ]
+        return ["-l", "-c", BASH_BOOTSTRAP, "bgp", cwd, _sanitize_win_paths_for_bash(command)]
     if kind == "zsh":
-        return [
-            "-l", "-c", ZSH_BOOTSTRAP, "bgp", cwd,
-            nul_redirects_to_dev_null(_sanitize_win_paths_for_bash(command)),
-        ]
+        return ["-l", "-c", ZSH_BOOTSTRAP, "bgp", cwd, _sanitize_win_paths_for_bash(command)]
     if kind in ("pwsh", "powershell"):
         return [
             "-NoLogo",

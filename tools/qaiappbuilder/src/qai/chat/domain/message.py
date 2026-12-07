@@ -169,13 +169,6 @@ SYSTEM_NOTICE_META_KIND: str = "kind"
 #: management tool if the main agent wants to inspect further.
 SYSTEM_NOTICE_META_SOURCE_ID: str = "source_id"
 
-#: The agent this notice is ADDRESSED to: ``"main"`` for the conversation's
-#: main agent, or a sub-agent id. For a background-process notice it is the
-#: agent that started the process; a sub-agent's completion is always
-#: addressed to the main agent. Absent on rows written before this key
-#: existed — readers MUST treat a missing value as ``"main"``.
-SYSTEM_NOTICE_META_OWNER_AGENT_ID: str = "owner_agent_id"
-
 SYSTEM_NOTICE_KIND_SUBAGENT: str = "subagent_completion"
 SYSTEM_NOTICE_KIND_BG: str = "bg_completion"
 __all__ = [
@@ -184,6 +177,5 @@ __all__ = [
     "SYSTEM_NOTICE_KIND_SUBAGENT",
     "SYSTEM_NOTICE_META_DEDUP_KEY",
     "SYSTEM_NOTICE_META_KIND",
-    "SYSTEM_NOTICE_META_OWNER_AGENT_ID",
     "SYSTEM_NOTICE_META_SOURCE_ID",
 ]

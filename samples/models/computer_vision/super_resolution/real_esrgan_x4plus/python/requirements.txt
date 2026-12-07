@@ -1,4 +1,4 @@
-# Core dependency — on-device NPU inference via QAI Appbuilder.
+# Core dependency — on-device NPU inference via QAI AppBuilder.
 qai_appbuilder>=2.24.0
 
 # Image I/O and array math. Pillow loads/saves the images and runs the

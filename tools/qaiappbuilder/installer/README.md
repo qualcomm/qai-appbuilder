@@ -1,4 +1,4 @@
-# QAI Appbuilder 安装包
+# QAI AppBuilder 安装包
 
 用 Inno Setup 为每个架构各打一个 `.exe`:预编译的前端 + 桌面版窗口(`QAIAppBuilder.exe`)+ 后端源码 + `uv` + `aria2c`。
 安装时再联网建 Python 环境。**不含 QAIRT SDK、不含测试/文档/模型。**
@@ -158,7 +158,7 @@ guard 文件取自发布页的 `guard.zip`,**只放本架构的那几个**(x64 �
 
 `config\`(`model_family_overrides.json`,可手工调参)只在首次安装时放入，重装或升级时已有的文件不覆盖;卸载时随 `app\` 一起删除。`samples\` 和其他程序文件一样每次覆盖。
 
-`memory\` 是云端模型对话用的人设文件:`IDENTITY.md`(助手身份,QAI Appbuilder)、`SOUL.md`(价值观与边界)是产品文件，每次安装都更新;`USER.md`(用户画像、称呼)只在首次安装时放入，之后不覆盖，卸载时和 `data\` 一样归入"你的数据"。称呼留空时按 SSO 登录名称呼用户。
+`memory\` 是云端模型对话用的人设文件:`IDENTITY.md`(助手身份,QAI AppBuilder)、`SOUL.md`(价值观与边界)是产品文件，每次安装都更新;`USER.md`(用户画像、称呼)只在首次安装时放入，之后不覆盖，卸载时和 `data\` 一样归入"你的数据"。称呼留空时按 SSO 登录名称呼用户。
 
 排除:`tests`、`__pycache__`、`*.pyc`、`node_modules`、`docs`、`models`、`.qai`、`desktop`(源码;编译好的 exe 已单独打入)、`vendor`(除上面的 guard 文件和 tiktoken 词表)、`data`(用户数据)。
 新增运行时依赖的目录时,要把它加进 `build_installer.ps1` 的 `$Dirs`。

@@ -1,20 +1,20 @@
 ## Contents
 
-- [Build QAI Appbuilder for WoS device](#build-qai-appbuilder-for-wos-device)
-  - [Build QAI Appbuilder from source with Visual Studio 2022 on WoS device](#build-qai-appbuilder-from-source-with-visual-studio-2022-on-wos-device)
-- [Build QAI Appbuilder for Linux](#build-qai-appbuilder-for-linux)
+- [Build QAI AppBuilder for WoS device](#build-qai-appbuilder-for-wos-device)
+  - [Build QAI AppBuilder from source with Visual Studio 2022 on WoS device](#build-qai-appbuilder-from-source-with-visual-studio-2022-on-wos-device)
+- [Build QAI AppBuilder for Linux](#build-qai-appbuilder-for-linux)
   - [Download QNN SDK](#download-qnn-sdk)
   - [Set Environment Variables](#set-environment-variables)
   - [Install Python Dependencies](#install-python-dependencies)
-  - [Build QAI Appbuilder Python and C/C++ Libraries](#build-qai-appbuilder-python-and-cc-libraries)
-  - [Install QAI Appbuilder Wheel Package](#install-qai-appbuilder-wheel-package)
-- [Build QAI Appbuilder for android](#build-qai-appbuilder-for-android)
-  - [Download QAI Appbuilder source codes](#download-qai-appbuilder-source-codes)
-  - [Set PATH and run make.exe to build QAI Appbuilder](#set-path-and-run-makeexe-to-build-qai-appbuilder)
+  - [Build QAI AppBuilder Python and C/C++ Libraries](#build-qai-appbuilder-python-and-cc-libraries)
+  - [Install QAI AppBuilder Wheel Package](#install-qai-appbuilder-wheel-package)
+- [Build QAI AppBuilder for android](#build-qai-appbuilder-for-android)
+  - [Download QAI AppBuilder source codes](#download-qai-appbuilder-source-codes)
+  - [Set PATH and run make.exe to build QAI AppBuilder](#set-path-and-run-makeexe-to-build-qai-appbuilder)
   - [Debug issues about AppBuilder](#debug-issues-about-appbuilder)
 
-## Build QAI Appbuilder for WoS device
-### Build QAI Appbuilder from source with Visual Studio 2022 on WoS device:<br>
+## Build QAI AppBuilder for WoS device
+### Build QAI AppBuilder from source with Visual Studio 2022 on WoS device:<br>
 - Install Qualcomm® AI Runtime SDK:
   - https://softwarecenter.qualcomm.com/#/catalog/item/Qualcomm_AI_Runtime_SDK
 - Update the Genie library for using AMD64 Python on WoS device
@@ -61,7 +61,7 @@ cd qai-appbuilder
 pip install --force-reinstall dist\qai_appbuilder-2.48.40-cp312-cp312-win_amd64.whl
 ```
 
-## Build QAI Appbuilder for Linux
+## Build QAI AppBuilder for Linux
 **Clone the repository with submodules:**
 
 ```bash
@@ -174,16 +174,16 @@ sudo apt install -y cmake build-essential python3.12-dev
 pip install wheel==0.45.1 setuptools==80.9.0 pybind11==2.13.6 build==1.4.0
 ```
 
-### Build QAI Appbuilder Python and C/C++ Libraries
+### Build QAI AppBuilder Python and C/C++ Libraries
 
-Build the QAI Appbuilder libraries from the project root directory.
+Build the QAI AppBuilder libraries from the project root directory.
 ```bash
 python -m build -w
 ```
 
 > **Note:** The build process may take several minutes. The output wheel file will be created in the `dist/` directory.
 
-### Install QAI Appbuilder Wheel Package
+### Install QAI AppBuilder Wheel Package
 
 Install the built wheel package:
 
@@ -195,20 +195,20 @@ python -m pip install dist/qai_appbuilder-*.whl
 
 **Verify Installation:**
 ```bash
-python -c "import qai_appbuilder; print('QAI Appbuilder installed successfully')"
+python -c "import qai_appbuilder; print('QAI AppBuilder installed successfully')"
 ```
 
-> **Note:** QAI Appbuilder provides multiple examples of AI applications developed using Python, covering scenarios such as image super-resolution, object detection, and image classification. Refer to (samples/linux/README.md)
+> **Note:** QAI AppBuilder provides multiple examples of AI applications developed using Python, covering scenarios such as image super-resolution, object detection, and image classification. Refer to (samples/linux/README.md)
 
-## Build QAI Appbuilder for android
+## Build QAI AppBuilder for android
 
-### Download QAI Appbuilder source codes:
+### Download QAI AppBuilder source codes:
 Run below command in Windows terminal:
 ```
 git clone https://github.com/qualcomm/qai-appbuilder.git --recursive
 ```
 
-### Set PATH and run make.exe to build QAI Appbuilder
+### Set PATH and run make.exe to build QAI AppBuilder
 • Download [android ndk](https://dl.google.com/android/repository/android-ndk-r26d-windows.zip).<br>
 • Run following commands in Windows terminal:
 ```

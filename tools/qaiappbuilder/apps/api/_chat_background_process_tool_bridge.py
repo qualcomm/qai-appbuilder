@@ -216,10 +216,6 @@ def register_background_process_tool_into_chat(
             args,
             manager=manager,
             session_id=session_id,
-            # Who is starting this process: the main agent ("main") or a
-            # sub-agent. ``session_id`` above is the CONVERSATION id, shared
-            # by all of them, so it cannot carry this.
-            owner_agent_id=request.agent_id,
         )
         # Wait-suppression — when the main agent picks up a terminal
         # process state synchronously (via wait/status/logs), the

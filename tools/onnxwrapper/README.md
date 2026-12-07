@@ -1,8 +1,8 @@
-# The Wrapper of ONNX Runtime to QNN Runtime (QAI Appbuilder)
+# The Wrapper of ONNX Runtime to QNN Runtime (QAI AppBuilder)
 
 ## Introduction
 
-This tool provides a transparent runtime replacement that allows existing **ONNX Runtime (ORT)** Python inference scripts to run on **Qualcomm QNN (QAI Appbuilder)** backends **without modifying the original inference code**.
+This tool provides a transparent runtime replacement that allows existing **ONNX Runtime (ORT)** Python inference scripts to run on **Qualcomm QNN (QAI AppBuilder)** backends **without modifying the original inference code**.
 
 ## Core Idea
 

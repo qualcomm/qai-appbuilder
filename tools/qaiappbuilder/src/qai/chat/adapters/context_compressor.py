@@ -17,14 +17,9 @@ Phases (each runs only if the previous did not bring the wire under target):
   reasoning ``assistant`` messages; keeps ``user`` + the last no-tool
   ``assistant`` summary of each turn).
 * **Phase 2** — drop oldest unprotected turns until under target.
-* **Phase 3** — strip tool interactions in OLDER protected turns (crosses the
-  protection line only when the unprotected region alone cannot fit); then,
-  if still over, FOLD the current turn: its newest tool rounds stay verbatim
-  and older ones become a progress log on its user message (see
-  :meth:`ThreeLevelContextCompressor._fold_current_turn`), so a long
-  single-turn task does not forget its work at each mid-turn compaction.
-* **Phase 4** — drop oldest protected turns (last resort); never the current
-  turn.
+* **Phase 3** — strip tool interactions in protected turns (crosses the
+  protection line only when the unprotected region alone cannot fit).
+* **Phase 4** — drop oldest protected turns (last resort).
 
 The class name ``ThreeLevelContextCompressor`` is kept for DI / import
 stability. The compressor is stateless and safe to share across turns/tabs.
@@ -34,7 +29,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -321,201 +315,6 @@ def _result_is_useless(tool_name: str, content: Any) -> bool:
     if stripped == "(no output)":
         return True
     return len(stripped.encode("utf-8")) <= _USELESS_RESULT_MAX_BYTES
-
-
-# ---------------------------------------------------------------------------
-# Current-turn fold (keep the work log of a turn that is still running)
-# ---------------------------------------------------------------------------
-
-_FOLD_MARKER: str = "[Current-turn progress - earlier tool calls already done]"
-"""Header of the progress block appended to the current turn's user message.
-
-Also how a later compaction finds the block to extend it. The block lives
-INSIDE the user message, not in a message of its own: a separate ``user``
-message would start a new turn for :func:`_parse_turns`, turning the task
-prompt into an "older turn" the next compaction may strip or drop."""
-
-_FOLD_END: str = "[End of current-turn progress]"
-
-_FOLD_INTRO: str = (
-    "The tool calls below were already executed earlier in THIS task; their "
-    "raw outputs were removed to save context. Do NOT repeat them unless you "
-    "need different arguments. If you need the details of a result, read its "
-    "'full output' file instead of re-running the call. Continue from where "
-    "the work stands."
-)
-
-_FOLD_MAX_CHARS: int = 12_000
-"""Cap on the progress block. Oldest entries lose their detail lines first,
-then are dropped whole (counted in an "omitted" line)."""
-
-_FOLD_ARGS_CHARS: int = 200
-_FOLD_RESULT_CHARS: int = 300
-_FOLD_NOTE_CHARS: int = 500
-
-_FULL_OUTPUT_PATH_RE = re.compile(r"\[full_output_saved\] path=(\S+)")
-_FOLD_OMITTED_RE = re.compile(r"^- \((\d+) earlier entries omitted\)$")
-
-
-def _clip(text: str, limit: int) -> str:
-    """Collapse whitespace and cut ``text`` to ``limit`` chars (with an ellipsis)."""
-    flat = " ".join(text.split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
-
-
-def _content_text(content: Any) -> str:
-    """Plain text of a message ``content`` (string or list of parts)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = [
-            p.get("text", "")
-            for p in content
-            if isinstance(p, dict) and isinstance(p.get("text"), str)
-        ]
-        return "\n".join(parts)
-    return "" if content is None else str(content)
-
-
-def _render_fold_entries(group: list[dict[str, Any]]) -> list[str]:
-    """One progress entry per tool call of an atomic group (plus its note).
-
-    An entry is a ``- name(args)`` line followed by indented detail lines
-    (result head, saved full-output path). Assistant prose in the group
-    becomes a ``- note:`` entry, since it is often the model's own interim
-    conclusion — the thing it most needs to remember.
-    """
-    head = group[0]
-    entries: list[str] = []
-    note = _content_text(head.get("content")).strip()
-    if head.get("role") == "assistant" and note and note != "[tool_calls]":
-        entries.append(f"- note: {_clip(note, _FOLD_NOTE_CHARS)}")
-    calls = head.get("tool_calls") if head.get("role") == "assistant" else None
-    if not isinstance(calls, list) or not calls:
-        return entries
-    replies = {
-        m.get("tool_call_id"): m
-        for m in group[1:]
-        if m.get("role") == "tool" and isinstance(m.get("tool_call_id"), str)
-    }
-    for call in calls:
-        parsed = _parse_tool_call(call)
-        if parsed is not None:
-            name, args = parsed
-            args_text = json.dumps(args, ensure_ascii=False, sort_keys=True)
-        else:
-            function = call.get("function") if isinstance(call, dict) else None
-            name = (
-                function.get("name") if isinstance(function, dict) else None
-            ) or "<unknown tool>"
-            raw = function.get("arguments") if isinstance(function, dict) else ""
-            args_text = raw if isinstance(raw, str) else ""
-        lines = [f"- {name}({_clip(args_text, _FOLD_ARGS_CHARS)})"]
-        call_id = call.get("id") if isinstance(call, dict) else None
-        reply = replies.get(call_id) if isinstance(call_id, str) else None
-        if reply is None:
-            lines.append("    result: (no result recorded)")
-        else:
-            body = _content_text(reply.get("content"))
-            label = "result (error)" if _result_is_error(body) else "result"
-            lines.append(f"    {label}: {_clip(body, _FOLD_RESULT_CHARS)}")
-            match = _FULL_OUTPUT_PATH_RE.search(body)
-            if match:
-                lines.append(f"    full output: {match.group(1)}")
-        entries.append("\n".join(lines))
-    return entries
-
-
-def _split_fold_block(text: str) -> tuple[str, list[str]]:
-    """Split user text into ``(text_without_block, existing_entries)``."""
-    idx = text.find(_FOLD_MARKER)
-    if idx < 0:
-        return text, []
-    base = text[:idx].rstrip()
-    body = text[idx + len(_FOLD_MARKER):]
-    end = body.find(_FOLD_END)
-    if end >= 0:
-        body = body[:end]
-    entries: list[str] = []
-    for line in body.splitlines():
-        if line.startswith("- "):
-            entries.append(line)
-        elif line.startswith("    ") and entries:
-            entries[-1] += "\n" + line
-    return base, entries
-
-
-def _cap_fold_entries(entries: list[str]) -> list[str]:
-    """Shrink the entry list to fit :data:`_FOLD_MAX_CHARS`.
-
-    First the oldest entries lose their indented detail lines (one-line
-    summary kept), then the oldest entries are dropped whole and counted in
-    a single ``(N earlier entries omitted)`` line.
-    """
-    omitted = 0
-    if entries:
-        m = _FOLD_OMITTED_RE.match(entries[0])
-        if m:
-            omitted = int(m.group(1))
-            entries = entries[1:]
-    entries = list(entries)
-
-    def _size() -> int:
-        return sum(len(e) + 1 for e in entries)
-
-    i = 0
-    while _size() > _FOLD_MAX_CHARS and i < len(entries):
-        entries[i] = entries[i].split("\n", 1)[0]
-        i += 1
-    while _size() > _FOLD_MAX_CHARS and len(entries) > 1:
-        entries.pop(0)
-        omitted += 1
-    if omitted:
-        entries.insert(0, f"- ({omitted} earlier entries omitted)")
-    return entries
-
-
-def _with_fold_block(user_msg: dict[str, Any], entries: list[str]) -> dict[str, Any]:
-    """Copy of ``user_msg`` carrying ``entries`` as its progress block.
-
-    An existing block is replaced (its entries must already be included in
-    ``entries``). String content gets the block appended; list content
-    (multimodal parts) gets it as a trailing text part.
-    """
-    block = "\n".join([_FOLD_MARKER, _FOLD_INTRO, *entries, _FOLD_END])
-    new_msg = dict(user_msg)
-    content = user_msg.get("content")
-    if isinstance(content, list):
-        parts = [
-            p
-            for p in content
-            if not (
-                isinstance(p, dict)
-                and isinstance(p.get("text"), str)
-                and _FOLD_MARKER in p["text"]
-            )
-        ]
-        parts.append({"type": "text", "text": block})
-        new_msg["content"] = parts
-    else:
-        base, _ = _split_fold_block(_content_text(content))
-        new_msg["content"] = f"{base}\n\n{block}" if base else block
-    return new_msg
-
-
-def _existing_fold_entries(user_msg: dict[str, Any]) -> list[str]:
-    """Entries of the progress block already on ``user_msg`` (or ``[]``)."""
-    content = user_msg.get("content")
-    if isinstance(content, list):
-        for p in content:
-            if (
-                isinstance(p, dict)
-                and isinstance(p.get("text"), str)
-                and _FOLD_MARKER in p["text"]
-            ):
-                return _split_fold_block(p["text"])[1]
-        return []
-    return _split_fold_block(_content_text(content))[1]
 
 
 # ---------------------------------------------------------------------------
@@ -877,27 +676,7 @@ class ThreeLevelContextCompressor(ContextCompressionPort):
             after2,
             target_tokens,
         )
-        # The CURRENT turn (the last protected one) is folded, not stripped:
-        # stripping it erased every tool call of a turn still in progress, so
-        # a long single-turn task (one big prompt + hundreds of tool rounds)
-        # forgot all its work at each mid-turn compaction and restarted its
-        # workflow from step 1. Older protected turns are stripped as before
-        # (they keep their user message + final summary), and only if that is
-        # not enough is the current turn folded into the remaining budget.
-        current_turn = protected[-1] if protected else None
-        protected = self._strip_tool_interactions(protected[:-1]) + (
-            [current_turn] if current_turn is not None else []
-        )
-        if current_turn is not None and _total_tokens() > target_tokens:
-            others_tokens = sys_tokens + _tokens_of(unprotected) + _tokens_of(
-                protected[:-1]
-            )
-            protected[-1] = self._fold_current_turn(
-                current_turn,
-                budget_tokens=max(0, target_tokens - others_tokens),
-                tok_per_byte=tok_per_byte,
-                bytes_cache=bytes_cache,
-            )
+        protected = self._strip_tool_interactions(protected)
         after3 = _total_tokens()
         logger.info(
             "context_compressor: after Phase 3 - %d tokens (target=%d)",
@@ -919,18 +698,13 @@ class ThreeLevelContextCompressor(ContextCompressionPort):
             after3,
             target_tokens,
         )
-        # Never drop the current turn: it holds the task itself (its user
-        # message) and the progress fold. Dropping it left an empty wire, and
-        # the model then had nothing telling it what it was doing.
-        if protected:
-            current_turn = protected[-1]
-            protected = self._drop_oldest_turns(
-                protected[:-1],
-                target_tokens=target_tokens,
-                fixed_tokens=sys_tokens + _tokens_of([current_turn]),
-                tok_per_byte=tok_per_byte,
-                bytes_cache=bytes_cache,
-            ) + [current_turn]
+        protected = self._drop_oldest_turns(
+            protected,
+            target_tokens=target_tokens,
+            fixed_tokens=sys_tokens,
+            tok_per_byte=tok_per_byte,
+            bytes_cache=bytes_cache,
+        )
         after4 = _total_tokens()
         if after4 > target_tokens:
             logger.warning(
@@ -1286,99 +1060,6 @@ class ThreeLevelContextCompressor(ContextCompressionPort):
                     kept.append(msg)
             if kept:
                 result.append(kept)
-        return result
-
-    def _fold_current_turn(
-        self,
-        turn: list[dict[str, Any]],
-        *,
-        budget_tokens: int,
-        tok_per_byte: float,
-        bytes_cache: dict[int, int] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Fit the current turn into ``budget_tokens`` without forgetting it.
-
-        Keeps the user message (the task), the trailing final assistant
-        message if any, and the NEWEST atomic groups verbatim — as many as
-        fit, at least one. Every older group is folded into a progress block
-        on the user message: one entry per tool call (name, clipped args,
-        result head, saved full-output path) plus the model's own notes. A
-        block left by an earlier compaction is extended, so the log of what
-        was already done survives every later compaction of the same turn.
-
-        A turn that does not start with a user message (orphan prefix) is a
-        shape we do not model: it falls back to the plain strip.
-        """
-        if not turn or turn[0].get("role") != "user":
-            stripped = self._strip_tool_interactions([turn]) if turn else []
-            return stripped[0] if stripped else []
-        cache = bytes_cache if bytes_cache is not None else {}
-        user_msg = turn[0]
-
-        def _tok(msgs: list[dict[str, Any]]) -> int:
-            # The head is a fresh copy per candidate; the cache is keyed by
-            # ``id()``, and a discarded copy's id can be reused by the next
-            # one, so the head is measured directly, never cached.
-            head, rest = msgs[0], msgs[1:]
-            head_bytes = (
-                self._estimate_bytes_cached([head], cache)
-                if head is user_msg
-                else self._msg_bytes(head)
-            )
-            return self._bytes_to_tokens(
-                head_bytes + self._estimate_bytes_cached(rest, cache),
-                tok_per_byte,
-            )
-
-        groups = _split_atomic_groups(turn[1:])
-        final: list[dict[str, Any]] = []
-        if (
-            groups
-            and len(groups[-1]) == 1
-            and groups[-1][0].get("role") == "assistant"
-            and not groups[-1][0].get("tool_calls")
-        ):
-            final = groups.pop()
-        if not groups:
-            return turn
-        prior_entries = _existing_fold_entries(user_msg)
-        rendered: dict[int, list[str]] = {}
-
-        def _candidate(keep: int) -> list[dict[str, Any]]:
-            folded = groups[: len(groups) - keep]
-            entries = list(prior_entries)
-            for i in range(len(folded)):
-                if i not in rendered:
-                    rendered[i] = _render_fold_entries(groups[i])
-                entries.extend(rendered[i])
-            head = (
-                _with_fold_block(user_msg, _cap_fold_entries(entries))
-                if folded
-                else user_msg
-            )
-            kept = [m for g in groups[len(groups) - keep:] for m in g]
-            return [head, *kept, *final]
-
-        # Newest groups are the most relevant: keep as many as fit, never
-        # fewer than one (the model must see the result it is reacting to).
-        keep = len(groups)
-        result = _candidate(keep)
-        while keep > 1 and _tok(result) > budget_tokens:
-            keep -= 1
-            result = _candidate(keep)
-        folded_rounds = len(groups) - keep
-        if folded_rounds:
-            logger.info(
-                "context_compressor: folded current turn - folded_rounds=%d "
-                "kept_rounds=%d prior_entries=%d fold_chars=%d tokens=%d "
-                "budget=%d",
-                folded_rounds,
-                keep,
-                len(prior_entries),
-                len(_content_text(result[0].get("content"))),
-                _tok(result),
-                budget_tokens,
-            )
         return result
 
     def _drop_oldest_turns(

@@ -701,18 +701,6 @@ def _build_lazy_hook_engine(container: Container) -> Any:
     return LazyReloadHookEngine(lambda: _load_chat_hooks(container))
 
 
-def _extension_prompt_addenda(container: Container) -> Callable[[frozenset[str]], Any]:
-    """Late-bound provider of user-extension prompt fragments (see
-    ``_user_extensions_di.prompt_addenda_for``)."""
-
-    def _provider(selected: frozenset[str]) -> Any:
-        from ._user_extensions_di import prompt_addenda_for
-
-        return prompt_addenda_for(container, selected)
-
-    return _provider
-
-
 def _build_runtime_debug_config_reader(
     container: Container,
 ) -> Callable[[], dict[str, Any]]:
@@ -1464,13 +1452,6 @@ def build_chat_services(container: Container) -> ChatServices:
         local_stream_factory=_local_stream_factory,
         query_stream_factory=_query_stream_factory,
         family_max_tokens_overrides=family_max_tokens_overrides,
-        # Persist per-model wire quirks the transport learns (e.g. a gateway that
-        # needs reasoning_effort=none with tools) onto the model's saved config.
-        persist_model_param=(
-            getattr(_provider_lookup, "persist_model_param", None)
-            if _provider_lookup is not None
-            else None
-        ),
         # Forward the configured cloud stream base timeout so per-provider
         # transports built by ``_transport_for`` use the SAME (long, idle-gap)
         # read window as ``default_llm`` instead of falling back to the
@@ -1770,12 +1751,6 @@ def build_chat_services(container: Container) -> ChatServices:
     # immutable after construction — no half-initialised window where the
     # bridge exists but its handler slot is still ``None``.
     _agent_handler_holder: dict[str, "AgentToolHandler"] = {}
-    # Per-user-task token ledger (main agent + every sub-agent round), shared
-    # by the main use case and the sub-agent handler so a task's card sums
-    # exactly the rounds run for THAT task.
-    from qai.chat.application.task_usage_ledger import TaskUsageLedger
-
-    task_usage_ledger = TaskUsageLedger()
 
     def _resolve_agent_handler() -> "AgentToolHandler":
         handler = _agent_handler_holder.get("handler")
@@ -1800,12 +1775,6 @@ def build_chat_services(container: Container) -> ChatServices:
         chat_settings=chat_settings,
         max_depth_reader=_max_recursion_depth_reader,
     )
-
-    # Mailbox for notices addressed to a SUB-agent (a background process it
-    # started). Shared by the dispatcher (producer) and the sub-agent loop.
-    from qai.chat.adapters.agent_notice_inbox import AgentNoticeInbox
-
-    agent_notice_inbox = AgentNoticeInbox()
 
     agent_handler: AgentToolHandler | None = None
     try:
@@ -1879,7 +1848,6 @@ def build_chat_services(container: Container) -> ChatServices:
             # when ``chat_budget_enabled`` is off) shared with the main use case
             # so a sub-agent draws from the PARENT conversation's pool.
             budget_tracker=enforcement_tracker,
-            task_usage_ledger=task_usage_ledger,
             # P2 tech-debt fix (sub-agent journal wiring): the SAME journal
             # instance the main use case receives, so sub-agent compaction
             # emits one-line-per-event JSONL alongside the main agent's
@@ -1918,14 +1886,6 @@ def build_chat_services(container: Container) -> ChatServices:
         _agent_handler_holder["handler"] = agent_handler
         tools.register("agent", agent_handler.execute)
     except Exception:  # noqa: BLE001 — optional feature; never blocks startup
-        # Never silent: without the handler every sub-agent spawn fails with
-        # "agent tool handler is not wired", and nothing else says why.
-        # The log call is guarded too: a console that cannot encode the
-        # traceback (cp1252) must not turn a missing feature into a crash.
-        try:
-            _log.exception("chat.di.agent_tool_handler_unavailable")
-        except Exception:  # noqa: BLE001
-            pass
         agent_handler = None
 
     # ----- Harness control tools (V2 enhancement; V1 has no equivalent) -----
@@ -2560,12 +2520,6 @@ def build_chat_services(container: Container) -> ChatServices:
         tool_result_truncator.tool_budget_provider = (  # type: ignore[attr-defined]
             mcp_server_registry.result_budget_for_tool  # type: ignore[attr-defined]
         )
-    # Large MCP results spill to disk early (16K) and keep only a 6K + 6K
-    # preview in context; see ``MCP_SPILL_THRESHOLD``.
-    if hasattr(tool_result_truncator, "mcp_tool_predicate"):
-        tool_result_truncator.mcp_tool_predicate = (  # type: ignore[attr-defined]
-            mcp_server_registry.is_mcp_tool  # type: ignore[attr-defined]
-        )
     # ``mcp_manage``: lets the main agent install / register / test MCP servers
     # (incl. a local ``.whl`` -> dedicated venv) with deterministic actions
     # instead of hand-rolling exec + raw HTTP. Registered HERE (right after the
@@ -2644,9 +2598,6 @@ def build_chat_services(container: Container) -> ChatServices:
         # agent / discussion speaker/social/validator) gets the identical,
         # retuned family default (Q2, 2026-11).
         family_max_tokens_overrides=family_max_tokens_overrides,
-        # User extensions' prompt fragments. Late-bound: the extension host is
-        # wired at the end of phase 2, after this use case is built.
-        prompt_addenda_provider=_extension_prompt_addenda(container),
         budget_tracker=enforcement_tracker,
         budget_raise_pct=int(
             getattr(chat_settings, "chat_budget_raise_pct", 20)
@@ -2662,7 +2613,6 @@ def build_chat_services(container: Container) -> ChatServices:
         hook_engine=hook_engine,
         local_skill_catalog_provider=_local_skill_catalog_provider,
         sub_agent_sessions=subagent_sessions,
-        task_usage_ledger=task_usage_ledger,
         runtime_debug_config=_build_runtime_debug_config_reader(container),
         computer_enabled_provider=_computer_enabled_reader,
         cloud_image_config_provider=_build_cloud_image_reader(container),
@@ -2782,15 +2732,7 @@ def build_chat_services(container: Container) -> ChatServices:
         mid = doc.get("selected_model_id")
         return mid if isinstance(mid, str) and mid else None
 
-    if agent_handler is not None:
-        agent_handler._notice_inbox = agent_notice_inbox
-    else:
-        # No handler => no sub-agents run, so there is nothing to deliver to; say so
-        # rather than leaving the dispatcher's mailbox silently unread.
-        _log.warning("chat.di.agent_notice_inbox_not_wired")
     background_job_dispatcher = BackgroundJobDispatcher(
-        agent_notice_inbox=agent_notice_inbox,
-        task_ledger=task_usage_ledger,
         bus=events,
         conversations=conversations,
         coordinator=agent_session_coordinator,
@@ -3059,7 +3001,7 @@ def build_chat_services(container: Container) -> ChatServices:
         # Additive 2026-06-21 collaborators (judgement 1 — reuse over rebuild):
         # * ``system_prompt_builder`` lets each speaker see the same SKILL
         #   catalog / Python env / Few-shot the main agent sees (skip_identity
-        #   so the QAI Appbuilder identity intro is dropped — speakers are
+        #   so the QAI AppBuilder identity intro is dropped — speakers are
         #   user-defined roles, not QAI);
         # * ``prompt_snapshot_store`` stamps a per-round ``request_id`` so the
         #   front-end 📄 button on every tool card / final bubble opens that

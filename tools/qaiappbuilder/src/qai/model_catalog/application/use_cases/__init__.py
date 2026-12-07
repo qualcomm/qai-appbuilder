@@ -37,10 +37,6 @@ from .probe_cloud_model_permissions import (
     ProbeCloudModelPermissionsResult,
     ProbeCloudModelPermissionsUseCase,
 )
-from .probe_endpoint import (
-    ProbeProviderEndpointCommand,
-    ProbeProviderEndpointUseCase,
-)
 from .probe_provider import ProbeProviderCommand, ProbeProviderUseCase
 from .refresh_release_manifest import RefreshReleaseManifestUseCase
 from .register_model_entry import RegisterModelEntryUseCase
@@ -68,8 +64,6 @@ __all__ = [
     "ListProviderConfigsUseCase",
     "UpdateProviderConfigUseCase",
     "ProbeProviderUseCase",
-    "ProbeProviderEndpointUseCase",
-    "ProbeProviderEndpointCommand",
     "ProbeProviderCommand",
     # Cloud-model permission scan (chat dropdown allowed/denied filter)
     "ProbeCloudModelPermissionsUseCase",

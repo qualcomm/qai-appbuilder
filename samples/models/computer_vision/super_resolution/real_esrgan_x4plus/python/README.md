@@ -8,7 +8,7 @@
 Real-ESRGAN x4plus takes an image and produces a **4× upscaled** version. It runs
 the [Real-ESRGAN x4plus](https://aihub.qualcomm.com/compute/models/real_esrgan_x4plus)
 super-resolution network (RRDBNet — 23 residual-in-residual dense blocks) **fully
-on the Qualcomm NPU** through QAI Appbuilder's `QNNContext` / `OnnxRuntimeContext`
+on the Qualcomm NPU** through QAI AppBuilder's `QNNContext` / `OnnxRuntimeContext`
 with HTP acceleration — no cloud, no internet needed at inference time (after the
 initial one-time model download).
 
