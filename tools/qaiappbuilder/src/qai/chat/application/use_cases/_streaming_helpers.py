@@ -67,6 +67,23 @@ def failed_invocation_text(invocation: Any) -> str | None:
     return f"[tool_error] {reason}"
 
 
+def is_length_truncation(payload: Any) -> bool:
+    """True when an END payload marks an output-length truncation.
+
+    The transports tag the terminal END with ``truncated: True`` plus a
+    ``truncation_cause``: ``"length"`` (``finish_reason=length``),
+    ``"stream_interrupted"`` (the connection dropped after content) or
+    ``"no_terminal_frame"`` (the upstream closed without ``[DONE]`` or any
+    ``finish_reason``).  Only a length truncation means "the model ran out of
+    output budget", so only it may drive auto-continuation / the length
+    retry.  A missing cause counts as length (older producers, e.g. the local
+    model stream, set only ``truncated``).
+    """
+    if not isinstance(payload, dict) or not payload.get("truncated"):
+        return False
+    return payload.get("truncation_cause") in (None, "length")
+
+
 # Per-conversation turn-count warning thresholds (V1 parity).  Mirrors
 # ``backend/main.py:1326-1344`` (``_compute_webui_turn_warning``): the
 # threshold sequence is ``30, 40, 50, 60, ...``.

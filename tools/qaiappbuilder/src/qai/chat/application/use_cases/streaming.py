@@ -216,6 +216,7 @@ from qai.chat.application.use_cases._streaming_helpers import (
     compute_turn_warning_threshold as _compute_turn_warning_threshold_fn,
     detect_effective_mode as _detect_effective_mode_fn,
     failed_invocation_text as _failed_invocation_text,
+    is_length_truncation as _is_length_truncation,
     rebuild_history_wire_messages as _rebuild_history_wire_messages,
     repair_orphan_tool_messages as _repair_orphan_tool_messages,
     wire_to_structured_messages as _wire_to_structured_messages,
@@ -3283,7 +3284,7 @@ class StreamChatUseCase:
                     allow_round0_truncation_retry
                     and not _self_contained
                     and not state.tc_frames
-                    and bool(frame.payload.get("truncated"))
+                    and _is_length_truncation(frame.payload)
                 ):
                     _usage = frame.payload.get("usage") or {}
                     # Task ledger: a suppressed truncated attempt still
@@ -3338,7 +3339,7 @@ class StreamChatUseCase:
                 # it now, right before the final END, so the user still learns
                 # the reply was cut off.
                 if (
-                    bool(frame.payload.get("truncated"))
+                    _is_length_truncation(frame.payload)
                     and not state.tc_frames
                     and _defers_length_notice(request.model_hint)
                 ):
@@ -13350,8 +13351,12 @@ class StreamChatUseCase:
                 tool_calls=tool_calls,
                 finish=(
                     "length"
-                    if (end_payload or {}).get("truncated")
-                    else ("tool_calls" if tool_calls else "stop")
+                    if _is_length_truncation(end_payload)
+                    else (
+                        "interrupted"
+                        if (end_payload or {}).get("truncated")
+                        else ("tool_calls" if tool_calls else "stop")
+                    )
                 ),
                 conversation_id=conv.id.value,
                 tab_id=tab.id.value,
@@ -13537,8 +13542,11 @@ class StreamChatUseCase:
             # answer. Instead of ending the turn, reopen one more round
             # with the partial answer + a continuation nudge, bounded by
             # ``_MAX_CONSECUTIVE_TRUNCATION_RETRIES`` so a model that keeps
-            # re-hitting the ceiling cannot loop forever.
-            if end_payload.get("truncated") and not has_pending:
+            # re-hitting the ceiling cannot loop forever. A ``truncated`` END
+            # whose ``truncation_cause`` is a transport interruption (see
+            # ``_is_length_truncation``) is NOT a length cap and does not
+            # auto-continue.
+            if _is_length_truncation(end_payload) and not has_pending:
                 _consecutive_length_retries += 1
                 if (
                     _consecutive_length_retries > _MAX_CONSECUTIVE_TRUNCATION_RETRIES
