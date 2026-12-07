@@ -21,7 +21,12 @@ import time
 import pytest
 
 from qai.platform.logging import configure_logging
-from qai.platform.logging.exec_log import ExecCallLog, classify_outcome
+from qai.platform.logging.exec_log import (
+    STDERR_HEAD_CHARS,
+    STDERR_TAIL_CHARS,
+    ExecCallLog,
+    classify_outcome,
+)
 from qai.platform.logging.redact_command import MAX_COMMAND_CHARS, redact_command
 from qai.platform.logging.redact_log import redact_log_text
 
@@ -438,3 +443,56 @@ def test_a_secret_cut_in_half_by_the_scan_limit_never_reaches_the_log() -> None:
     for pad in range(SCAN_LIMIT_CHARS - 40, SCAN_LIMIT_CHARS + 5, 3):
         out = redact_command("a " * (pad // 2) + "--token SUPERSECRETVALUE123456")
         assert "SUPER" not in out, (pad, out[-60:])
+
+def test_failed_call_logs_stderr_tail_and_agent(log_lines):
+    log = ExecCallLog(command="node -e x", agent_id="sub1")
+    log.output(stderr=20, stderr_text="boom " * 400 + "SyntaxError: bad --token abc12345678\n")
+    log.end(exit_code=1)
+    recs = log_lines()
+    start = next(r for r in recs if r["event"] == "exec.start")
+    end = next(r for r in recs if r["event"] == "exec.end")
+    assert start["agent"] == "sub1" and start["id"] == end["id"]
+    assert end["stderr_tail"].rstrip().endswith("--token ***") or "abc12345678" not in end["stderr_tail"]
+    assert "SyntaxError" in end["stderr_tail"] and len(end["stderr_tail"]) <= 810
+
+
+def test_stderr_keeps_head_and_tail_when_long(log_lines):
+    # git: the cause is on the FIRST line, then pages of usage text
+    log = ExecCallLog(command="git diff")
+    log.output(stderr=1, stderr_text="fatal: Not a git repository\n")
+    for _ in range(50):  # arrives in chunks, like a real stream
+        log.output(stderr=1, stderr_text="usage: git diff [--option] " * 5)
+    log.output(stderr=1, stderr_text="\nEND-MARK")
+    log.end(exit_code=129)
+    end = next(r for r in log_lines() if r["event"] == "exec.end")
+    tail = end["stderr_tail"]
+    assert tail.startswith("fatal: Not a git repository")
+    assert tail.endswith("END-MARK")
+    assert "[...]" in tail
+    assert len(tail) <= STDERR_HEAD_CHARS + STDERR_TAIL_CHARS + 20
+
+
+def test_short_stderr_is_logged_whole_without_gap(log_lines):
+    log = ExecCallLog(command="x")
+    log.output(stderr=1, stderr_text="first ")
+    log.output(stderr=1, stderr_text="second")
+    log.end(exit_code=1)
+    end = next(r for r in log_lines() if r["event"] == "exec.end")
+    assert end["stderr_tail"] == "first second"
+
+
+def test_call_without_stderr_has_no_tail(log_lines):
+    log = ExecCallLog(command="echo")
+    log.output(stdout=5)
+    log.end(exit_code=0)
+    end = next(r for r in log_lines() if r["event"] == "exec.end")
+    assert "stderr_tail" not in end
+
+
+def test_exit_zero_call_with_stderr_still_logs_tail(log_lines):
+    # a shell can swallow the child's exit code: stderr is then the only trace of the failure
+    log = ExecCallLog(command="x")
+    log.output(stderr=9, stderr_text="Traceback boom\n")
+    log.end(exit_code=0)
+    end = next(r for r in log_lines() if r["event"] == "exec.end")
+    assert end["outcome"] == "ok" and "boom" in end["stderr_tail"]

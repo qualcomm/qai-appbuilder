@@ -19,6 +19,9 @@ What is written (all on the ``qai.exec`` logger, one line each)
 ``exec.heartbeat``  id, pid, running_s, since_output_s   (only for a command that outlives
                     :data:`HEARTBEAT_INTERVAL_S`; tells "still working" from "stuck")
 ``exec.end``        id, outcome, exit_code, duration_ms, stdout_bytes, stderr_bytes
+                    (+ ``stderr_tail`` when the call wrote to stderr: the first
+                    :data:`STDERR_HEAD_CHARS` and last :data:`STDERR_TAIL_CHARS`
+                    characters of stderr, masked, one line)
 
 ``id`` is a short random token shared by the three, so a ``grep`` for it gives the whole call.
 ``outcome`` is ``ok`` / ``failed`` (non-zero exit) / ``timeout`` / ``backgrounded`` /
@@ -40,10 +43,25 @@ from typing import Any
 from qai.platform.logging import get_logger
 from qai.platform.logging.redact_command import redact_command
 
-__all__ = ["HEARTBEAT_INTERVAL_S", "ExecCallLog", "classify_outcome"]
+__all__ = [
+    "HEARTBEAT_INTERVAL_S",
+    "STDERR_HEAD_CHARS",
+    "STDERR_TAIL_CHARS",
+    "ExecCallLog",
+    "classify_outcome",
+]
 
 #: A command that runs longer than this gets a heartbeat line every this many seconds.
 HEARTBEAT_INTERVAL_S: float = 300.0
+
+#: What a call that wrote to stderr leaves in the log: the FIRST ``STDERR_HEAD_CHARS`` and the LAST
+#: ``STDERR_TAIL_CHARS`` characters. The cause sits at the bottom of a traceback / node dump, but
+#: at the TOP of a tool that prints its error and then a long usage text (``git`` -> "not a git
+#: repository" then 7 KB of options), so either end alone misses one of the two. A call with no
+#: stderr logs none.
+STDERR_HEAD_CHARS: int = 300
+STDERR_TAIL_CHARS: int = 500
+_STDERR_GAP = " [...] "
 
 _log = get_logger("qai.exec")
 
@@ -81,6 +99,7 @@ class ExecCallLog:
         cwd: str | None = None,
         timeout: float | None = None,
         shell: str = "",
+        agent_id: str = "",
         heartbeat_interval_s: float | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -93,6 +112,9 @@ class ExecCallLog:
         self._last_output = self._started
         self._stdout = 0
         self._stderr = 0
+        self._stderr_head = ""
+        self._stderr_tail = ""
+        self._stderr_cut = False  # True once text fell between the head and the tail
         self._pid: int | None = None
         self._ended = False
         self._task: asyncio.Task[None] | None = None
@@ -102,6 +124,7 @@ class ExecCallLog:
             cwd=cwd or "",
             timeout_s=timeout if timeout else 0,
             shell=shell,
+            agent=agent_id,
         )
 
     @property
@@ -119,10 +142,21 @@ class ExecCallLog:
         with contextlib.suppress(RuntimeError):
             self._task = asyncio.get_running_loop().create_task(self._beat())
 
-    def output(self, *, stdout: int = 0, stderr: int = 0) -> None:
-        """Bytes the child just wrote; only counts and remembers WHEN, never what."""
+    def output(self, *, stdout: int = 0, stderr: int = 0, stderr_text: str = "") -> None:
+        """Bytes the child just wrote, and WHEN. Of stderr only the last few hundred characters
+        are kept (``stderr_text``), to be logged if the call fails; stdout is never kept."""
         self._stdout += max(0, stdout)
         self._stderr += max(0, stderr)
+        if stderr_text:
+            room = STDERR_HEAD_CHARS - len(self._stderr_head)
+            if room > 0:
+                self._stderr_head += stderr_text[:room]
+                stderr_text = stderr_text[room:]
+            if stderr_text:
+                merged = self._stderr_tail + stderr_text
+                if len(merged) > STDERR_TAIL_CHARS:
+                    self._stderr_cut = True
+                self._stderr_tail = merged[-STDERR_TAIL_CHARS:]
         self._last_output = self._clock()
 
     def end(
@@ -162,6 +196,14 @@ class ExecCallLog:
                 else str(error)
             )
             fields["error"] = redact_command(text)
+        # Any call that wrote to stderr, not only a failed one: a call can exit 0 and still have
+        # failed (a shell that swallows the child's exit code), and stderr is then the only trace.
+        if self._stderr_head or self._stderr_tail:
+            gap = _STDERR_GAP if self._stderr_cut else ""
+            fields["stderr_tail"] = redact_command(
+                self._stderr_head + gap + self._stderr_tail,
+                max_chars=STDERR_HEAD_CHARS + STDERR_TAIL_CHARS + len(_STDERR_GAP),
+            )
         emit = _log.info if outcome in ("ok", "backgrounded", "aborted") else _log.warning
         self._safe("exec.end", emit=emit, **fields)
 

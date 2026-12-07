@@ -1125,7 +1125,11 @@ class _StreamingToolInvocationBridge:
         from qai.platform.logging.exec_log import ExecCallLog
 
         call_log = ExecCallLog(
-            command=command, cwd=cwd, timeout=timeout, shell=str(args.get("shell") or "auto")
+            command=command,
+            cwd=cwd,
+            timeout=timeout,
+            shell=str(args.get("shell") or "auto"),
+            agent_id=str(getattr(request, "agent_id", "") or ""),
         )
         try:
             await self._enforce_exec_guard(command=command, cwd=cwd)
@@ -1464,7 +1468,10 @@ class _StreamingToolInvocationBridge:
                 elif frame.kind is ExecStreamFrameKind.STDERR:
                     if frame.data:
                         if call_log is not None:
-                            call_log.output(stderr=len(frame.data))
+                            call_log.output(
+                                stderr=len(frame.data),
+                                stderr_text=frame.data if isinstance(frame.data, str) else "",
+                            )
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDERR, text=frame.data
                         )
@@ -1769,7 +1776,7 @@ class _StreamingToolInvocationBridge:
                     if text:
                         stderr_collected.append(text)
                         if call_log is not None:
-                            call_log.output(stderr=len(frame.data))
+                            call_log.output(stderr=len(frame.data), stderr_text=text)
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDERR, text=text
                         )
@@ -1978,7 +1985,6 @@ def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
     only ever sees ``async (conversation_id, subagent_id) -> list[str]`` — it
     never imports ``qai.platform.background_process``.
     """
-    from qai.platform.background_process.ports import TERMINAL_STATUSES
     from qai.platform.logging import get_logger
 
     uc = getattr(chat, "stream_chat_use_case", None)
@@ -2000,17 +2006,6 @@ def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
         ]
 
     handler._stop_owned_processes = _stop_owned
-
-    async def _list_owned(conversation_id: str, subagent_id: str) -> list[str]:
-        infos = await manager.list(session_id=conversation_id)
-        return [
-            f"{info.id} ({info.description or info.command})"
-            for info in infos
-            if info.owner_agent_id == subagent_id
-            and info.status not in TERMINAL_STATUSES
-        ]
-
-    handler._list_owned_processes = _list_owned
 
 
 def _wire_streaming_exec_into_chat(

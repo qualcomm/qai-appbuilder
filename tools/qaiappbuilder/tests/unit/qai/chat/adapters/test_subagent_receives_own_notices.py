@@ -9,8 +9,10 @@ agent, even when a sub-agent had started the process; the sub-agent itself got n
 ``exec`` told it "the result will be delivered to you automatically".
 
 Now the notice goes to the sub-agent's own mailbox (never the conversation, never the tab's
-coordinator), the sub-agent folds it into its next round, and a sub-agent that is about to finish
-while it still has unread notices / live processes gets one more round first.
+coordinator) and the sub-agent folds it into its next round. A finishing round is NOT held open
+for a late notice or a live process (same as Claude Code): the ``[Backgrounded]`` receipt tells the
+sub-agent to ``background_process wait`` when its answer depends on a job, and the run's mailbox
+is closed and its processes stopped when it ends.
 """
 
 from __future__ import annotations
@@ -135,7 +137,7 @@ class _Bus:
 _HANDLERS: dict[int, AgentToolHandler] = {}
 
 
-def _wire(model: _Model, *, inbox: AgentNoticeInbox | None, running: list[str] | None = None):
+def _wire(model: _Model, *, inbox: AgentNoticeInbox | None):
     registry = InMemorySubAgentAbortRegistry()
     sessions = _Sessions()
     handler = AgentToolHandler(
@@ -146,21 +148,20 @@ def _wire(model: _Model, *, inbox: AgentNoticeInbox | None, running: list[str] |
         event_bus=_Bus(),
     )
     handler._notice_inbox = inbox  # noqa: SLF001
-    asked: list[tuple[str, str]] = []
-    if running is not None:
+    stopped: list[tuple[str, str]] = []
 
-        async def _list(conversation_id: str, subagent_id: str) -> list[str]:
-            asked.append((conversation_id, subagent_id))
-            return list(running)
+    async def _stop(conversation_id: str, subagent_id: str) -> list[str]:
+        stopped.append((conversation_id, subagent_id))
+        return []
 
-        handler._list_owned_processes = _list  # noqa: SLF001
+    handler._stop_owned_processes = _stop  # noqa: SLF001
     bridge = SubAgentBridge(
         async_job_manager=AsyncJobManager(max_running=4),
         agent_tool_handler_factory=lambda: handler,
         subagent_abort_registry=registry,
     )
     _HANDLERS[id(bridge)] = handler
-    return bridge, sessions, asked
+    return bridge, sessions, stopped
 
 
 async def _run(bridge: SubAgentBridge, agent_type: str = "explore") -> str:
@@ -217,38 +218,39 @@ async def test_a_notice_for_another_agent_is_not_read() -> None:
     assert box.has_pending("someone-else")
 
 
-async def test_a_notice_that_lands_as_the_agent_finishes_gets_one_more_round() -> None:
+async def _result_of(bridge: SubAgentBridge, sid: str) -> str:
+    job = bridge.status(sid)
+    assert job is not None and job.is_terminal
+    return str(job.result_text or "")
+
+
+async def test_a_finishing_round_is_not_held_open_for_a_late_notice() -> None:
+    """No extra round (Claude Code parity): the run ends, its mailbox is closed and the late
+    notice is dropped instead of being read by nobody or leaking into a resume."""
     box = AgentNoticeInbox()
 
     async def on_round(n: int) -> None:
-        if n == 1:  # round 1 is the would-be final answer; the notice arrives during it
+        if n == 1:  # round 1 is the final answer; the notice arrives during it
             sid = next(iter(sessions_ref[0].saved))
             box.post(sid, dedup_key="bgp:1:exited", source_id="bgp_1", text="bgp_1 exited 0: ready")
 
     model = _Model(["text", "text"], on_round)
     bridge, sessions, _ = _wire(model, inbox=box)
     sessions_ref = [sessions]
-    await _run(bridge)
-    assert model.calls == 2
-    assert any("bgp_1 exited 0: ready" in t for t in _user_texts(model.sent[1]))
-
-
-async def test_a_run_with_live_processes_is_told_once_before_finishing() -> None:
-    box = AgentNoticeInbox()
-    model = _Model(["text", "text", "text"])
-    bridge, _, asked = _wire(model, inbox=box, running=["bgp_7 (http.server)"])
     sid = await _run(bridge)
-    assert model.calls == 2  # one extra round, not an endless loop
-    hint = [t for t in _user_texts(model.sent[1]) if "still running" in t]
-    assert len(hint) == 1 and "bgp_7 (http.server)" in hint[0] and hint[0].startswith(PREFIX)
-    assert asked and all(a == ("conv-1", sid) for a in asked)
+    assert model.calls == 1
+    assert await _result_of(bridge, sid) == "answer 1"
+    assert not box.has_pending(sid)
 
 
-async def test_nothing_running_and_no_notices_means_no_extra_round() -> None:
-    model = _Model(["tool", "text"])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=[])
-    await _run(bridge)
+async def test_a_finishing_round_ends_the_run_and_stops_its_processes() -> None:
+    """The final answer is the result verbatim; whatever the run started is stopped."""
+    model = _Model(["tool", "text", "text"])
+    bridge, _, stopped = _wire(model, inbox=AgentNoticeInbox())
+    sid = await _run(bridge)
     assert model.calls == 2
+    assert await _result_of(bridge, sid) == "answer 2"
+    assert stopped == [("conv-1", sid)]
 
 
 async def test_without_a_mailbox_the_loop_is_unchanged() -> None:
@@ -258,96 +260,6 @@ async def test_without_a_mailbox_the_loop_is_unchanged() -> None:
     job = bridge.status(sid)
     assert job is not None and job.is_terminal and model.calls == 2
 
-
-async def test_a_failing_process_listing_never_breaks_the_run() -> None:
-    model = _Model(["text"])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox())
-
-    async def _boom(conversation_id: str, subagent_id: str) -> list[str]:
-        raise RuntimeError("manager down")
-
-    _HANDLERS[id(bridge)]._list_owned_processes = _boom  # noqa: SLF001
-    sid = await _run(bridge)
-    job = bridge.status(sid)
-    assert job is not None and job.is_terminal and model.calls == 1
-
-
-# ------------------------------------------------- the extra round must not lose the conclusion
-class _TextModel(_Model):
-    """Round n answers with ``texts[n-1]`` (no tools)."""
-
-    def __init__(self, texts: list[str]) -> None:
-        super().__init__(["text"])
-        self.texts = texts
-
-    async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
-        self.sent.append(list((request.extra or {}).get("messages") or []))
-        text = self.texts[min(n, len(self.texts)) - 1]
-        yield StreamFrame.chunk(frame_id=f"c{n}", sequence=0, text=text)
-        yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=dict(USAGE))
-
-
-async def _result_of(bridge: SubAgentBridge, sid: str) -> str:
-    job = bridge.status(sid)
-    assert job is not None and job.is_terminal
-    return str(job.result_text or "")
-
-
-async def test_a_short_ack_after_the_reminder_does_not_replace_the_real_conclusion() -> None:
-    real = "FINDINGS: the port is 8000 and the build passes; details follow ... " * 3
-    model = _TextModel([real, "OK, finishing."])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (http.server)"])
-    sid = await _run(bridge)
-    assert model.calls == 2  # the reminder round did happen
-    result = await _result_of(bridge, sid)
-    assert "FINDINGS: the port is 8000" in result
-
-
-async def test_a_fuller_answer_after_the_reminder_replaces_the_earlier_conclusion() -> None:
-    """Not concatenated: the parent would read two summaries ("in progress" next to "failed")."""
-    first = "Build is in progress; I will report when it finishes and the numbers are in."
-    second = "The build FAILED: link error in module X. Details: ... " * 3
-    model = _TextModel([first, second])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
-    sid = await _run(bridge)
-    result = await _result_of(bridge, sid)
-    assert "link error in module X" in result
-    assert "in progress" not in result  # the stale conclusion is gone, not appended
-
-
-async def test_the_fallback_is_only_for_a_bare_acknowledgement() -> None:
-    from qai.chat.adapters.agent_tool import _is_bare_acknowledgement as ack
-
-    real = "FINDINGS: the port is 8000 and the build passes; details follow. " * 4
-    assert ack("OK, finishing.", real)
-    assert ack("", real)
-    assert not ack("The build FAILED: link error in module X.", "Build is in progress.")  # similar size
-    assert not ack("x" * 200, real)  # long: a real answer however it is worded
-    assert not ack("fine", "")  # nothing earlier to fall back to
-
-
-async def test_an_error_marker_is_never_replaced_by_the_earlier_conclusion() -> None:
-    """If the extended run then FAILS, the parent must see the failure, not the old success."""
-    first = "FINDINGS: everything passes; details follow. " * 4
-
-    class _FailsAfter(_TextModel):
-        async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
-            if n == 2:
-                self.sent.append([])
-                yield StreamFrame.error(
-                    frame_id="x2", sequence=0, code="chat.llm.http_error", message="upstream 500"
-                )
-                return
-            async for fr in super()._frames(n, request):
-                yield fr
-
-    model = _FailsAfter([first])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
-    sid = await _run(bridge)
-    job = bridge.status(sid)
-    assert job is not None and job.is_terminal
-    assert "FINDINGS" not in str(job.result_text or "")
-    assert "upstream 500" in str((job.error.message if job.error else "") or job.result_text or "")
 
 def _spy_round_end_decisions(monkeypatch) -> list[tuple[int, bool]]:
     """Record ``(round_no, retry)`` of every ``on_round_end`` the sub-agent loop answers.
@@ -376,28 +288,6 @@ def _spy_round_end_decisions(monkeypatch) -> list[tuple[int, bool]]:
     monkeypatch.setattr(kernel.SingleAgentTurnKernel, "run", traced)
     return seen
 
-
-async def test_the_reminder_round_is_not_requested_from_the_last_allowed_round(monkeypatch) -> None:
-    """A retry from the last round makes the kernel end with no terminal event."""
-    seen = _spy_round_end_decisions(monkeypatch)
-    model = _TextModel(["the final answer", "ok"])
-    bridge, _, asked = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
-    _HANDLERS[id(bridge)]._max_rounds = 1  # noqa: SLF001
-    sid = await _run(bridge, "general")  # ``explore`` has its own max_rounds that would win
-    assert seen == [(1, False)], seen
-    assert model.calls == 1
-    assert "the final answer" in await _result_of(bridge, sid)
-
-
-async def test_the_reminder_round_is_still_requested_when_there_is_room(monkeypatch) -> None:
-    """The guard must not be a blanket disable: with a round to spare the reminder happens."""
-    seen = _spy_round_end_decisions(monkeypatch)
-    model = _TextModel(["the final answer", "ok"])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
-    _HANDLERS[id(bridge)]._max_rounds = 3  # noqa: SLF001
-    await _run(bridge, "general")
-    assert seen[0] == (1, True), seen
-    assert model.calls == 2
 
 async def test_the_empty_reply_retry_is_not_requested_from_the_last_allowed_round(monkeypatch) -> None:
     """Round 2 (the last) is empty after a tool round: a retry would end the run silently."""
@@ -437,34 +327,6 @@ async def test_the_empty_reply_retry_is_still_requested_when_there_is_room(monke
     _HANDLERS[id(bridge)]._max_rounds = 4  # noqa: SLF001
     await _run(bridge, "general")
     assert (2, True) in seen, seen
-
-
-async def test_an_incomplete_marker_is_never_replaced_by_the_earlier_conclusion() -> None:
-    """Extended by the reminder, then ran out of rounds: the parent must still be told so.
-
-    Without the guard the short "[sub-agent INCOMPLETE ...]" text counts as a bare
-    acknowledgement and the earlier (long) conclusion replaces it, so the parent reads a
-    finished answer for a run that never finished.
-    """
-
-    class _ExtendThenKeepWorking(_TextModel):
-        async def _frames(self, n: int, request: Any) -> AsyncIterator[StreamFrame]:
-            self.sent.append([])
-            if n == 1:
-                yield StreamFrame.chunk(frame_id="c1", sequence=0, text="Z" * 3000)
-            else:
-                yield StreamFrame.tool_call(
-                    frame_id="t2", sequence=0, tool_name="read", arguments={"path": "a"}
-                )
-            yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=dict(USAGE))
-
-    model = _ExtendThenKeepWorking(["x"])
-    bridge, _, _ = _wire(model, inbox=AgentNoticeInbox(), running=["bgp_7 (x)"])
-    _HANDLERS[id(bridge)]._max_rounds = 2  # noqa: SLF001
-    sid = await _run(bridge, "general")
-    result = await _result_of(bridge, sid)
-    assert result.startswith("[sub-agent INCOMPLETE"), result[:80]
-    assert "ZZZZZZZZ" not in result
 
 
 async def test_a_finished_run_closes_its_mailbox_so_late_notices_do_not_pile_up_or_leak_into_a_resume() -> None:

@@ -161,7 +161,19 @@ _PS_OPERATOR_PATTERN = re.compile(
     r"\s-(?:eq|ne|gt|lt|ge|le|like|notlike|match|notmatch|contains|in|notin)\s"
 )
 _PS_PIPE_SHORTCUT_PATTERN = re.compile(r"\|\s*[%?]\s")
+_PS_LAST_STATUS_PATTERN = re.compile(r"\$\?")
 _PS_OUTFILE_PATTERN = re.compile(r"\|\s*Out-File\b", re.IGNORECASE)
+
+# A quoted string (``"..."`` / ``'...'``, backslash escapes honoured). Its CONTENT is data for
+# the program being run, not shell syntax: ``node -e "...getElementById('new-game')..."`` has
+# ``new-game`` in it, which the Verb-Noun cmdlet pattern reads as the cmdlet ``New-Game``. That
+# routed a node command to PowerShell (2026-12-07), where a failing native command exits 0.
+_QUOTED_STRING_PATTERN = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
+
+
+def _strip_quoted_strings(command: str) -> str:
+    """Return *command* with the content of every quoted string removed (quotes kept)."""
+    return _QUOTED_STRING_PATTERN.sub('""', command)
 
 # POSIX-only syntax markers (2026-08-09).  These decide ``sh`` BEFORE the
 # PowerShell heuristics below, because several of them co-occur with ``$VAR``
@@ -214,20 +226,29 @@ def _detect_shell_type(command: str) -> str:
     # 1. Starts with the call operator ``& `` — definitive PowerShell.
     if re.match(r"^&\s", cmd):
         return "powershell"
+    # Rules 2 and 4-6 look for SYNTAX, so they read the command with quoted strings emptied: a
+    # word like ``new-game`` or `` -in `` inside a string belongs to the program, not the shell.
+    # (Rule 3 keeps the full text: ``"$env:X"`` interpolates in PowerShell.)
+    syntax = _strip_quoted_strings(cmd)
     # 2. Verb-Noun cmdlet pattern (Get-ChildItem, Test-Path, ...).
-    if _PS_CMDLET_PATTERN.search(cmd):
+    if _PS_CMDLET_PATTERN.search(syntax):
         return "powershell"
     # 3. $-variable syntax ($env:VAR, $x) but not cmd-style %VAR%.
     if re.search(r"\$\w+", cmd) and not re.search(r"%\w+%", cmd):
         return "powershell"
+    # 3b. ``$?`` (last-command-succeeded) is not matched by ``\$\w+``. Only OUTSIDE quotes: inside
+    #     a string it is usually a regex (``/a$?/``) belonging to the program being run.
+    #     ``node --version; if ($?) { ... }`` was sent to cmd, which passed ``--version;`` to node.
+    if _PS_LAST_STATUS_PATTERN.search(syntax):
+        return "powershell"
     # 4. PowerShell comparison / logic operators.
-    if _PS_OPERATOR_PATTERN.search(cmd):
+    if _PS_OPERATOR_PATTERN.search(syntax):
         return "powershell"
     # 5. Pipeline shortcuts |% / |? (ForEach-Object / Where-Object aliases).
-    if _PS_PIPE_SHORTCUT_PATTERN.search(cmd):
+    if _PS_PIPE_SHORTCUT_PATTERN.search(syntax):
         return "powershell"
     # 6. Out-File pipelines.
-    if _PS_OUTFILE_PATTERN.search(cmd):
+    if _PS_OUTFILE_PATTERN.search(syntax):
         return "powershell"
     return "cmd"
 
@@ -264,6 +285,16 @@ _POWERSHELL_ALIAS_REMOVAL_PRELUDE = (
 # serialisation (verified empirically).
 _POWERSHELL_PROGRESS_SILENCE_PRELUDE = "$ProgressPreference='SilentlyContinue';"
 
+# ``powershell -File script.ps1`` exits 0 when the script's last statement is a NATIVE command
+# that failed (``node bad.js`` -> stderr trace, exit code 0): ``-File`` does not forward
+# ``$LASTEXITCODE``. The exec tool then reported ``ok`` for a failed command. Reset it first so a
+# stale value from the host cannot leak in, and re-raise it as the script's exit code at the end -
+# only when the LAST statement failed (``$?``), so ``native-fail; Write-Host done`` still exits 0.
+_POWERSHELL_EXITCODE_RESET = "$global:LASTEXITCODE=0;"
+_POWERSHELL_EXITCODE_EPILOGUE = (
+    "\nif (-not $? -and $LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+)
+
 
 def _wrap_powershell_command(command: str) -> str:
     """Prefix a PowerShell command with the noise-suppression preludes.
@@ -288,13 +319,21 @@ def _wrap_powershell_command(command: str) -> str:
     ):
         # Alias prelude already present in the user command; still prepend the
         # progress-silence prelude (it never conflicts with alias removal).
-        return _POWERSHELL_PROGRESS_SILENCE_PRELUDE + " " + command
+        return (
+            _POWERSHELL_PROGRESS_SILENCE_PRELUDE
+            + _POWERSHELL_EXITCODE_RESET
+            + " "
+            + command
+            + _POWERSHELL_EXITCODE_EPILOGUE
+        )
     return (
         _POWERSHELL_PROGRESS_SILENCE_PRELUDE
+        + _POWERSHELL_EXITCODE_RESET
         + " "
         + _POWERSHELL_ALIAS_REMOVAL_PRELUDE
         + " "
         + command
+        + _POWERSHELL_EXITCODE_EPILOGUE
     )
 
 
