@@ -47,12 +47,15 @@ keep working unchanged; the new collaborators are also optional.
 
 from __future__ import annotations
 
+import functools
+import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from qai.platform import protected_paths
 from qai.platform.ids import IdGenerator
+from qai.platform.path_normalize import is_unc_network_path
 from qai.platform.time import Clock
 
 from qai.security.domain.entities import AuditEntry
@@ -77,6 +80,10 @@ from ..ports import (
 )
 
 __all__ = ["CheckPermissionResult", "CheckPermissionUseCase"]
+
+# ``matched_rule_id`` reported (and audited) when a UNC network path that no
+# policy rule / whitelist / grant covered is denied instead of asked.
+_UNC_DEFAULT_DENY_RULE_ID = "builtin:unc_network_default_deny"
 
 
 def _path_parts(path: str) -> tuple[str, ...]:
@@ -105,8 +112,31 @@ def _absolutise(path: str) -> str:
     """
     from qai.platform.path_normalize import normalize_windows_path
 
+    # A UNC path is NEVER handed to ``realpath``: resolving it opens an SMB
+    # session, and an unreachable server stalls the permission check for the
+    # whole network timeout. Fold case / separators lexically instead, and
+    # map the extended ``\\?\UNC\`` spelling onto ``\\`` so both spellings
+    # still compare equal.
+    if is_unc_network_path(path):
+        folded = os.path.normcase(path.strip())
+        if folded.replace("/", "\\")[:8].upper() == "\\\\?\\UNC\\":
+            folded = "\\\\" + folded[8:]
+        return folded
+
     normalised = normalize_windows_path(path)
     return normalised if normalised else path
+
+
+@functools.lru_cache(maxsize=512)
+def _norm_grant(path: str) -> str:
+    """Cached :func:`_absolutise` for stored grant paths.
+
+    Every check walks all of the subject's grants, so the (``realpath`` +
+    ``GetLongPathNameW``) normalisation of each stored grant path is
+    memoised. Grant paths are a small, slowly-changing set, so a bounded LRU
+    keeps the hot path cheap without unbounded growth.
+    """
+    return _absolutise(path)
 
 
 def _path_under_any_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
@@ -968,6 +998,17 @@ class CheckPermissionUseCase:
                 # path); a single-file grant therefore never matches siblings.
                 # See FIX 3 report on the approve-side coupling.
                 native_request = _is_native_subprocess_subject(subject)
+                # Path grants match on the raw spelling (legacy, byte-for-
+                # byte) OR the normalised form, so a grant stored as
+                # ``C:\Foo\Bar.txt`` also covers a ``c:/foo/bar.txt`` request
+                # (and 8.3 / extended-length / mapped-drive spellings of the
+                # same file). Exec / program grants are command strings, not
+                # paths, and keep raw-only matching.
+                res_norm = (
+                    _absolutise(resource.identifier)
+                    if resource.kind == "path"
+                    else ""
+                )
                 # Constraint G — deny-effect grants (a REMEMBERED rejection)
                 # win over allow-effect grants (a remembered approval) for the
                 # same (subject, path, mask, scope). We therefore cannot break
@@ -990,7 +1031,9 @@ class CheckPermissionUseCase:
                         conversation_id=scope_conversation_id,
                     ):
                         continue
-                    path_matches = grant.path == resource.identifier
+                    path_matches = grant.path == resource.identifier or (
+                        bool(res_norm) and _norm_grant(grant.path) == res_norm
+                    )
                     if (
                         not path_matches
                         and grant.is_program
@@ -1022,6 +1065,11 @@ class CheckPermissionUseCase:
                         # boundary (C:\foo matches C:\foo\bar, NOT C:\foobar).
                         path_matches = _grant_path_ancestor_of(
                             grant.path, resource.identifier
+                        ) or (
+                            bool(res_norm)
+                            and _grant_path_ancestor_of(
+                                _norm_grant(grant.path), res_norm
+                            )
                         )
                     if not path_matches:
                         continue
@@ -1042,6 +1090,23 @@ class CheckPermissionUseCase:
                 if decision is None and matched_allow_grant_id is not None:
                     matched_grant_id = matched_allow_grant_id
                     decision = PolicyAction.ALLOW
+
+        # UNC default-deny — a path on a remote share that no policy allow
+        # rule, whitelist or grant covered is DENIED outright instead of
+        # popping the ASK dialog. Approving it from the dialog would let the
+        # agent read / write another machine's files (or leak NTLM
+        # credentials to an attacker-chosen ``\\host``) on one click, so a
+        # UNC path must be allowed explicitly via a policy rule. Classified
+        # on the RAW identifier (pure string, no network I/O), so a mapped
+        # drive (``Z:\...``) request is never caught here. Not a hard floor:
+        # ``audit_only`` still overrides it like any other non-floor deny.
+        if (
+            decision is None
+            and resource.kind == "path"
+            and is_unc_network_path(resource.identifier)
+        ):
+            decision = PolicyAction.DENY
+            matched_rule_id = _UNC_DEFAULT_DENY_RULE_ID
 
         ask_block_reason: str | None = None
         would_ask = False

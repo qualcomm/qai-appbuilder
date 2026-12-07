@@ -102,7 +102,10 @@ from qai.chat.domain.mcp_server import (
 )
 from qai.chat.infrastructure.mcp_client import (
     McpConnectionError,
+    McpRequestNotSentError,
     McpResponseTooLargeError,
+    McpRpcError,
+    McpServerDiedError,
     McpTimeoutError,
     McpTransportClient,
     call_tool as _mcp_call_tool,
@@ -1355,11 +1358,15 @@ class McpServerRegistry(McpServerRegistryPort):
         """Invoke ``tool_name`` on the server's PERSISTENT pooled session.
 
         Reuses the spawned subprocess (no per-call cold start). If the pooled
-        session's transport died between calls (e.g. the server crashed), the
-        first attempt raises, we drop the dead client and retry ONCE with a
-        freshly-spawned session (State-Truth-First: probe + reconnect rather
-        than assume the cached handle is good). A second failure propagates as a
-        normal tool error (handled upstream → ``ok=False`` to the model).
+        session's transport died between calls (e.g. the server crashed) so the
+        request could not even be sent (:class:`McpRequestNotSentError`), we
+        drop the dead client and retry ONCE with a freshly-spawned session
+        (State-Truth-First: probe + reconnect rather than assume the cached
+        handle is good). A call the server already RECEIVED is never replayed:
+        a crash after the send becomes :class:`McpServerDiedError`, a JSON-RPC
+        rejection (:class:`McpRpcError`) and a tool-reported failure
+        (``McpToolError``) propagate as-is. Every failure surfaces as a normal
+        tool error (handled upstream → ``ok=False`` to the model).
         """
         client = await self._acquire_client(config)
         try:
@@ -1383,11 +1390,39 @@ class McpServerRegistry(McpServerRegistryPort):
             # identically, so surface it to the model as a normal tool error.
             await self._close_pooled(config.name)
             raise
-        except (McpConnectionError, OSError, BrokenPipeError):
-            # Dead session — drop it and retry once with a fresh spawn.
+        except McpRpcError:
+            # The server is alive and rejected the request (JSON-RPC error). The
+            # session is fine and a retry would be rejected the same way.
+            raise
+        except McpRequestNotSentError:
+            # The pooled session was already dead and the request never reached
+            # the server, so nothing ran: drop it and retry ONCE on a fresh spawn.
             await self._close_pooled(config.name)
             client = await self._acquire_client(config)
-            return await client.call_tool(tool_name, arguments)
+            try:
+                return await client.call_tool(tool_name, arguments)
+            except asyncio.CancelledError:
+                with contextlib.suppress(BaseException):
+                    await asyncio.shield(self._close_pooled(config.name))
+                raise
+        except (McpConnectionError, OSError, BrokenPipeError) as exc:
+            # The server died AFTER receiving the call. It may already have done
+            # part or all of the work, so replaying the call could repeat side
+            # effects: reset the session and report it to the model instead.
+            await self._close_pooled(config.name)
+            raise McpServerDiedError(
+                f"{exc}. The server crashed after receiving the call; the session "
+                "was reset; the tool may or may not have run -- do not blindly "
+                "re-run it."
+            ) from exc
+        except asyncio.CancelledError:
+            # Cancelled mid-call (user Stop / turn timeout): the server keeps
+            # working on a request nobody will read, and may stay busy (or
+            # wedged) for the next call. Reset the session so Stop really stops
+            # the tool; shielded so a repeated cancel cannot orphan the child.
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(self._close_pooled(config.name))
+            raise
 
     async def _connect_and_register(
         self, cfg: McpServerConfig, *, silent_oauth: bool = False

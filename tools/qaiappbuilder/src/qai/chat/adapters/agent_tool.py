@@ -152,6 +152,7 @@ from qai.chat.adapters.agent_notice_inbox import format_notice_batch
 from qai.chat.application.use_cases._streaming_helpers import (
     SYSTEM_NOTICE_WIRE_PREFIX as _SYSTEM_NOTICE_WIRE_PREFIX,
     classify_error_frame as _classify_error_frame,
+    is_length_truncation as _is_length_truncation,
     rebuild_history_wire_messages as _rebuild_history_wire_messages,
     repair_orphan_tool_messages as _repair_orphan_tool_messages,
     wire_to_structured_messages as _wire_to_structured_messages,
@@ -2740,6 +2741,7 @@ class AgentToolHandler:
                         _ok = not (
                             isinstance(slot.raw, BaseException)
                             or _result_text.startswith("[tool_error]")
+                            or _result_text.startswith("[mcp error]")
                             or _result_text.startswith("[guardrail_blocked]")
                         )
                         _cancelled = False
@@ -3202,8 +3204,12 @@ class AgentToolHandler:
                 usage=_usage if isinstance(_usage, dict) else None,
                 finish=(
                     "length"
-                    if end_payload.get("truncated")
-                    else ("tool_calls" if tool_calls else "stop")
+                    if _is_length_truncation(end_payload)
+                    else (
+                        "interrupted"
+                        if end_payload.get("truncated")
+                        else ("tool_calls" if tool_calls else "stop")
+                    )
                 ),
             )
             # Task ledger: exactly once per ended sub-agent round, attributed

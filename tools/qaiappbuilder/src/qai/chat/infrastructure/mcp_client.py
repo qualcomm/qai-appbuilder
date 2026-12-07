@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 from collections.abc import Callable
@@ -61,13 +62,18 @@ from qai.chat.domain.mcp_server import (
 )
 from qai.platform.config.settings import LOOPBACK_HOST, LOOPBACK_HOST_NAME
 from qai.platform.net.port_allocator import resolve_bindable_port
+from qai.platform.process import ProcessKillGroup, terminate_process_tree
 
 logger = logging.getLogger("qai.chat.mcp_client")
 
 __all__ = [
     "McpConnectionError",
+    "McpRequestNotSentError",
     "McpResponseTooLargeError",
+    "McpRpcError",
+    "McpServerDiedError",
     "McpTimeoutError",
+    "McpToolError",
     "McpTransportClient",
     "discover_tools",
     "call_tool",
@@ -116,6 +122,62 @@ class McpResponseTooLargeError(McpConnectionError):
     this is raised (the unread remainder of the line would otherwise be parsed as
     the start of the next reply).
     """
+
+
+class McpRequestNotSentError(McpConnectionError):
+    """The request never reached the server (dead / closed pipe before the write).
+
+    The server cannot have run anything, so this is the ONLY connection failure
+    the pooled-call path may safely retry on a freshly-spawned session.
+    """
+
+
+class McpServerDiedError(McpConnectionError):
+    """The server went away AFTER the request was written.
+
+    The server may already have started (or finished) the tool's work, so the
+    call must not be replayed automatically -- a replay can repeat side effects.
+    """
+
+
+class McpRpcError(McpConnectionError):
+    """The server answered with a JSON-RPC ``error`` object.
+
+    The session is healthy (the server is alive and replied); the request itself
+    was rejected. Neither closing the session nor retrying helps.
+    """
+
+
+class McpToolError(RuntimeError):
+    """The tool ran and reported failure (``isError: true`` in its result).
+
+    Deliberately NOT a :class:`McpConnectionError`: the transport is fine, so the
+    pooled-call path must neither reset the session nor retry. Raising (instead
+    of returning the text) routes the failure through the tool port's normal
+    ``ok=False`` path, so it is persisted and shown as a failed call with the
+    server's error text preserved in the message.
+    """
+
+
+@functools.cache
+def _kill_group() -> ProcessKillGroup:
+    """The process-wide kill-on-parent-close group, created on first use.
+
+    A Windows Job Object (a no-op on other platforms) that every spawned stdio
+    server is assigned to, so a server -- and the ``npx`` / ``node`` tree under
+    it -- cannot outlive a force-killed backend as an orphan.
+    """
+    return ProcessKillGroup()
+
+
+def _assign_to_kill_group(pid: int | None) -> None:
+    """Best-effort: put ``pid`` into the shared kill group. Never raises."""
+    if pid is None:
+        return
+    try:
+        _kill_group().assign(int(pid))
+    except Exception:  # the extra rail must never block a spawn
+        logger.debug("chat.mcp.kill_group_assign_failed pid=%s", pid, exc_info=True)
 
 
 #: stdio requests that are part of connecting / discovering (not doing work).
@@ -467,6 +529,7 @@ class McpTransportClient:
                 exc,
             )
             raise McpConnectionError(f"spawn_failed: {exc}") from exc
+        _assign_to_kill_group(getattr(self._proc, "pid", None))
 
     async def _diagnose_child(self) -> str:
         """Best-effort summary of *why* a stdio child died / stalled.
@@ -520,8 +583,11 @@ class McpTransportClient:
             if stderr is not None:
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(stderr.read(), timeout=1.0)
-            with contextlib.suppress(ProcessLookupError, Exception):
-                proc.terminate()
+            # Kill the whole tree, not just the direct child: a stdio server is
+            # often a launcher (``npx.cmd`` -> ``node``) whose real worker would
+            # otherwise be orphaned. Never raises; reaps the child itself.
+            with contextlib.suppress(Exception):
+                await terminate_process_tree(proc)
             with contextlib.suppress(TimeoutError, Exception):
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
         if self._sdk_exit_stack is not None:
@@ -542,7 +608,7 @@ class McpTransportClient:
     ) -> Any:
         """Send one JSON-RPC request (stdio transport only)."""
         if self._proc is None:
-            raise McpConnectionError("not connected (stdio)")
+            raise McpRequestNotSentError("not connected (stdio)")
         request = {
             "jsonrpc": "2.0",
             "id": self._next_id(),
@@ -563,14 +629,25 @@ class McpTransportClient:
     async def _rpc_stdio(self, request: dict[str, Any]) -> Any:
         proc = self._proc
         if proc is None or proc.stdin is None or proc.stdout is None:
-            raise McpConnectionError("stdio pipes unavailable")
+            raise McpRequestNotSentError("stdio pipes unavailable")
         async with self._lock:
+            # A server that already exited (or closed its stdout) cannot receive
+            # this request -- say so explicitly, so the caller knows a retry on a
+            # fresh session cannot double-run anything.
+            at_eof = getattr(proc.stdout, "at_eof", None)
+            if proc.returncode is not None or (callable(at_eof) and at_eof()):
+                diag = await self._diagnose_child()
+                raise McpRequestNotSentError(
+                    f"server closed connection ({diag})"
+                    if diag
+                    else "server closed connection"
+                )
             payload = (json.dumps(request) + "\n").encode("utf-8")
             try:
                 proc.stdin.write(payload)
                 await proc.stdin.drain()
             except (BrokenPipeError, ConnectionResetError, OSError) as exc:
-                raise McpConnectionError(f"write_failed: {exc}") from exc
+                raise McpRequestNotSentError(f"write_failed: {exc}") from exc
             # Read lines until we get a JSON-RPC response matching our id
             # (skip server-initiated notifications / log lines).
             want_id = request["id"]
@@ -617,10 +694,10 @@ class McpTransportClient:
                         self._config.name,
                         diag,
                     )
-                    raise McpConnectionError(
-                        f"server closed connection ({diag})"
+                    raise McpServerDiedError(
+                        f"server closed connection ({diag}) after the call was sent"
                         if diag
-                        else "server closed connection"
+                        else "server closed connection after the call was sent"
                     )
                 if len(raw) > _MAX_LINE_BYTES:
                     await self.aclose()
@@ -710,6 +787,8 @@ class McpTransportClient:
                     f"tool call timed out after {timeout}s"
                 ) from exc
             rendered = _render_sdk_tool_result(result)
+            if _tool_result_is_error(result):
+                raise McpToolError(f"[mcp error] {rendered}")
             logger.info(
                 "chat.mcp.call_tool_result name=%s tool=%s result_len=%d result_preview=%s",
                 self._config.name, tool_name, len(rendered),
@@ -720,6 +799,8 @@ class McpTransportClient:
             "tools/call", {"name": tool_name, "arguments": args}
         )
         rendered = _render_tool_result(result)
+        if _tool_result_is_error(result):
+            raise McpToolError(f"[mcp error] {rendered}")
         logger.info(
             "chat.mcp.call_tool_result name=%s tool=%s result_len=%d result_preview=%s",
             self._config.name, tool_name, len(rendered),
@@ -838,14 +919,14 @@ class McpTransportClient:
 
 
 def _unwrap_rpc_result(msg: dict[str, Any]) -> Any:
-    """Return ``msg['result']`` or raise :class:`McpConnectionError` on error."""
+    """Return ``msg['result']`` or raise :class:`McpRpcError` on error."""
     if "error" in msg and msg["error"] is not None:
         err = msg["error"]
         if isinstance(err, dict):
-            raise McpConnectionError(
+            raise McpRpcError(
                 f"rpc_error: {err.get('message') or err.get('code') or err}"
             )
-        raise McpConnectionError(f"rpc_error: {err}")
+        raise McpRpcError(f"rpc_error: {err}")
     return msg.get("result")
 
 
@@ -869,6 +950,7 @@ def _render_tool_result(result: Any) -> str:
     if not isinstance(result, dict):
         return json.dumps(result, ensure_ascii=False) if result is not None else ""
     parts: list[str] = []
+    has_text = False
     content = result.get("content")
     if isinstance(content, list):
         for block in content:
@@ -876,12 +958,23 @@ def _render_tool_result(result: Any) -> str:
                 continue
             if block.get("type") == "text" and isinstance(block.get("text"), str):
                 parts.append(block["text"])
+                has_text = True
             else:
                 parts.append(json.dumps(block, ensure_ascii=False))
+    # No parts: the whole result (incl. any structuredContent) is dumped below.
     text = "\n".join(parts) if parts else json.dumps(result, ensure_ascii=False)
-    if result.get("isError"):
-        return f"[mcp error] {text}"
+    structured = result.get("structuredContent")
+    if parts and not has_text and isinstance(structured, dict):
+        # Only non-text blocks: the structured payload is the readable answer.
+        text = f"{text}\n{json.dumps(structured, ensure_ascii=False)}"
     return text
+
+
+def _tool_result_is_error(result: Any) -> bool:
+    """True iff a ``tools/call`` result (stdio dict or SDK object) has ``isError``."""
+    if isinstance(result, dict):
+        return bool(result.get("isError"))
+    return bool(getattr(result, "isError", False))
 
 
 async def discover_tools(config: McpServerConfig) -> tuple[McpTool, ...]:
@@ -1077,12 +1170,14 @@ def _render_sdk_tool_result(result: Any) -> str:
         return ""
     # SDK returns a CallToolResult with .content list and .isError bool
     parts: list[str] = []
+    has_text = False
     content = getattr(result, "content", None)
     if isinstance(content, list):
         for block in content:
             btype = getattr(block, "type", None)
             if btype == "text":
                 parts.append(str(getattr(block, "text", "")))
+                has_text = True
             else:
                 # image / resource / other: JSON-serialise the block
                 try:
@@ -1092,10 +1187,14 @@ def _render_sdk_tool_result(result: Any) -> str:
                     ))
                 except Exception:  # noqa: BLE001
                     parts.append(str(block))
-    text = "\n".join(parts) if parts else str(result)
-    if getattr(result, "isError", False):
-        return f"[mcp error] {text}"
-    return text
+    structured = getattr(result, "structuredContent", None)
+    if not has_text and isinstance(structured, dict):
+        # No text block: the structured payload is the readable answer.
+        try:
+            parts.append(json.dumps(structured, ensure_ascii=False))
+        except (TypeError, ValueError):
+            parts.append(str(structured))
+    return "\n".join(parts) if parts else str(result)
 
 
 def _render_resource_read_sdk(result: Any) -> str:

@@ -1745,10 +1745,19 @@ class HttpOpenAICompatibleLLMStream:
                     "chat.llm.protocol_error_after_content",
                     error=str(exc),
                 )
+                # ``reason`` stays ``"completed"`` (the partial reply is kept),
+                # but tag the END so downstream can tell the reply was cut
+                # off by the transport rather than finished by the model.
+                # ``truncation_cause`` keeps it from being mistaken for a
+                # ``finish_reason=length`` truncation (no auto-continue).
                 yield StreamFrame.end(
                     frame_id=self._ids.new_id(),
                     sequence=sequence,
                     reason="completed",
+                    extra={
+                        "truncated": True,
+                        "truncation_cause": "stream_interrupted",
+                    },
                 )
                 return
             async for frame in self._error_then_end(
@@ -1832,6 +1841,10 @@ class HttpOpenAICompatibleLLMStream:
         # tool_calls`` chunk (``length`` → discard incomplete args; otherwise
         # → emit) and which truncation / content-filter notice to append.
         last_finish_reason: str | None = None
+        # Whether the upstream sent ``data: [DONE]``.  Together with
+        # ``last_finish_reason`` this tells a properly terminated stream from
+        # a clean-but-premature upstream close (no terminal signal at all).
+        done_seen = False
 
         # H-1 — stream-health counters.  Detects the proxy-masked-error
         # case where the upstream returned HTTP 200 but never produced
@@ -1970,6 +1983,7 @@ class HttpOpenAICompatibleLLMStream:
                 continue
             data = line[len("data:") :].strip()
             if data == "[DONE]":
+                done_seen = True
                 break
             try:
                 event = json.loads(data)
@@ -2189,6 +2203,7 @@ class HttpOpenAICompatibleLLMStream:
             started_ts=progress_started_ts,
             trunc_probe=trunc_probe,
             defer_length_notice=defer_length_notice,
+            terminal_seen=done_seen or bool(last_finish_reason),
         ):
             yield frame
 
@@ -2207,6 +2222,7 @@ class HttpOpenAICompatibleLLMStream:
         started_ts: dict[int, float] | None = None,
         trunc_probe: dict[str, Any] | None = None,
         defer_length_notice: bool = False,
+        terminal_seen: bool = True,
     ) -> AsyncIterator[StreamFrame]:
         """Terminal handling shared by the [DONE] and clean-close exits.
 
@@ -2227,7 +2243,11 @@ class HttpOpenAICompatibleLLMStream:
           silent ``completed`` END (V1 chat_handler.py:1767-1789): a proxy
           that masks an upstream error as an empty HTTP 200 must not look
           like a successful empty reply;
-        * emit a single terminal END frame carrying the final usage.
+        * emit a single terminal END frame carrying the final usage.  The
+          END is tagged ``truncated=True`` with a ``truncation_cause`` of
+          ``"length"`` (``finish_reason=length``) or ``"no_terminal_frame"``
+          (``terminal_seen`` is False: the upstream closed without ``[DONE]``
+          and without any ``finish_reason``).
         """
         emitted_notice = False
         # Auto-continuation seam (streaming.py::_on_round_end /
@@ -2359,12 +2379,26 @@ class HttpOpenAICompatibleLLMStream:
             model_id=model_id,
         )
 
+        end_extra: dict[str, Any] | None = None
+        if plain_text_length_truncated:
+            end_extra = {"truncated": True, "truncation_cause": "length"}
+        elif not terminal_seen:
+            # Clean close with neither ``[DONE]`` nor a ``finish_reason``:
+            # the reply may be incomplete, but it is not a length truncation.
+            _log.warning(
+                "chat.llm_stream.no_terminal_frame",
+                chunk_count=chunk_count,
+            )
+            end_extra = {
+                "truncated": True,
+                "truncation_cause": "no_terminal_frame",
+            }
         yield StreamFrame.end(
             frame_id=self._ids.new_id(),
             sequence=sequence,
             reason="completed",
             usage=usage,
-            extra={"truncated": True} if plain_text_length_truncated else None,
+            extra=end_extra,
         )
 
     def _maybe_estimate_usage(

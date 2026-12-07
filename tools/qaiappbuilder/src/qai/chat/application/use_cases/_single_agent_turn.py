@@ -737,8 +737,14 @@ class SingleAgentTurnKernel:
         # ``max_rounds == 0`` means UNLIMITED (no artificial cap); the loop
         # runs until the model finishes (no tool calls), is aborted, or hits
         # the no-progress circuit breaker.  A positive value caps the loop.
+        #
+        # ``max_rounds`` counts every kernel iteration (each follow-up model
+        # round after the initial response), INCLUDING the empty-completion /
+        # length-truncation auto-retry rounds that ``on_round_end`` requests;
+        # transport-level retries inside one model call are not counted.
         _unlimited = max_rounds == 0
         _upper = max_rounds if not _unlimited else 2**31
+        _last_round_text = ""
         for round_no in range(1, _upper + 1):
             # ① abort check — stop BEFORE opening another LLM turn.
             if abort_check is not None and abort_check():
@@ -837,6 +843,7 @@ class SingleAgentTurnKernel:
             if drain.error_seen:
                 return
             round_text = "".join(drain.text_parts).strip()
+            _last_round_text = round_text
 
             # END-frame policy hook (main loop): usage accumulation / empty-
             # completion retry / no-progress. Fires
@@ -998,6 +1005,19 @@ class SingleAgentTurnKernel:
                     last_text=round_text,
                 )
                 return
+
+        # Reached only when the loop ran out WITHOUT any terminal event: the
+        # LAST round was consumed by an ``on_round_end`` retry ``continue``
+        # (empty completion / length truncation).  Every other exit above
+        # ``return``s, so this cannot double-fire ⑦.  Surface the cap so the
+        # caller still emits its terminal notice + END instead of the turn
+        # ending silently.
+        if not _unlimited and max_rounds > 0:
+            yield KernelMaxRoundsReached(
+                round_no=max_rounds,
+                max_rounds=max_rounds,
+                last_text=_last_round_text,
+            )
 
     async def _drain_round(
         self,

@@ -39,7 +39,34 @@ import os
 import sys
 from pathlib import Path
 
-__all__ = ["normalize_windows_path"]
+__all__ = ["is_unc_network_path", "normalize_windows_path"]
+
+
+def is_unc_network_path(raw: str) -> bool:
+    r"""Return ``True`` when ``raw`` names a file on a remote (UNC) share.
+
+    Pure string classification — no I/O, so it is safe to call before any
+    ``realpath`` (which would touch the network and can stall for the SMB
+    timeout on an unreachable server).  ``/`` is folded to ``\`` first, so
+    ``//srv/share`` is treated like ``\\srv\share``.
+
+    * ``\\server\share\...`` and ``\\?\UNC\server\share\...`` → ``True``
+      (``\\localhost\C$`` included: it is still SMB, not a local path).
+    * Any other ``\\?\...`` / ``\\.\...`` form → ``False``: these are the
+      extended-length spelling of a local path (``\\?\C:\...``) or a local
+      device / pipe (``\\.\pipe\...``), not a network share.
+    * Everything else (drive paths, relative paths, mapped drives such as
+      ``Z:\...``) → ``False``.
+    """
+    if not isinstance(raw, str) or not raw:
+        return False
+    s = raw.strip().replace("/", "\\")
+    if not s.startswith("\\\\"):
+        return False
+    if s[:8].upper() == "\\\\?\\UNC\\":
+        return True
+    # ``s[2:3]`` is ``""`` for a bare ``\\`` (not a share).
+    return s[2:3] not in ("", "?", ".")
 
 
 def _strip_win_extended_prefix(raw: str) -> str:

@@ -1074,6 +1074,39 @@ def _clamp_recursion_depth(value: Any) -> int:
     return max(low, min(high, int(value)))
 
 
+def _coerce_max_rounds(val: Any) -> int | None:
+    """Coerce a stored ``agent.max_rounds`` value into a cap (``None`` = no cap).
+
+    ``max_rounds`` counts the follow-up model rounds after the initial
+    response: every agentic-kernel iteration, including the empty-reply and
+    length-truncation auto-retry rounds.  Transport-level retries (inside one
+    model call) are not counted.
+
+    * ``None`` / ``0`` / ``"0"`` / ``""`` -> ``None`` (unlimited, silently);
+    * positive int, integral positive float, or a (stripped) positive digit
+      string -> that ``int``;
+    * ``bool`` and anything else -> ``None`` plus a
+      ``chat.max_rounds_invalid`` warning (a bad value must not silently
+      become a 1-round cap, nor break the turn).
+    """
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None
+    n: int | None = None
+    if isinstance(val, bool):
+        pass  # never a count, even though ``bool`` subclasses ``int``
+    elif isinstance(val, int):
+        n = val
+    elif isinstance(val, float):
+        n = int(val) if val.is_integer() else None
+    elif isinstance(val, str) and val.strip().isascii() and val.strip().isdigit():
+        n = int(val.strip())
+    if n == 0:
+        return None
+    if n is not None and n > 0:
+        return n
+    _log.warning("chat.max_rounds_invalid", value=repr(val))
+    return None
+
 
 def _build_max_rounds_reader(
     container: Container,
@@ -1087,7 +1120,11 @@ def _build_max_rounds_reader(
 
     The Agent Settings panel writes ``agent.max_rounds`` via
     ``POST /api/forge-config``. Values: positive int = cap; 0/absent/null =
-    unlimited (no cap).
+    unlimited (no cap); see ``_coerce_max_rounds`` for the accepted forms.
+
+    ``max_rounds`` counts the follow-up model rounds after the initial
+    response (each kernel iteration, including empty / length auto-retry
+    rounds); transport-level retries are not counted.
     """
 
     async def _read() -> int | None:
@@ -1106,9 +1143,7 @@ def _build_max_rounds_reader(
                 val = agent_section.get("max_rounds")
             else:
                 val = doc.get("max_rounds")
-            if isinstance(val, int) and val > 0:
-                return val
-            return None
+            return _coerce_max_rounds(val)
         except Exception:  # noqa: BLE001 — pref read must never break a turn
             return None
 
