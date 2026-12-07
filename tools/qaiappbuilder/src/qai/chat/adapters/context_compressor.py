@@ -133,6 +133,7 @@ silently miss every new or reworded tool.
 
 _RESULT_ERROR_SENTINELS: tuple[str, ...] = (
     "[tool_error]",
+    "[mcp error]",
     "[guardrail_blocked]",
     "[cancelled]",
     "[interrupted]",
@@ -146,7 +147,8 @@ _RESULT_ERROR_SENTINELS: tuple[str, ...] = (
 Produced by ``_agentic_kernel.build_tool_reply_blocks`` (``[tool_error]``),
 ``build_cancelled_tool_message`` (``[cancelled]``),
 ``_tool_round_executor`` (``[interrupted]``), ``agent_tool`` (``[sub-agent
-error:`` / ``[sub-agent round ``) and the App-Builder / question bridges.
+error:`` / ``[sub-agent round ``), the MCP registry (``[mcp error]``) and the
+App-Builder / question bridges.
 A result carrying ANY of these is NEVER pruned: the model must keep seeing
 what failed, or it repeats the failing call.
 """

@@ -862,6 +862,7 @@ def build_tool_call_message(
             result_text = tr_f.payload.get("result")
             is_error = isinstance(result_text, str) and (
                 result_text.startswith("[tool_error]")
+                or result_text.startswith("[mcp error]")
                 or result_text.startswith("[guardrail_blocked]")
             )
             # V1 parity (useChat.js:1137): a tool that succeeds with no
@@ -1231,6 +1232,7 @@ def wire_card_from_call(
     result_text = results_by_id.get(cid) if isinstance(cid, str) else None
     is_error = isinstance(result_text, str) and (
         result_text.startswith("[tool_error]")
+        or result_text.startswith("[mcp error]")
         or result_text.startswith("[guardrail_blocked]")
     )
     entry: dict[str, Any] = {

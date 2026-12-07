@@ -3337,7 +3337,9 @@ class OrchestrateDiscussionUseCase:
                 elif frame.frame_type is StreamFrameType.TOOL_RESULT:
                     is_partial = bool(frame.payload.get("partial"))
                     result_text = str(frame.payload.get("result", ""))
-                    tool_errored = result_text.startswith("[tool_error]")
+                    tool_errored = result_text.startswith(
+                        ("[tool_error]", "[mcp error]")
+                    )
                     if not is_partial:
                         duration = frame.payload.get("duration_ms")
                         if isinstance(duration, (int, float)):

@@ -2741,6 +2741,7 @@ class AgentToolHandler:
                         _ok = not (
                             isinstance(slot.raw, BaseException)
                             or _result_text.startswith("[tool_error]")
+                            or _result_text.startswith("[mcp error]")
                             or _result_text.startswith("[guardrail_blocked]")
                         )
                         _cancelled = False
