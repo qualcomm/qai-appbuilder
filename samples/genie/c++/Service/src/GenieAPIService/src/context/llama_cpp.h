@@ -61,6 +61,8 @@ public:
 
     bool UsesCrossRequestPrefixCache() const override;
 
+    bool SupportsAttnOnlyEvict() const override;
+
     void ClearConversationState() override;
 
 private:

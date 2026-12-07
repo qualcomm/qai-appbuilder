@@ -21,6 +21,7 @@
 #include "summary_cache.h"
 #include "task_memo_builder.h"
 #include "task_memo_doc_scan.h"
+#include "near_repeat.h"
 #include "prompt_ledger.h"
 #include "session_continuity.h"
 #include "tool_call_circuit_breaker_store.h"
@@ -599,7 +600,10 @@ private:
                 size_t memo_idx = 0;
                 while (memo_idx + 1 < optimized.messages.size() && optimized.messages[memo_idx].role == "system")
                     ++memo_idx;
-                optimized.messages[memo_idx].content = memo_body.substr(2) + "\n\n" + optimized.messages[memo_idx].content;
+                if (AttnEvictActive())
+                    PlaceTaskMemoAtAnchor(optimized, memo_body.substr(2));
+                else
+                    optimized.messages[memo_idx].content = memo_body.substr(2) + "\n\n" + optimized.messages[memo_idx].content;
             }
         }
         for (const auto& opt_msg : optimized.messages) {
@@ -2054,9 +2058,13 @@ private:
         }
         if (at_cfg.near_repeat_window > 1)
         {
-            const std::string near_tpl = NearRepeatTemplate(messages, at_cfg.near_repeat_window);
+            bool near_progressing = false;
+            const std::string near_tpl = near_repeat::Template(messages, at_cfg.near_repeat_window, &near_progressing);
             if (!near_tpl.empty())
                 candidates.push_back({"near_repeat", "near:" + near_tpl, false});
+            else if (near_progressing)
+                My_Log{} << "[AdaptiveThinking] near_repeat exempt: last " << at_cfg.near_repeat_window
+                         << " calls advance a numeric argument with distinct non-failing results" << std::endl;
         }
 
         constexpr size_t kCycleWindow = 48;
@@ -2171,43 +2179,6 @@ private:
         return false;
     }
 
-    static std::string NearRepeatTemplate(const json &messages, int window)
-    {
-        std::vector<std::string> calls;
-        for (size_t i = messages.size(); i-- > 0 && (int) calls.size() < window;)
-        {
-            const json &m = messages[i];
-            if (!m.is_object())
-                continue;
-            const std::string role = m.value("role", "");
-            if (role == "user")
-                break;
-            if (role != "assistant" || !m.contains("tool_calls") || !m["tool_calls"].is_array() || m["tool_calls"].empty())
-                continue;
-            const json &fn = m["tool_calls"][0].value("function", json::object());
-            const json &args = fn.contains("arguments") ? fn["arguments"] : json();
-            calls.push_back(fn.value("name", "") + "\x1f" + (args.is_string() ? args.get<std::string>() : args.dump()));
-        }
-        if ((int) calls.size() < window)
-            return "";
-        size_t lcp = calls[0].size();
-        bool all_same = true;
-        for (size_t k = 1; k < calls.size(); ++k)
-        {
-            size_t n = 0;
-            while (n < lcp && n < calls[k].size() && calls[k][n] == calls[0][n])
-                ++n;
-            lcp = n;
-            all_same = all_same && calls[k] == calls[0];
-        }
-        size_t shortest = calls[0].size();
-        for (const auto &c : calls)
-            shortest = std::min(shortest, c.size());
-        if (all_same || lcp < 24 || lcp * 10 < shortest * 6)
-            return "";
-        return calls[0].substr(0, std::min<size_t>(lcp, 160));
-    }
-
     static std::string FirstFailureLine(const std::string &content)
     {
         const std::string line = TaskMemoBuilder::FirstFailureLine(content);
@@ -2313,7 +2284,7 @@ private:
             return "";
         memo_stable_prefix_.clear();
         const size_t stable_bytes = memo_entry->value("_stable_bytes", static_cast<size_t>(0));
-        if (stable_bytes > 0)
+        if (stable_bytes > 0 && !AttnEvictActive())
         {
             const size_t cut = std::min(rendered.size(), static_cast<size_t>(stable_bytes * 0.8));
             const size_t nl = rendered.rfind('\n', cut);
@@ -2321,6 +2292,33 @@ private:
                 memo_stable_prefix_ = rendered.substr(0, nl + 1);
         }
         return "\n\n" + rendered;
+    }
+
+    bool AttnEvictActive() const
+    {
+        return AttnOnlyEvictEnabled() && context_ && context_->SupportsAttnOnlyEvict();
+    }
+
+    void PlaceTaskMemoAtAnchor(OptimizedMessages& optimized, const std::string& memo_text)
+    {
+        size_t lead = 0;
+        while (lead < optimized.messages.size() && optimized.messages[lead].role == "system")
+            ++lead;
+        const size_t body = optimized.messages.size() - lead;
+        size_t anchor = body;
+        const json& raw = request_data_["messages"];
+        auto entry = task_memo_builder_.Lookup(raw);
+        if (entry) {
+            const long long refresh = entry->value("refresh_count", 0LL);
+            if (entry->contains("_anchor_k") && entry->value("_anchor_refresh", -1LL) == refresh)
+                anchor = std::min(body, entry->value("_anchor_k", body));
+            else
+                task_memo_builder_.SetAnchor(raw, body);
+        }
+        My_Log{My_Log::Level::kInfo} << "[TaskMemo] attn-evict layout: memo placed after " << anchor
+                                     << " of " << body << " messages" << std::endl;
+        optimized.messages.insert(optimized.messages.begin() + static_cast<long long>(lead + anchor),
+                                  GenieChatMessage{"user", memo_text});
     }
 
     std::string BuildTaskMemoNotes() const

@@ -11,11 +11,23 @@
 
 #include "base_enum.h"
 #include <memory>
+#include <atomic>
 #include <vector>
 #include <string>
 #include <unordered_map>
 
 const int DEFAULT_CONTEXT_SIZE = 4096;
+
+inline std::atomic<bool> &AttnOnlyEvictFlag()
+{
+    static std::atomic<bool> flag{false};
+    return flag;
+}
+
+inline bool AttnOnlyEvictEnabled()
+{
+    return AttnOnlyEvictFlag().load();
+}
 
 namespace ToolCallXml
 {

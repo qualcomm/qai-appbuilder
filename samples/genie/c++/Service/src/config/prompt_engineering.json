@@ -76,6 +76,12 @@
         "hint_text": "You are running on Windows. Shell/command-execution tools may route your command to either cmd.exe or PowerShell. cmd.exe: chain with && or ||, read variables as %VAR%, escape quotes as \"\". PowerShell: chain with ;, read variables as $env:VAR, nested quotes need escaping or single-quoting. If a command fails with a shell syntax error, retry using the other shell's syntax. Your command already runs inside a shell: write it directly in PowerShell, never wrapping it in another shell nor mixing cmd syntax in: Write-Output (\"os=\"+$env:OS). Nested quotes must differ from the outer: python -c \"import platform;print('m='+platform.machine())\". Needing two levels means write the script to a file and run it. List files with Get-ChildItem -Name or -Recurse -Filter *.py, not dir /b or /s /b. wmic is gone; use cmdlets."
     },
 
+    "llama_prefix_cache": {
+        "_comment": "GGUF 跨请求前缀 KV 复用。本节只显式声明需要跟进的项，未列出的字段（enabled 默认 true、head_checkpoints 缺省由规划器按内存推导）按代码内默认值工作",
+        "_comment_attn_only_evict": "true=驱逐旧消息后只删被驱逐区间的注意力缓存、保留递归状态的检查点，备忘录改为插在锚点处的独立消息，位置与 token 序号分开记账，命中时驱逐后的重填比整段重填短（真机 8 次命中平均重填 1958 token，对照轮 6677）；仅对混合/递归架构的 GGUF 模型且 enabled=true 时生效，其余模型和 QNN 不受影响。默认 false：被删区间与保留区间之间的事实关系没有逐消息质量对照（docs/known-issues.md 7.1be），开启前按那里的判据做至少 3 轮 ABBA",
+        "attn_only_evict": false
+    },
+
     "qnn_prefix_cache": {
         "_comment": "QNN/Genie 跨请求前缀 KV 复用（检查点存取，GenieDialog_save/restore）：在 ChatML 消息边界把提示词前缀的 KV 存盘，命中后只预填后缀；仅对满足条件的 QNN 模型生效（非多模态、非 eaglet/SSD 前缀、无水印、ChatML 模板），其余模型保持每请求全量预填。生效时驱逐迟滞等依赖前缀稳定的机制随之对 QNN 启用",
         "_comment_enabled": "true=启用（默认），false=完全关闭检查点，行为回到每请求全量预填",

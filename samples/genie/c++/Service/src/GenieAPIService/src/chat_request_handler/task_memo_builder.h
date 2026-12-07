@@ -69,6 +69,8 @@ public:
 
     std::optional<json> Lookup(const json& raw_messages) const;
 
+    void SetAnchor(const json& raw_messages, size_t anchor_k);
+
     UpdateResult Update(const json& raw_messages, const std::vector<GenieChatMessage>& dropped_messages);
 
     void RecordRepeatDetections(const std::vector<RepeatDetection>& detections);

@@ -1743,17 +1743,21 @@ bool ModelManager::InitializeConfig()
                     bool prefix_cache_enabled = true;
                     int head_checkpoints = 2;
                     bool head_checkpoints_explicit = false;
+                    bool attn_only_evict = false;
                     if (pe_json.contains("llama_prefix_cache") && pe_json["llama_prefix_cache"].is_object())
                     {
                         prefix_cache_enabled = pe_json["llama_prefix_cache"].value("enabled", true);
                         head_checkpoints = pe_json["llama_prefix_cache"].value("head_checkpoints", 2);
                         head_checkpoints_explicit = pe_json["llama_prefix_cache"].contains("head_checkpoints");
+                        attn_only_evict = pe_json["llama_prefix_cache"].value("attn_only_evict", false);
                     }
                     LLAMACppBuilder::SetPrefixCacheEnabled(prefix_cache_enabled);
                     LLAMACppBuilder::SetPrefixHeadCheckpoints(head_checkpoints, head_checkpoints_explicit);
+                    AttnOnlyEvictFlag().store(attn_only_evict);
                     My_Log{} << "[Config] llama_prefix_cache.enabled=" << prefix_cache_enabled
                              << " head_checkpoints=" << head_checkpoints
-                             << (head_checkpoints_explicit ? " (explicit)" : " (default)") << std::endl;
+                             << (head_checkpoints_explicit ? " (explicit)" : " (default)")
+                             << " attn_only_evict=" << attn_only_evict << std::endl;
                 }
 #endif
 

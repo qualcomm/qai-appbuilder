@@ -78,6 +78,8 @@ public:
 
     virtual bool UsesCrossRequestPrefixCache() const { return false; }
 
+    virtual bool SupportsAttnOnlyEvict() const { return false; }
+
     virtual bool SupportsMultimodalInput() const { return false; }
 
 protected:
