@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import log
+from .config import POLL_MAX_CONSECUTIVE_ERRORS
 
 # ------------------------------------------------------------------------------
 # Job state constants
@@ -324,11 +325,39 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
         status_path = status_path_fn(request_id)
         result_path = result_path_fn(request_id)
 
+        poll_errors = 0
+        last_status = ""
         while time.monotonic() < deadline and not _stop.is_set():
             try:
                 status_resp = client.get(status_path)
             except Exception as e:
-                return SkillResult(ok=False, message=f"Polling the job state failed: {e}")
+                # One bad poll (e.g. a gateway 502 after the client's own retries) must not
+                # throw away a job that has been running for minutes: try again next interval.
+                poll_errors += 1
+                if poll_errors >= POLL_MAX_CONSECUTIVE_ERRORS:
+                    return SkillResult(
+                        ok=False,
+                        message=(
+                            f"Polling the job state failed {poll_errors} times in a row "
+                            f"(requestId: {request_id}): {e}"
+                        ),
+                    )
+                log.warning(
+                    "async job %s poll failed (%d in a row): %s",
+                    job.job_id, poll_errors, type(e).__name__,
+                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if _stop.wait(min(poll_interval, remaining)):
+                    return SkillResult(
+                        ok=False,
+                        message=(
+                            "The job was stopped because the extension was reloaded or disabled."
+                        ),
+                    )
+                continue
+            poll_errors = 0
 
             # Update the poll count on the job object directly; no second lookup by job_id
             with _lock:
@@ -337,6 +366,7 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
             if time.monotonic() >= deadline:
                 break
             status = (status_resp.get("status") or status_resp.get("searchStatus") or "").lower()
+            last_status = status
 
             if status in ("complete", "completed"):
                 # Step 3: fetch the result
@@ -430,6 +460,8 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
         fallback = _async_fallback_hint(result_path)
         return SkillResult(
             ok=False,
+            # Machine-readable for callers that react to a stalled job (cr search splits it).
+            data={"timed_out": True, "request_id": request_id, "last_status": last_status},
             message=(
                 f"The async job timed out (waited more than {effective_max_wait}s, "
                 f"polled {job.poll_count} time(s)).\n"

@@ -465,8 +465,10 @@ def test_search_worker_and_wait_share_search_only_budget(world, monkeypatch):
     monkeypatch.setattr(cr, "ASYNC_POLL_INTERVAL", 1)
     result = cr.search_cr_in_build([11], "B", wait=True, client=object())
     assert result.message == "simulated failure"
-    assert seen["max_wait"] == runner.GLOBAL_DEADLINE_S == 1800
-    assert seen["timeout"] == 1830
+    # A waited search gets the stall budget, not the 30-minute background budget.
+    assert seen["max_wait"] == cr.SEARCH_STALL_S == 180
+    assert seen["timeout"] == 210
+    assert runner.GLOBAL_DEADLINE_S == 1800
     assert seen["poll_interval"] >= 30
     assert cr.ASYNC_MAX_WAIT == 600
 
@@ -513,7 +515,7 @@ def test_search_single_tool_call_real_worker_pending_to_terminal(world, monkeypa
     monkeypatch.setattr(runner, "_stop", ControlledStop())
     monkeypatch.setattr(cr, "get_client", Client)
     if outcome == "timeout":
-        monkeypatch.setattr(cr, "SEARCH_MAX_WAIT_S", 0.1)
+        monkeypatch.setattr(cr, "SEARCH_STALL_S", 0.1)
 
     def invoke():
         try:
@@ -549,7 +551,7 @@ def test_search_single_tool_call_real_worker_pending_to_terminal(world, monkeypa
             assert len(requests) == 3  # one POST, pending GET, complete GET; no results GET
         else:
             assert outputs[0].startswith("ERROR:")
-            expected = {"failed": "failed", "timeout": "timed out", "unload": "stopped"}
+            expected = {"failed": "failed", "timeout": "[Stuck]", "unload": "stopped"}
             assert expected[outcome] in outputs[0]
         if outcome != "timeout":
             assert intervals and all(seconds >= 30 for seconds in intervals)

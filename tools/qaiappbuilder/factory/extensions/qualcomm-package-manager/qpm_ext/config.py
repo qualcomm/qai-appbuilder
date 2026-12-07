@@ -44,6 +44,14 @@ RETRY_BACKOFF_BASE = 2  # exponential back-off base: 2**n seconds
 ASYNC_POLL_INTERVAL = 30
 ASYNC_MAX_WAIT = 600
 
+#: A cr search still Pending after this long is treated as stuck. Healthy lookups finish in well
+#: under a minute (customer measured <= 75 s); some CR x build pairs never leave Pending on QSC,
+#: and one such CR keeps its whole batch Pending.
+SEARCH_STALL_S = 180
+
+#: Consecutive failed polls (each already retried by the client) before a job is given up.
+POLL_MAX_CONSECUTIVE_ERRORS = 3
+
 
 # -- injected environment --------------------------------------------------------
 
