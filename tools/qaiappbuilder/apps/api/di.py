@@ -1278,6 +1278,7 @@ class _StreamingToolInvocationBridge:
         )
         from qai.ai_coding.infrastructure.tools.handlers.exec_diagnostics import (
             format_exit_diagnostics,
+            is_benign_nonzero_exit,
         )
         from qai.chat.application.ports import (
             ToolStreamChunk,
@@ -1384,6 +1385,7 @@ class _StreamingToolInvocationBridge:
         _aborted_by_user = False
         # How the process ended, for the service log (``call_log.end`` below).
         _final_exit_code: int | None = None
+        _final_benign = False
         _final_timed_out = False
         _final_error: BaseException | None = None
         # The two streams of a normal exit; empty on abort / hand-off / error, where
@@ -1587,7 +1589,13 @@ class _StreamingToolInvocationBridge:
                 )
                 ok = True
             else:
-                ok = (result.exit_code == 0) and not result.timed_out
+                # A normal non-zero result (grep: no matches) is not a failure.
+                _final_benign = bool(
+                    is_benign_nonzero_exit(command, result.exit_code)
+                ) and not result.timed_out
+                ok = (
+                    result.exit_code == 0 or _final_benign
+                ) and not result.timed_out
                 _final_exit_code = result.exit_code
                 _final_timed_out = bool(result.timed_out)
                 # 2026-07-20 architectural fix: strip CLIXML from stderr ONLY.
@@ -1654,6 +1662,7 @@ class _StreamingToolInvocationBridge:
         if call_log is not None:
             call_log.end(
                 exit_code=None if _adopted or _aborted_by_user else _final_exit_code,
+                benign=_final_benign,
                 timed_out=_final_timed_out,
                 backgrounded=_adopted,
                 aborted=_aborted_by_user,
@@ -1722,6 +1731,7 @@ class _StreamingToolInvocationBridge:
         )
         from qai.ai_coding.infrastructure.tools.handlers.exec_diagnostics import (
             format_exit_diagnostics,
+            is_benign_nonzero_exit,
         )
         from qai.chat.application.ports import (
             ToolStreamChunk,
@@ -1802,7 +1812,8 @@ class _StreamingToolInvocationBridge:
             return
 
         _code = exit_code if exit_code is not None else -1
-        ok = (_code == 0) and not timed_out
+        _benign = bool(is_benign_nonzero_exit(command, _code)) and not timed_out
+        ok = (_code == 0 or _benign) and not timed_out
         stdout_str = "".join(stdout_collected)
         stderr_str = "".join(stderr_collected)
         # Strip PowerShell CLIXML from stderr ONLY (see the docstring +
@@ -1850,7 +1861,7 @@ class _StreamingToolInvocationBridge:
             consolidated = _maybe_append_fileguard_hint(consolidated)
 
         if call_log is not None:
-            call_log.end(exit_code=_code, timed_out=timed_out)
+            call_log.end(exit_code=_code, timed_out=timed_out, benign=_benign)
         yield ToolStreamChunk(
             kind=ToolStreamChunkKind.DONE,
             result=self._store_consolidated(

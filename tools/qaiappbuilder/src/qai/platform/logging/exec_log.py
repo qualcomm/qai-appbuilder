@@ -74,8 +74,11 @@ def classify_outcome(
     aborted: bool = False,
     error: bool = False,
     denied: bool = False,
+    benign: bool = False,
 ) -> str:
-    """One word for how the call ended. The order is the order of precedence."""
+    """One word for how the call ended. The order is the order of precedence.
+
+    ``benign``: the non-zero exit is a normal result (``grep`` found nothing)."""
     if denied:
         return "denied"
     if error:
@@ -86,7 +89,7 @@ def classify_outcome(
         return "backgrounded"
     if timed_out:
         return "timeout"
-    return "ok" if exit_code == 0 else "failed"
+    return "ok" if exit_code == 0 or benign else "failed"
 
 
 class ExecCallLog:
@@ -167,6 +170,7 @@ class ExecCallLog:
         backgrounded: bool = False,
         aborted: bool = False,
         denied: bool = False,
+        benign: bool = False,
         error: BaseException | str | None = None,
     ) -> None:
         """Log the end once, stop the heartbeat. A second call does nothing."""
@@ -181,6 +185,7 @@ class ExecCallLog:
             aborted=aborted,
             error=error is not None,
             denied=denied,
+            benign=benign,
         )
         fields: dict[str, Any] = {
             "outcome": outcome,
