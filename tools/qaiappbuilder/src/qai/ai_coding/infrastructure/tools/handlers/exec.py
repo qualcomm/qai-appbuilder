@@ -50,6 +50,7 @@ from qai.platform.child_process_deny_audit import (
     notify_child_protected_deny,
     parse_and_strip_deny_markers,
 )
+from qai.platform.background_process.shell import nul_redirects_to_dev_null
 from qai.platform.logging import get_logger
 from qai.platform.process import (
     best_effort_tree_kill,
@@ -722,7 +723,7 @@ def _select_shell(
                 "%LOCALAPPDATA%\\QAIModelBuilder\\git，或改用 shell='cmd' / "
                 "shell='powershell' 执行该命令。"
             )
-        command = _sanitize_win_paths_for_bash(command)
+        command = nul_redirects_to_dev_null(_sanitize_win_paths_for_bash(command))
         return [resolved, "-c", command], False
     raise ToolError(f"exec: unknown shell {shell!r}")
 
