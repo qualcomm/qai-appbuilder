@@ -62,7 +62,4 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
     ProviderPreset(id='mistral', name='Mistral AI', name_zh='', region='intl', category='official', base_url='https://api.mistral.ai/v1', api_key_url='https://console.mistral.ai/api-keys', requires_api_key=True),
     ProviderPreset(id='xai', name='xAI (Grok)', name_zh='', region='intl', category='official', base_url='https://api.x.ai/v1', api_key_url='https://console.x.ai', requires_api_key=True),
     ProviderPreset(id='openai', name='OpenAI', name_zh='', region='intl', category='official', base_url='https://api.openai.com/v1', api_key_url='https://platform.openai.com/api-keys', requires_api_key=True),
-    # Qualcomm QGenie. Same id as ``QGENIE_PROVIDER_ID`` so the quota reader and
-    # first-launch flow find the provider this preset creates. No public key page.
-    ProviderPreset(id='qgenie', name='QGenie', name_zh='', region='intl', category='official', base_url='https://qgenie-api.qualcomm.com/v1', api_key_url='', requires_api_key=True),
 )
