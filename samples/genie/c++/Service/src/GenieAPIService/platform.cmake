@@ -469,6 +469,17 @@ if (MSVC)
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/llama-completion.exe
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/llama-completion-impl.dll
         )
+        foreach (_hexagon_npu_file
+                ggml-hexagon.dll
+                libggml-htp-v73.so
+                libggml-htp-v75.so
+                libggml-htp-v79.so
+                libggml-htp-v81.so
+                libggml-htp-v85.so
+                libggml-htp.cat
+                libggml-htp.inf)
+            list(APPEND EXTERNAL_BIN ${CMAKE_CURRENT_LIST_DIR}/npu/${_hexagon_npu_file})
+        endforeach ()
         # ggml-cpu.dll 依赖 LLVM OpenMP 运行时(libomp140.aarch64.dll)，随 VS ARM64 LLVM 工具链
         # 分发但不在 PATH 中；多 MSVC 工具集版本共存时的选取踩坑详见 playbook 3.3.5。
         # 依次在 VS_VC_SEARCH_PATHS(Community 优先、Build Tools 兜底)下逐一 GLOB 搜索，
