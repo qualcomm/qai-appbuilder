@@ -85,9 +85,17 @@ _SERVER_TEXT_MAX = 300
 _TRACE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 
 
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
 def _clean(text: str) -> str:
-    """One line, no control characters, bounded: safe to show and to log."""
+    """One line, no control characters, no URLs, bounded: safe to show and to log.
+
+    A gateway error can quote the backend URL it called (a 404 from cr search names an internal
+    host); that address means nothing to the user and must not leave through the chat.
+    """
     flat = "".join(ch if ch.isprintable() else " " for ch in text)
+    flat = _URL_RE.sub("<internal endpoint>", flat)
     return " ".join(flat.split())[:_SERVER_TEXT_MAX]
 
 
