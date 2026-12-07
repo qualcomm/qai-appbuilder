@@ -11,7 +11,7 @@ output video (`tracked_<video>.mp4`) with a semi-transparent red mask overlaid
 on the tracked object.
 
 It runs the [Track-Anything](https://huggingface.co/qualcomm/Track-Anything)
-(XMem) segmentation models **fully on the Qualcomm NPU** through QAI Appbuilder's
+(XMem) segmentation models **fully on the Qualcomm NPU** through QAI AppBuilder's
 `OnnxRuntimeContext` with HTP acceleration — no cloud, no internet needed at
 inference time (after the initial one-time model download). The XMem
 working-memory bank (memory keys / shrinkage / values with affinity read-out) is

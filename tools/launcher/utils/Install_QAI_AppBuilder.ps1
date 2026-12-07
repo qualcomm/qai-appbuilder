@@ -7,7 +7,7 @@ param (
     [string]$scriptPath
 )
 
-# Install QAI Appbuilder
+# Install QAI AppBuilder
 $pixiCommand = Get-Command pixi -ErrorAction SilentlyContinue
 if ($pixiCommand) {
     Set-Location $scriptPath\env

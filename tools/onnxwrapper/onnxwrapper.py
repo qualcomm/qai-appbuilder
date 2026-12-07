@@ -7,7 +7,7 @@
 #=============================================================================
 # -*- coding: utf-8 -*-
 """
-Hot-patch replacement for `onnxruntime` using Qualcomm QAI Appbuilder (QNNContext).
+Hot-patch replacement for `onnxruntime` using Qualcomm QAI AppBuilder (QNNContext).
 
 Key capabilities:
 - Run existing scripts unchanged by injecting this module as "onnxruntime".

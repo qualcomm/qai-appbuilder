@@ -2,7 +2,7 @@
 
 ## Overview
 
-**MediaPipe Hand** detects 21 hand landmarks and recognizes gestures from images or live camera input, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**MediaPipe Hand** detects 21 hand landmarks and recognizes gestures from images or live camera input, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Hand Landmark Detection + Gesture Recognition
 - **Input**: Image or live camera feed

@@ -2,7 +2,7 @@
 
 Welcome! The [`CommunityApps/`](../CommunityApps/) gallery showcases on-device AI
 apps built by the community on top of
-[QAI Appbuilder](https://github.com/quic/ai-engine-direct-helper). This guide
+[QAI AppBuilder](https://github.com/quic/ai-engine-direct-helper). This guide
 explains **how to submit**, **what reviewers look for**, and where to find more.
 
 - 🖼️ Gallery wall: [`CommunityApps/index.html`](../CommunityApps/index.html)
@@ -16,7 +16,7 @@ list below; it's here as a snapshot of what's live today.
 
 | App | Category | Author | Description |
 |-----|----------|--------|-------------|
-| [Real-ESRGAN x4plus](../samples/ComputerVision/Super_Resolution/real_esrgan_x4plus/) | vision | shengtin | Upscale any image 4× with Real-ESRGAN x4plus, running fully on the Snapdragon NPU (HTP) via QAI Appbuilder. |
+| [Real-ESRGAN x4plus](../samples/ComputerVision/Super_Resolution/real_esrgan_x4plus/) | vision | shengtin | Upscale any image 4× with Real-ESRGAN x4plus, running fully on the Snapdragon NPU (HTP) via QAI AppBuilder. |
 | [Track-Anything](../samples/ComputerVision/video_object_tracking/track_anything/) | vision | [@tim202503](https://github.com/tim202503) | Click a target in any video and track it frame-by-frame with XMem segmentation, running fully on the Snapdragon NPU. |
 | [Edge Inferencer](https://github.com/YeWenxuan64/Edge_Inferencer) | other | [@YeWenxuan64](https://github.com/YeWenxuan64) | Reusable QNN inference executors (single/multi-process, async, shared-memory) for running models on the Snapdragon NPU, with a runnable demo. |
 
@@ -106,7 +106,7 @@ needed. A maintainer may invite you to open a PR to get listed in the gallery.
 
 Reviewers approve an app when it is:
 
-1. **On-device & powered by QAI Appbuilder.** Inference runs on the Snapdragon
+1. **On-device & powered by QAI AppBuilder.** Inference runs on the Snapdragon
    NPU (or GPU/CPU) through `qai_appbuilder`. Prefer offline; if it needs the
    network, say so and say why.
 2. **Runnable from a clean checkout.** `pip install -r requirements.txt` then the
@@ -138,7 +138,7 @@ adjacent **Skill Contributors** line) directly in the README.
 
 ---
 
-## Awesome QAI Appbuilder apps
+## Awesome QAI AppBuilder apps
 
 A community-curated list of apps, demos, and tutorials:
 

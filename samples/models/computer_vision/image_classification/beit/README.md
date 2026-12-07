@@ -2,7 +2,7 @@
 
 ## Overview
 
-**BEiT** (Bidirectional Encoder representation from Image Transformers) is a Vision Transformer model for image classification, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**BEiT** (Bidirectional Encoder representation from Image Transformers) is a Vision Transformer model for image classification, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Image Classification (ImageNet-1K, 1000 classes)
 - **Input**: RGB image (resized and center-cropped to 224×224)

@@ -38,7 +38,6 @@ Run manually for troubleshooting::
 from __future__ import annotations
 
 import os
-import socket
 import ssl
 import sys
 import time
@@ -277,42 +276,11 @@ def _precompile_pyc() -> None:
     _step(f"pre-compiled {compiled}/{len(dirs_to_compile)} directories.")
 
 
-G2P_CACHE = REPO_ROOT / "vendor" / "g2p_data" / "g2p_cache.pkl"
-
-
-def _sentinel_key() -> str:
-    """What the warmed-up state depends on: this interpreter and the package versions the caches came from.
-
-    A recreated venv or an upgraded numpy / nltk / g2p_en makes the pickle and caches stale, so a sentinel
-    written for a different key must not skip the step.
-    """
-    import importlib.metadata as md
-
-    lines = [f"python={sys.executable}"]
-    for dist in ("g2p_en", "nltk", "numpy", "jieba"):
-        try:
-            lines.append(f"{dist}={md.version(dist)}")
-        except md.PackageNotFoundError:
-            lines.append(f"{dist}=-")
-    return "\n".join(lines) + "\n"
-
-
-def _already_done() -> bool:
-    """The sentinel was written for this exact interpreter + package set and the G2p cache is still there."""
-    if os.environ.get("QAI_PREDEPLOY_FORCE") == "1":
-        return False
-    try:
-        text = SENTINEL.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    body = text.split("\n", 1)[1] if "\n" in text else ""
-    return body == _sentinel_key() and G2P_CACHE.is_file()
-
-
 def _write_sentinel() -> None:
     NLTK_DIR.mkdir(parents=True, exist_ok=True)
     SENTINEL.write_text(
-        f"ok at {time.strftime('%Y-%m-%d %H:%M:%S')}\n" + _sentinel_key(),
+        f"ok at {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+        f"python={sys.executable}\n",
         encoding="utf-8",
     )
     _step(f"sentinel written: {SENTINEL}")
@@ -325,16 +293,6 @@ def main() -> int:
     # Best-effort: tell child code (e.g. anything spawned by NLTK) where to
     # cache so we don't accidentally fall back to a user-profile location.
     os.environ.setdefault("NLTK_DATA", str(NLTK_DIR))
-
-    # The sentinel used to be written but never read, so every Setup run re-fetched the NLTK index, rebuilt
-    # G2p() (~14 s), rewrote the pickle and re-compiled. QAI_PREDEPLOY_FORCE=1 redoes it anyway.
-    if _already_done():
-        _step(f"already done for this interpreter and package versions ({SENTINEL}); skipping.")
-        return 0
-
-    # nltk.download() uses urllib without a timeout: a connection that stalls after connecting (TLS
-    # middlebox, captive portal) hung setup forever. 60 s applies per socket operation, not to the download.
-    socket.setdefaulttimeout(60)
 
     ssl_mode = _install_ssl_workaround()
     _step(f"SSL trust source for NLTK downloads: {ssl_mode}")

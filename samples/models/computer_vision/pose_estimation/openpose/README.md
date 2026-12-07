@@ -2,7 +2,7 @@
 
 ## Overview
 
-**OpenPose** detects 18 human body keypoints from an image, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**OpenPose** detects 18 human body keypoints from an image, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Human Pose Estimation
 - **Input**: RGB image (resized to 224×224)

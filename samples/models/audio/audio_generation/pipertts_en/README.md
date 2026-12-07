@@ -2,7 +2,7 @@
 
 ## Overview
 
-**PiperTTS-EN** is a high-quality English text-to-speech (TTS) model that runs fully on the Snapdragon NPU (HTP) via QAI Appbuilder. It converts English text into a natural-sounding WAV audio file using a 4-stage neural pipeline.
+**PiperTTS-EN** is a high-quality English text-to-speech (TTS) model that runs fully on the Snapdragon NPU (HTP) via QAI AppBuilder. It converts English text into a natural-sounding WAV audio file using a 4-stage neural pipeline.
 
 - **Task**: Text-to-Speech (TTS)
 - **Language**: English

@@ -30,7 +30,7 @@ const auth = {
   no_mail_client_message: "No e-mail app was found on this computer. Please send your report to:\n\n{email}\n\nTip: use “Copy log” in this menu and paste the log into your e-mail.",
   no_mail_client_title: "Contact support",
   prompt_hint: "You'll be redirected to the Qualcomm sign-in page.",
-  prompt_message: "Please sign in with your Qualcomm account to continue using QAI Appbuilder.",
+  prompt_message: "Please sign in with your Qualcomm account to continue using QAI AppBuilder.",
   prompt_title: "Sign in required",
   redirecting: "Redirecting…",
   register_prompt: "Don't have an account? Register a Qualcomm ID →",

@@ -128,125 +128,12 @@ def _verify_hint(fraction: float) -> str:
 _HF_HOSTS = ("huggingface.co", "hf-mirror.com")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
-_HF_OFFICIAL = "huggingface.co"
-_HF_MIRROR = "hf-mirror.com"
-_HF_PROBE_TIMEOUT_S = 15.0
-_HF_PROBE_BYTES = 256 * 1024
-# The mirror is chosen only when it is at least this many times faster than
-# the official site; otherwise the official site is kept.
-_HF_MIRROR_SPEEDUP = 2.0
-_HF_PROBE_TTL_S = 600.0
-# (monotonic expiry, chosen host, proxy) - the choice is per-proxy because a
-# proxy change can flip which site is reachable.
-_hf_host_cache: tuple[float, str, str] | None = None
-
-
-async def _probe_host(
-    client_factory: type[httpx.AsyncClient],
-    host: str,
-    url: str,
-    proxy: str,
-    verify: bool,
-) -> float | None:
-    """Fetch the first 256 KB of the file from ``host``; return bytes/second.
-
-    Follows redirects so the measurement covers the real CDN path (DNS, TLS,
-    redirect and transfer). Returns None if the host is unreachable or errors.
-    """
-    probe_url = urlparse(url)._replace(netloc=host).geturl()
-    loop = asyncio.get_running_loop()
-    try:
-        start = loop.time()
-        got = 0
-        async with client_factory(
-            timeout=httpx.Timeout(_HF_PROBE_TIMEOUT_S, connect=_HF_PROBE_TIMEOUT_S),
-            follow_redirects=True,
-            verify=verify,
-            **({"proxy": proxy} if proxy else {}),
-        ) as client:
-            async with client.stream(
-                "GET",
-                probe_url,
-                headers={"Range": f"bytes=0-{_HF_PROBE_BYTES - 1}"},
-            ) as resp:
-                if resp.status_code >= 400:
-                    return None
-                async for chunk in resp.aiter_bytes():
-                    got += len(chunk)
-                    if got >= _HF_PROBE_BYTES:
-                        break
-        elapsed = loop.time() - start
-        if got <= 0:
-            return None
-        # Floor the elapsed time so an instant (cached/local) response cannot
-        # divide by zero.
-        return got / max(elapsed, 1e-3)
-    except Exception:  # noqa: BLE001 - an unreachable host just loses
-        return None
-
-
-async def _select_hf_url(
-    client_factory: type[httpx.AsyncClient],
-    download_url: str,
-    proxy: str = "",
-    verify: bool = False,
-) -> str:
-    """Pick huggingface.co or hf-mirror.com for an HF URL by measured speed.
-
-    The mirror serves the identical path (same ``/resolve/`` route, same
-    ``X-Linked-Etag`` sha256), so only the host is swapped. Both sites are
-    probed concurrently by downloading the first 256 KB of the real file
-    (through the configured proxy). The mirror is chosen only if it is more
-    than ``_HF_MIRROR_SPEEDUP`` x faster than the official site, or the
-    official site is unreachable; otherwise the official site is kept. The
-    result is cached for ``_HF_PROBE_TTL_S``. If neither answers, the original
-    URL is kept (and not cached).
-    """
-    global _hf_host_cache
-    try:
-        parsed = urlparse(download_url)
-    except ValueError:
-        return download_url
-    if (parsed.hostname or "").lower() != _HF_OFFICIAL or "/resolve/" not in parsed.path:
-        return download_url
-
-    loop = asyncio.get_running_loop()
-    now = loop.time()
-    cached = _hf_host_cache
-    if cached is not None and cached[0] > now and cached[2] == proxy:
-        chosen = cached[1]
-        logger.info("HF download source: %s (cached)", chosen)
-    else:
-        official, mirror = await asyncio.gather(
-            _probe_host(client_factory, _HF_OFFICIAL, download_url, proxy, verify),
-            _probe_host(client_factory, _HF_MIRROR, download_url, proxy, verify),
-        )
-        if official is None and mirror is None:
-            return download_url
-        if official is None:
-            chosen = _HF_MIRROR
-        elif mirror is None:
-            chosen = _HF_OFFICIAL
-        else:
-            chosen = _HF_MIRROR if mirror > official * _HF_MIRROR_SPEEDUP else _HF_OFFICIAL
-        _hf_host_cache = (now + _HF_PROBE_TTL_S, chosen, proxy)
-        logger.info(
-            "HF download source: %s (official=%s B/s, mirror=%s B/s)",
-            chosen,
-            None if official is None else int(official),
-            None if mirror is None else int(mirror),
-        )
-
-    if chosen == _HF_OFFICIAL:
-        return download_url
-    return parsed._replace(netloc=chosen).geturl()
 
 async def _resolve_live_checksum(
     client_factory: type[httpx.AsyncClient],
     download_url: str,
     fallback: str,
     proxy: str = "",
-    verify: bool = False,
 ) -> str:
     """Ask Hugging Face for the file's CURRENT LFS sha256.
 
@@ -267,7 +154,6 @@ async def _resolve_live_checksum(
         async with client_factory(
             timeout=httpx.Timeout(15, connect=10),
             follow_redirects=False,
-            verify=verify,
             **({"proxy": proxy} if proxy else {}),
         ) as client:
             resp = await client.head(download_url)
@@ -376,24 +262,8 @@ class HttpxDownloadEngine(DownloadEnginePort):
         save_dir.mkdir(parents=True, exist_ok=True)
         filename = _filename_from_url(download_url)
         save_path = save_dir / filename
-        original_url = download_url
-        download_url = await _select_hf_url(
-            self._client_factory, download_url, self._proxy_url(), cfg.ssl_verify
-        )
-        # Which host the file really comes from (query string dropped so no
-        # signed token reaches the log).
-        logger.info(
-            "download %s: %s -> %s",
-            filename,
-            urlparse(original_url).hostname,
-            urlparse(download_url).hostname,
-        )
         checksum_sha256 = await _resolve_live_checksum(
-            self._client_factory,
-            download_url,
-            checksum_sha256,
-            self._proxy_url(),
-            cfg.ssl_verify,
+            self._client_factory, download_url, checksum_sha256, self._proxy_url()
         )
 
         cancel = asyncio.Event()
@@ -518,10 +388,6 @@ class HttpxDownloadEngine(DownloadEnginePort):
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 options = daemon.add_uri_options(save_dir, filename)
-                if not (await self._settings.read()).ssl_verify:
-                    # SSL verification is off by default (enterprise/proxy
-                    # certs); keep aria2c consistent with the httpx path.
-                    options = {**options, "check-certificate": "false"}
                 # H-2: route the aria2c download through the global proxy
                 # when configured (V1 parity: downloads honoured the global
                 # proxy). ``all-proxy`` covers http/https/ftp uniformly.
@@ -571,11 +437,11 @@ class HttpxDownloadEngine(DownloadEnginePort):
                         return
 
                     # Completion: control file gone + target present (V1 :538).
-                    # NOTE: file-exists + no-.aria2 alone is NOT proof of completion:
-                    # with file-allocation=none the target appears immediately while
-                    # the .aria2 control file is only written on auto-save, so a
-                    # partial file could be hashed (bogus Checksum mismatch).
-                    # Completion is decided from aria2's own status below.
+                    if save_path.exists() and not ctrl_path.exists():
+                        downloaded = save_path.stat().st_size
+                        total = downloaded
+                        break
+
                     try:
                         status_result = await daemon.rpc(
                             client,
@@ -592,15 +458,6 @@ class HttpxDownloadEngine(DownloadEnginePort):
                             ],
                         )
                         task_status = status_result.get("result", {})
-                        if (
-                            not task_status
-                            and save_path.exists()
-                            and not ctrl_path.exists()
-                        ):
-                            # Task no longer known to aria2 (purged after finish).
-                            downloaded = save_path.stat().st_size
-                            total = downloaded
-                            break
                         aria2_status = task_status.get("status", "")
                         downloaded = int(task_status.get("completedLength", 0) or 0)
                         t = int(task_status.get("totalLength", 0) or 0)

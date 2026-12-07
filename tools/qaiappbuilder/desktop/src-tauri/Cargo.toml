@@ -2,7 +2,7 @@
 name = "qai-desktop"
 version = "3.2.0"
 edition = "2021"
-description = "QAI Appbuilder desktop shell (WebView2 window around the local backend)"
+description = "QAI AppBuilder desktop shell (WebView2 window around the local backend)"
 # Built locally into the installer only; never published to crates.io.
 publish = false
 

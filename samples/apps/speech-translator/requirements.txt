@@ -1,5 +1,5 @@
 # Speech Translator - Python dependencies
-# Install QAI Appbuilder / QNN runtime first: see docs/python.md
+# Install QAI AppBuilder / QNN runtime first: see docs/python.md
 # Common (both directions: zh2en, en2zh)
 qai_appbuilder
 numpy

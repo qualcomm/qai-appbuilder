@@ -2,7 +2,7 @@
 
 ## Overview
 
-**OpenAI CLIP** (Contrastive Language-Image Pre-Training) performs zero-shot image classification by computing similarity between images and text descriptions, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**OpenAI CLIP** (Contrastive Language-Image Pre-Training) performs zero-shot image classification by computing similarity between images and text descriptions, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Zero-Shot Image Classification
 - **Input**: Multiple images + text query

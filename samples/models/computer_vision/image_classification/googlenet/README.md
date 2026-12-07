@@ -2,7 +2,7 @@
 
 ## Overview
 
-**GoogLeNet** (Inception v1) is a deep convolutional neural network for image classification, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**GoogLeNet** (Inception v1) is a deep convolutional neural network for image classification, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Image Classification (ImageNet-1K, 1000 classes)
 - **Input**: RGB image (resized and center-cropped to 224×224)

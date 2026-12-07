@@ -41,7 +41,6 @@ import { usePermissionAlert } from "@/composables/security/usePermissionAlert";
 import { connectGlobalEvents } from "@/api/globalEvents";
 import { resumeConversationIfRunning } from "@/composables/chat/useActiveChatRunAttach";
 import { apiBaseUrl } from "@/api/base";
-import { useExtensionModes } from "@/composables/useExtensionModes";
 import { setAuthRequiredHandler, releaseAuthGate } from "@/api/http";
 import { silentLogin } from "@/api/auth";
 import { installGuards } from "@/router";
@@ -464,11 +463,6 @@ async function seedQuotaWithRecovery(): Promise<void> {
  * already signed in) or after `auth.refresh()` resolves.
  */
 function startAppMount(): void {
-  // Load the extension list (its slash commands and front-end modules) now, not when the composer
-  // first needs it: a command typed at once, in any page or mode, must already be known. Silent;
-  // on failure the list stays empty and the command is treated as an ordinary message.
-  void useExtensionModes().refreshEntries();
-
   // Fetch the edition flag once (internal vs external). Best-effort and
   // non-blocking: it feeds the guided missing-cloud-API-key flow's
   // internal-vs-external branch (useCloudModelStatus.openApiKeyFlow); on

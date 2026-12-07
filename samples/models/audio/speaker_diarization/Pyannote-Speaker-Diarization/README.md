@@ -3,7 +3,7 @@
 ## Overview
 
 **Pyannote-Speaker-Diarization** runs the `pyannote/speaker-diarization-3.1` pipeline on the
-Snapdragon NPU (HTP) via QAI Appbuilder. Given an audio recording with multiple speakers, it
+Snapdragon NPU (HTP) via QAI AppBuilder. Given an audio recording with multiple speakers, it
 outputs a list of `(start, end, speaker_label)` segments — i.e. who was speaking, and when.
 
 - **Task**: Speaker Diarization

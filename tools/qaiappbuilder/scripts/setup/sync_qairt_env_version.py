@@ -51,10 +51,7 @@ def recorded_versions(cfg: dict) -> dict[str, str]:
     found: dict[str, str] = {}
     for key in _VERSION_KEYS:
         val = cfg.get(key)
-        # Only real version numbers count. gen_config / install_builder_env record "_version": <sdk dir name>,
-        # so a custom SDK folder (D:\sdk\qairt) stored "_version": "qairt" - which never equals the release
-        # version and made every install / Repair reset the user's qairt_sdk_root to the default location.
-        if isinstance(val, str) and _VERSION_RE.match(val.strip()):
+        if isinstance(val, str) and val.strip():
             found[key] = val.strip()
     for key in _ROOT_KEYS:
         val = cfg.get(key)

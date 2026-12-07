@@ -3,7 +3,7 @@
 ## Overview
 
 **MeloTTS-ZH** is a high-quality Chinese text-to-speech (TTS) model that runs on
-the Snapdragon NPU (HTP) via QAI Appbuilder. It converts Chinese text into a
+the Snapdragon NPU (HTP) via QAI AppBuilder. It converts Chinese text into a
 natural-sounding WAV audio file using a 3-stage neural pipeline (encoder → flow →
 HiFi-GAN decoder), with text preprocessing (G2P + BERT features) on the CPU.
 

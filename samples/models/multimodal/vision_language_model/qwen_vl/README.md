@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Qwen-VL** is a vision-language model that understands images, videos, and camera input, enabling visual question answering and multimodal conversations. Supports both Qwen2-VL and Qwen3-VL variants, running on the Snapdragon NPU via QAI Appbuilder.
+**Qwen-VL** is a vision-language model that understands images, videos, and camera input, enabling visual question answering and multimodal conversations. Supports both Qwen2-VL and Qwen3-VL variants, running on the Snapdragon NPU via QAI AppBuilder.
 
 - **Task**: Visual Question Answering / Multimodal Chat
 - **Input**: Image / video / camera + natural language question

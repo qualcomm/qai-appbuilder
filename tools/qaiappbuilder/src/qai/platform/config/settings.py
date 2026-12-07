@@ -1445,7 +1445,7 @@ class UsageSettings(BaseModel):
         ),
     )
     toolname: str = Field(
-        default="QAI Appbuilder",
+        default="QAI AppBuilder",
         description=(
             "Reporting tool name (V1 parity: ``_DEFAULT_TOOLNAME``). The V1 "
             "``QAIFORGE_USAGE_TOOLNAME`` env override is retired (hard "

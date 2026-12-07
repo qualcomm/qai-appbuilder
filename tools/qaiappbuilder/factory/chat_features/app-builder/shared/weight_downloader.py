@@ -14,7 +14,7 @@ three runners reuse ONE platform-detection + proxy-aware download + extract
 path instead of each carrying a near-identical copy (judgment-1: reuse, not
 re-create).
 
-Pipeline mirrors the QAI Appbuilder reference samples' ``ensure_model_files``:
+Pipeline mirrors the QAI AppBuilder reference samples' ``ensure_model_files``:
     1. fast path: all required files already on disk -> return immediately
        (idempotent; a re-entry after a successful first run never touches the
        network).
@@ -144,7 +144,7 @@ def download_with_progress(
 ) -> None:
     """Stream-download ``url`` to ``dest`` with periodic progress events.
 
-    SSL cert verification is disabled (matches the QAI Appbuilder SampleApp
+    SSL cert verification is disabled (matches the QAI AppBuilder SampleApp
     behaviour; the AWS bucket cert chain occasionally fails verification on
     Windows ARM64). ``urlopen`` automatically routes through any
     ``HTTPS_PROXY`` / ``ALL_PROXY`` env var the apps/api wiring root injected

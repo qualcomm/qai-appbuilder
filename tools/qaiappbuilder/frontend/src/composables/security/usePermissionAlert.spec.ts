@@ -18,7 +18,7 @@ import {
   type PermissionAlertHandle,
 } from "./usePermissionAlert";
 
-const BASE_TITLE = "QAI Appbuilder";
+const BASE_TITLE = "QAI AppBuilder";
 
 function setHidden(hidden: boolean): void {
   Object.defineProperty(document, "hidden", {

@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Stable Diffusion v2.1** generates 512×512 images from text prompts, running on the Snapdragon NPU (HTP) via QAI Appbuilder. Uses `QNNShareMemory` for efficient NPU memory management.
+**Stable Diffusion v2.1** generates 512×512 images from text prompts, running on the Snapdragon NPU (HTP) via QAI AppBuilder. Uses `QNNShareMemory` for efficient NPU memory management.
 
 - **Task**: Text-to-Image Generation
 - **Output**: 512×512 RGB image

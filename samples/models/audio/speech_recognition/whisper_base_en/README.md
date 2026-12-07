@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Whisper Base EN** is OpenAI's Whisper Base model (English-only) for automatic speech recognition (ASR), running on the Snapdragon NPU (HTP) via QAI Appbuilder. It transcribes English audio files to text.
+**Whisper Base EN** is OpenAI's Whisper Base model (English-only) for automatic speech recognition (ASR), running on the Snapdragon NPU (HTP) via QAI AppBuilder. It transcribes English audio files to text.
 
 - **Task**: Automatic Speech Recognition (ASR)
 - **Language**: English

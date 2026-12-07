@@ -959,22 +959,22 @@ def make_lifespan(
                     "lifespan.runtime_endpoint_write_failed", exc_info=True
                 )
 
-            # Event-loop stall monitor — silent while healthy. Logs a warning
-            # when the loop was blocked, and dumps every thread's stack to
-            # ``<data>/logs/stall_traceback.log`` if it stays blocked.
-            # Best-effort: cancelled on shutdown in the ``finally`` below.
-            _lag_task: asyncio.Task | None = None
+            # Heartbeat — log a periodic "still alive" line every 30 s so
+            # operators can confirm the server is running without tailing
+            # the full request log. Best-effort: the task is cancelled on
+            # shutdown in the ``finally`` block below.
+            _heartbeat_task: asyncio.Task | None = None
             try:
-                _lag_task = asyncio.create_task(
-                    _loop_lag_monitor(
-                        dump_path=container.data_paths.root
-                        / "logs"
-                        / "stall_traceback.log",
+                _heartbeat_task = asyncio.create_task(
+                    _heartbeat_loop(
+                        host=container.settings.server.host,
+                        port=_runtime_port,
+                        interval=30,
                     ),
-                    name="lifespan-loop-lag-monitor",
+                    name="lifespan-heartbeat",
                 )
             except Exception:  # noqa: BLE001
-                _log.warning("lifespan.loop_lag_monitor_start_failed", exc_info=True)
+                _log.warning("lifespan.heartbeat_start_failed", exc_info=True)
 
             _log.info("lifespan.background_process_ready")
 
@@ -1065,12 +1065,10 @@ def make_lifespan(
             yield None
         finally:
             _log.info("lifespan.shutting_down")
-            # Stop the stall monitor first: the teardown below may block
-            # synchronously for a while and must not be reported as a stall.
-            if _lag_task is not None and not _lag_task.done():
-                _lag_task.cancel()
+            if _heartbeat_task is not None and not _heartbeat_task.done():
+                _heartbeat_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await _lag_task
+                    await _heartbeat_task
             # Remove the runtime endpoint file as the very first
             # teardown step so any consumer polling for it sees the
             # "server is going down" signal as early as possible
@@ -1253,23 +1251,6 @@ def make_lifespan(
                         "lifespan.conversation_write_queue_close_failed",
                         exc_info=True,
                     )
-            # User extensions -- unregister their tools and run their
-            # ``on_unload`` callbacks (close connections, flush files).
-            # Synchronous extension code, so off the event loop. Best-effort.
-            # Bounded: a reload still running holds the lock for up to 5s, and a
-            # hanging ``on_unload`` callback is abandoned after 10s overall.
-            _extensions = getattr(container, "user_extensions", None)
-            if _extensions is not None:
-                try:
-                    _done = await asyncio.wait_for(
-                        asyncio.to_thread(_extensions.unload_all, timeout=5.0), timeout=10.0
-                    )
-                    if _done:
-                        _log.info("lifespan.user_extensions_unloaded")
-                    else:
-                        _log.warning("lifespan.user_extensions_unload_skipped_busy")
-                except Exception:  # noqa: BLE001 - incl. TimeoutError
-                    _log.warning("lifespan.user_extensions_unload_failed", exc_info=True)
             # MCP integration — close all MCP server sessions / drop registered
             # MCP tool handlers so a re-wire does not double-register (mirrors
             # the broadcaster aclose above). Best-effort; never blocks teardown.
@@ -2085,12 +2066,6 @@ async def _connect_mcp_servers(container: Container) -> None:
                 raise
             except Exception:  # noqa: BLE001
                 _log.warning("lifespan.mcp_servers_connect_failed", exc_info=True)
-            # User extensions' MCP servers: added AFTER the user's own ones, so a
-            # name clash always resolves in the user's favour and connect_all
-            # never connects a contributed server a second time.
-            _extensions = getattr(container, "user_extensions", None)
-            if _extensions is not None and hasattr(_extensions, "sync_runtime"):
-                await _extensions.sync_runtime()
 
         task = asyncio.create_task(_bg_connect(), name="lifespan-mcp-connect")
         # Stash on the registry so shutdown can cancel an in-flight connect.
@@ -2857,55 +2832,23 @@ def _install_connection_reset_suppressor() -> None:
 # ``DaemonManager`` / ``launcher_resolver``). Both have been removed.
 
 
-async def _loop_lag_monitor(
+async def _heartbeat_loop(
     *,
-    dump_path: Path | None = None,
-    interval: float = 1.0,
-    warn_after: float = 10.0,
-    dump_after: float = 30.0,
+    host: str,
+    port: int,
+    interval: int = 30,
 ) -> None:
-    """Detect a blocked event loop; silent while the loop is healthy.
+    """Emit a structured heartbeat log line every *interval* seconds.
 
-    Sleeps *interval* seconds and compares the real elapsed time: the excess
-    is how long the loop was blocked (by synchronous code). When it reaches
-    *warn_after* a ``lifespan.event_loop_blocked`` warning is logged once the
-    loop recovers.
-
-    Each wake-up also re-arms ``faulthandler.dump_traceback_later``. If the
-    loop stays blocked for *dump_after* seconds nobody re-arms it and the
-    C-level timer writes every thread's stack to *dump_path*, which also works
-    for a permanent hang (this coroutine could not log then).
-
-    Cancelled by the lifespan ``finally`` block; the pending dump is cancelled
-    with it so shutdown work is never reported as a stall.
+    Runs as a background ``asyncio.Task`` for the full lifetime of the
+    server process.  Cancelled cleanly by the lifespan ``finally`` block
+    on shutdown so no ``CancelledError`` leaks to the event loop.
     """
-    import faulthandler
-
-    dump_file = None
-    if dump_path is not None:
-        try:
-            dump_path.parent.mkdir(parents=True, exist_ok=True)
-            dump_file = open(dump_path, "a", encoding="utf-8")  # noqa: SIM115
-        except OSError:
-            _log.warning("lifespan.stall_dump_file_unavailable", exc_info=True)
-    loop = asyncio.get_running_loop()
-    last = loop.time()
-    try:
-        while True:
-            if dump_file is not None:
-                faulthandler.dump_traceback_later(
-                    dump_after, repeat=False, file=dump_file
-                )
-            await asyncio.sleep(interval)
-            now = loop.time()
-            lag = now - last - interval
-            last = now
-            if lag >= warn_after:
-                _log.warning(
-                    "lifespan.event_loop_blocked", lag_seconds=round(lag, 1)
-                )
-    finally:
-        if dump_file is not None:
-            faulthandler.cancel_dump_traceback_later()
-            with contextlib.suppress(OSError):
-                dump_file.close()
+    while True:
+        await asyncio.sleep(interval)
+        _log.info(
+            "lifespan.heartbeat",
+            host=host,
+            port=port,
+            interval_seconds=interval,
+        )

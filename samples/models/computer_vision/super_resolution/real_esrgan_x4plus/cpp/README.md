@@ -11,7 +11,7 @@ This software is provided “as is,” without any express or implied warranties
 Note: Contributions are welcome. Please ensure thorough testing before deploying in critical systems.
 
 ## Introduction
-This guide helps developers setup C++ environment for using QAI Appbuilder to run sample code on Windows on Snapdragon (WoS) platforms.You should install [Visual Studio 2022 or higher](https://visualstudio.microsoft.com/vs/) ,[Cmake](https://cmake.org/download/) and [Git](https://git-scm.com/downloads/win).
+This guide helps developers setup C++ environment for using QAI AppBuilder to run sample code on Windows on Snapdragon (WoS) platforms.You should install [Visual Studio 2022 or higher](https://visualstudio.microsoft.com/vs/) ,[Cmake](https://cmake.org/download/) and [Git](https://git-scm.com/downloads/win).
 During the  Visual Studio installation process, you will be asked to choose the workloads you want and customize your installation. 
 **At a minimum, selmake sure to check：**
 * **Desktop development with C++**.

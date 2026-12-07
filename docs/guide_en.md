@@ -1,4 +1,4 @@
-# QAI Appbuilder User Guide
+# QAI AppBuilder User Guide
 
 <div align="center">
   <h2>Rapid AI Application Development Framework Based on Qualcomm® AI Runtime SDK</h2>
@@ -11,7 +11,7 @@
 
 1. [Introduction](#1-introduction)
    
-   - 1.1 [What is QAI Appbuilder?](#11-what-is-qai-appbuilder)
+   - 1.1 [What is QAI AppBuilder?](#11-what-is-qai-appbuilder)
    - 1.2 [Key Features](#12-key-features)
    - 1.3 [System Architecture](#13-system-architecture)
    - 1.4 [Supported Platforms](#14-supported-platforms)
@@ -88,9 +88,9 @@
 
 ## 1. Introduction
 
-### 1.1 What is QAI Appbuilder?
+### 1.1 What is QAI AppBuilder?
 
-QAI Appbuilder (Quick AI Application Builder) is an extension tool for Qualcomm® AI Runtime SDK, designed to **simplify the deployment process of QNN models**. It encapsulates complex model execution APIs into a set of simplified interfaces, enabling developers to easily load models and execute inference on CPU or NPU(HTP), significantly reducing the complexity of deploying AI models on Windows on Snapdragon (WoS) and Linux platforms.
+QAI AppBuilder (Quick AI Application Builder) is an extension tool for Qualcomm® AI Runtime SDK, designed to **simplify the deployment process of QNN models**. It encapsulates complex model execution APIs into a set of simplified interfaces, enabling developers to easily load models and execute inference on CPU or NPU(HTP), significantly reducing the complexity of deploying AI models on Windows on Snapdragon (WoS) and Linux platforms.
 
 ### 1.2 Key Features
 
@@ -114,7 +114,7 @@ QAI Appbuilder (Quick AI Application Builder) is an extension tool for Qualcomm�
 └─────────────────────────────────────────────────────┘
                         ↓
 ┌─────────────────────────────────────────────────────┐
-│         QAI Appbuilder API Layer                    │
+│         QAI AppBuilder API Layer                    │
 │  ┌──────────────────┐    ┌──────────────────┐       │
 │  │  Python Binding  │    │   C++ Library    │       │
 │  │  (qai_appbuilder)│    │ (libappbuilder)  │       │
@@ -187,7 +187,7 @@ https://aka.ms/vs/17/release/vc_redist.x64.exe
 https://aka.ms/vs/17/release/vc_redist.arm64.exe
 ```
 
-#### Step 2: Clone QAI Appbuilder Repository
+#### Step 2: Clone QAI AppBuilder Repository
 
 ```bash
 # Clone repository
@@ -198,7 +198,7 @@ cd qai-appbuilder
 git pull --recurse-submodules
 ```
 
-#### Step 3: Install or Build QAI Appbuilder Python Extension
+#### Step 3: Install or Build QAI AppBuilder Python Extension
 Install by run 'pip install qai-appbuilder' directly,
 Or download the corresponding version of `.whl` file from [GitHub Release](https://github.com/qualcomm/qai-appbuilder/releases), then:
 
@@ -212,7 +212,7 @@ pip install qai_appbuilder-{version}-cp312-cp312-win_arm64.whl
 
 or refer to the doc [BUILD.md](../BUILD.md) to build the specific qai-appbuilder wheel (.whl) version you need.
 
-💡 **Important Note**: Starting from v2.0.0, the QAI Appbuilder Python extension already includes all necessary dependency libraries (including Qualcomm® AI Runtime SDK runtime libraries), eliminating the need for additional Qualcomm® AI Runtime SDK installation. This greatly simplifies the environment configuration process for Python developers.
+💡 **Important Note**: Starting from v2.0.0, the QAI AppBuilder Python extension already includes all necessary dependency libraries (including Qualcomm® AI Runtime SDK runtime libraries), eliminating the need for additional Qualcomm® AI Runtime SDK installation. This greatly simplifies the environment configuration process for Python developers.
 
 ### 2.2 Linux Environment Configuration
 
@@ -237,7 +237,7 @@ pip3 --version
 pip3 install numpy pillow opencv-python
 ```
 
-#### Step 2: Clone QAI Appbuilder Repository
+#### Step 2: Clone QAI AppBuilder Repository
 
 ```bash
 # Clone repository
@@ -248,7 +248,7 @@ cd qai-appbuilder
 git pull --recurse-submodules
 ```
 
-#### Step 3: Install QAI Appbuilder Python Extension
+#### Step 3: Install QAI AppBuilder Python Extension
 
 Download the corresponding version of `.whl` file from [GitHub Release](https://github.com/qualcomm/qai-appbuilder/releases) or run 'pip install qai-appbuilder' or build differente versions of qai-appbuilder whl file refer to this doc [BUILD.md](../BUILD.md):
 
@@ -259,7 +259,7 @@ pip3 install qai_appbuilder-{version}-cp310-cp310-linux_aarch64.whl
 
 or refer to the doc [BUILD.md](../BUILD.md) to build the specific qai-appbuilder wheel (.whl) version you need.
 
-💡 **Important Note**: Starting from v2.0.0, the QAI Appbuilder Python extension already includes all necessary dependency libraries (including Qualcomm® AI Runtime SDK runtime libraries), eliminating the need for additional Qualcomm® AI Runtime SDK installation.
+💡 **Important Note**: Starting from v2.0.0, the QAI AppBuilder Python extension already includes all necessary dependency libraries (including Qualcomm® AI Runtime SDK runtime libraries), eliminating the need for additional Qualcomm® AI Runtime SDK installation.
 
 #### Step 4: Configure Environment Variables (Optional)
 
@@ -388,7 +388,7 @@ class QNNConfig:
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `qnn_lib_path` | str | "None" | QNN library file directory path (containing QnnHtp.dll, etc., **Starting from QAI Appbuilder v2.0.0, this parameter does not need to be set, leave it empty by default**) |
+| `qnn_lib_path` | str | "None" | QNN library file directory path (containing QnnHtp.dll, etc., **Starting from QAI AppBuilder v2.0.0, this parameter does not need to be set, leave it empty by default**) |
 | `runtime` | str | Runtime.HTP | `Runtime.HTP` (NPU) or `Runtime.CPU` |
 | `log_level` | int | LogLevel.ERROR | ERROR(1), WARN(2), INFO(3), VERBOSE(4), DEBUG(5) |
 | `profiling_level` | int | ProfilingLevel.OFF | OFF(0), BASIC(1), DETAILED(2) |
@@ -432,13 +432,13 @@ class QNNContext:
 | --- | --- | --- | --- |
 | `model_name` | str | "None" | Model unique identifier for distinguishing different models |
 | `model_path` | str | "None" | Model file path (supports `.bin` and `.dlc` formats) |
-| `backend_lib_path` | str | "None" | QnnHtp.dll or QnnCpu.dll path (optional, **Starting from QAI Appbuilder v2.0.0, this parameter does not need to be set**) |
-| `system_lib_path` | str | "None" | QnnSystem.dll path (optional, **Starting from QAI Appbuilder v2.0.0, this parameter does not need to be set**) |
+| `backend_lib_path` | str | "None" | QnnHtp.dll or QnnCpu.dll path (optional, **Starting from QAI AppBuilder v2.0.0, this parameter does not need to be set**) |
+| `system_lib_path` | str | "None" | QnnSystem.dll path (optional, **Starting from QAI AppBuilder v2.0.0, this parameter does not need to be set**) |
 | `is_async` | bool | False | Whether to enable asynchronous inference |
 | `input_data_type` | str | DataType.FLOAT | `DataType.FLOAT` or `DataType.NATIVE` |
 | `output_data_type` | str | DataType.FLOAT | `DataType.FLOAT` or `DataType.NATIVE` |
 
-💡 **Tip**: Starting from QAI Appbuilder **v2.0.0**, the parameters `backend_lib_path` and `system_lib_path` do not need to be set.
+💡 **Tip**: Starting from QAI AppBuilder **v2.0.0**, the parameters `backend_lib_path` and `system_lib_path` do not need to be set.
 
 #### Core Methods
 
@@ -2219,7 +2219,7 @@ del model
 
 ### 5.3 Supported Model Formats
 
-QAI Appbuilder supports multiple model formats for different runtimes and scenarios.
+QAI AppBuilder supports multiple model formats for different runtimes and scenarios.
 
 #### 5.3.1 Supported Model Format List
 
@@ -2379,7 +2379,7 @@ On Windows on Snapdragon platform, ARM64 Python performs better than x64 Python.
 # Download ARM64 Python
 https://www.python.org/ftp/python/3.12.8/python-3.12.8-arm64.exe
 
-# Install ARM64 version of QAI Appbuilder
+# Install ARM64 version of QAI AppBuilder
 pip install qai_appbuilder-{version}-cp312-cp312-win_arm64.whl
 ```
 
@@ -2615,7 +2615,7 @@ PerfProfile.RelPerfProfileGlobal()
 - [Large Language Model Series (1): Get Started in 3 Minutes, Deploy DeepSeek on Snapdragon AI PC!](https://blog.csdn.net/csdnsqst0050/article/details/149425691)
 - [Large Language Model Series (2): Configuration and Deployment of Local OpenAI Compatible API Service](https://blog.csdn.net/csdnsqst0050/article/details/150208814)
 - [Qualcomm Platform Large Language Model Selection](https://www.aidevhome.com/?id=51)
-- [QAI Appbuilder on Linux (QCS6490)](https://docs.radxa.com/en/dragon/q6a/app-dev/npu-dev/qai-appbuilder)
+- [QAI AppBuilder on Linux (QCS6490)](https://docs.radxa.com/en/dragon/q6a/app-dev/npu-dev/qai-appbuilder)
 
 ### 8.3 Sample Code
 
@@ -2801,7 +2801,7 @@ int main() {
 
 ## 11. License
 
-QAI Appbuilder is licensed under **BSD 3-Clause "New" or "Revised" License**.
+QAI AppBuilder is licensed under **BSD 3-Clause "New" or "Revised" License**.
 
 See: https://github.com/qualcomm/qai-appbuilder/blob/main/LICENSE
 
@@ -2841,4 +2841,4 @@ Pull Requests are welcome! Please refer to:
 
 **Documentation Version**: 2.1  
 **Last Updated**: January 26, 2025  
-**Applicable to**: QAI Appbuilder v2.0.0+
+**Applicable to**: QAI AppBuilder v2.0.0+

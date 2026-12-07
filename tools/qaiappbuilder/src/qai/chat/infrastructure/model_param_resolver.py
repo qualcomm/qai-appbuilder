@@ -49,7 +49,6 @@ __all__ = [
     "profile_from_config_params",
     "resolve_params",
     "TUNABLE_KEYS",
-    "CLOUD_UNSENT_SAMPLING_KEYS",
 ]
 
 
@@ -68,12 +67,6 @@ TUNABLE_KEYS: frozenset[str] = frozenset(
         "seed",
     },
 )
-
-#: Sampling keys never sent to a CLOUD model, whatever the request, the model family or the
-#: per-model ``params`` say (product decision: many current models reject a non-default value or
-#: ignore it, so the service default always applies). Local models are not affected.
-#: ``max_tokens`` is deliberately NOT here.
-CLOUD_UNSENT_SAMPLING_KEYS: frozenset[str] = frozenset({"temperature", "top_p"})
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,7 +8,7 @@ Note: Contributions are welcome. Please ensure thorough testing before deploying
 ### Native Mode:
 - To achieve optimal performance for model data preprocessing, we should try to use the "native" mode:<br>
     - When initializing the model, set the input and output data types to "native" (the default is "float");<br>
-    - When passing data to the QAI Appbuilder inference function(Inference), provide the format required by the model itself;<br>
+    - When passing data to the QAI AppBuilder inference function(Inference), provide the format required by the model itself;<br>
     - You can obtain the required input and output data format types of the model via the getInputDataType() and getOutputDataType() functions;<br>
     - For specific usage, please refer to the [Wisper](../samples/python/whisper_base_en/whisper_base_en.py) example code.<br>
 
@@ -16,7 +16,7 @@ Note: Contributions are welcome. Please ensure thorough testing before deploying
 - .bin & .dlc & .so & .onnx.
 
 ## Environment Setup
-** For Python developers, from v2.0.0, we don't need to prepare the below libraries since we've included these libraries into QAI Appbuilder extension(*.whl). <br>
+** For Python developers, from v2.0.0, we don't need to prepare the below libraries since we've included these libraries into QAI AppBuilder extension(*.whl). <br>
 
 ### Qualcomm® AI Runtime SDK
 
@@ -213,7 +213,7 @@ A new .dlc.bin file will be generated after load and run .dlc model at the first
 
 ## ONNX Support
 
-From PR [#126](https://github.com/qualcomm/qai-appbuilder/pull/126), QAI Appbuilder supports running `.onnx` model files directly via the new `OnnxRuntimeContext` class, which uses `onnxruntime_qnn` (the QNN HTP Execution Provider for ONNX Runtime) to accelerate inference on the Snapdragon NPU (HTP).
+From PR [#126](https://github.com/qualcomm/qai-appbuilder/pull/126), QAI AppBuilder supports running `.onnx` model files directly via the new `OnnxRuntimeContext` class, which uses `onnxruntime_qnn` (the QNN HTP Execution Provider for ONNX Runtime) to accelerate inference on the Snapdragon NPU (HTP).
 
 ### Overview
 

@@ -1,5 +1,5 @@
 # =============================================================================
-# QAI Appbuilder working-tree exclusions
+# QAI AppBuilder working-tree exclusions
 # Keeps reproducible build and runtime artefacts out of commits.
 # The external distribution is packaged manually after Build.bat refreshes frontend/dist.
 # =============================================================================

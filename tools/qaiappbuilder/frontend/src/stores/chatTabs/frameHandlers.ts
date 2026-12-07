@@ -33,7 +33,6 @@ import type {
   ChatTab,
   ChatToolCall,
   ChatMessageUsage,
-  TaskSummary,
   ImplementationItemVM,
   SubAgentBlock,
   SubAgentErrorKind,
@@ -209,7 +208,7 @@ export function looksLikeQuotaExhaustion(message: string): boolean {
  *  An unrecognised kind (a backend newer than this client) returns `undefined`
  *  so the card degrades to the plain `error` string rather than rendering an
  *  unstyled slot keyed by a value `ERROR_STYLES` has no entry for. */
-export function _asSubAgentErrorKind(raw: unknown): SubAgentErrorKind | undefined {
+function _asSubAgentErrorKind(raw: unknown): SubAgentErrorKind | undefined {
   return typeof raw === "string" && raw in _SUB_AGENT_ERROR_KINDS
     ? (raw as SubAgentErrorKind)
     : undefined;
@@ -1712,12 +1711,6 @@ const handleEnd: FrameHandler = (_tab, frame, ctx) => {
   const rid = payload.request_id;
   if (typeof rid === "string" && rid !== "") {
     ctx.patchTab({ streamingRequestId: rid });
-  }
-  // Per-user-task totals (main + every sub-agent round, wall-clock) on the
-  // supplementary end frame; stamped onto `meta.task_summary` in confirmDone.
-  const ts = payload.task_summary;
-  if (ts !== null && typeof ts === "object") {
-    ctx.patchTab({ streamingTaskSummary: ts as TaskSummary });
   }
   // §3.1 tail-append: the persisted assistant Message id for this turn (same
   // supplementary end frame that carries `request_id`). Capture it so

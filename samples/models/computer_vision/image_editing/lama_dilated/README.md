@@ -2,7 +2,7 @@
 
 ## Overview
 
-**LaMa Dilated** is an image inpainting model that fills masked regions with realistic content (object removal), running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**LaMa Dilated** is an image inpainting model that fills masked regions with realistic content (object removal), running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Image Inpainting (object removal)
 - **Input**: RGB image + binary mask (white = region to fill)

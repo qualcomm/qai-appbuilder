@@ -4,11 +4,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 # =============================================================================
-# Setup.command — macOS environment setup for QAI Appbuilder
+# Setup.command — macOS environment setup for QAI AppBuilder
 #
 # PRIMARY INSTALLER. Run this first to set up everything:
 #   Step 1: Python environment (conda or system Python >= 3.12 + venv)
-#   Step 2: QAI Appbuilder pip dependencies
+#   Step 2: QAI AppBuilder pip dependencies
 #   Step 3: Playwright + Chromium browser  (web search feature)
 #   Step 4: TTS runtime data               (NLTK corpora / jieba / g2p_en)
 #
@@ -50,7 +50,7 @@ mkdir -p "$REPO_ROOT/data"
 
 echo ""
 echo "  +------------------------------------------+"
-echo "  |   QAI Appbuilder — macOS Setup           |"
+echo "  |   QAI AppBuilder — macOS Setup           |"
 echo "  +------------------------------------------+"
 echo ""
 
@@ -120,14 +120,14 @@ PYTHON="$VENV_PY"
 echo ""
 
 # =========================================================================
-# Step 2: QAI Appbuilder pip dependencies
+# Step 2: QAI AppBuilder pip dependencies
 # =========================================================================
-echo "-- Step 2: QAI Appbuilder pip dependencies ------------------------------"
+echo "-- Step 2: QAI AppBuilder pip dependencies ------------------------------"
 
 if "$PYTHON" -c "import fastapi, uvicorn, structlog" 2>/dev/null; then
     echo "[SKIP] Core dependencies already installed."
 else
-    echo "[INFO] Installing QAI Appbuilder (pip install -e .) — this may take a few minutes..."
+    echo "[INFO] Installing QAI AppBuilder (pip install -e .) — this may take a few minutes..."
     "$VENV_DIR/bin/pip" install --upgrade pip
     "$VENV_DIR/bin/pip" install -e .
     echo "[OK]   Dependencies installed."

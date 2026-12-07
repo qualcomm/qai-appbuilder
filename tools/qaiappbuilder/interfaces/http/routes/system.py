@@ -389,7 +389,7 @@ def build_router(*, container: "Container") -> APIRouter:
         from qai.platform import support  # noqa: PLC0415
 
         header = (
-            f"QAI Appbuilder {_app_version(container.repo_root)} ({container.settings.edition})",
+            f"QAI AppBuilder {_app_version(container.repo_root)} ({container.settings.edition})",
             f"OS: {platform.system()} {platform.release()} ({platform.machine()})",
         )
         text = await asyncio.to_thread(

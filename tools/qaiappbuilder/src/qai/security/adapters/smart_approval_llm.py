@@ -260,7 +260,7 @@ class SmartApprovalLLMAdapter:
                 "model": self._model,
                 "messages": [{"role": "user", "content": prompt}],
                 "max_tokens": 10,
-                # temperature is not sent to cloud models (see CLOUD_UNSENT_SAMPLING_KEYS in model_param_resolver);
+                "temperature": 0.0,
             }
             headers = {"Content-Type": "application/json"}
             if self._api_key:

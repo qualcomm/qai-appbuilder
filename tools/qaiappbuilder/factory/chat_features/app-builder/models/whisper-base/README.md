@@ -2,7 +2,7 @@
 
 OpenAI Whisper base.en (~74 M params) for English speech-to-text on
 Snapdragon QNN HTP. Two-stage encoder/decoder pipeline; outputs English
-text with chunk-level timestamps. Adapted from the QAI Appbuilder
+text with chunk-level timestamps. Adapted from the QAI AppBuilder
 reference sample
 [`samples/python/whisper_base_en/whisper_base_en.py`](https://github.com/quic/ai-engine-direct-helper/tree/main/samples/python/whisper_base_en).
 This Pack is fully isolated from `features/model-builder/`

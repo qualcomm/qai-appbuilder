@@ -32,7 +32,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from qai.chat.application.ports import SubAgentStatusRow
 from qai.chat.domain.content import MessageContent, MessageRole
 from qai.chat.domain.errors import (
     InvalidMessageContentError,
@@ -76,16 +75,6 @@ _COLUMNS = (
     "created_at, updated_at, version, usage_json, round_snapshots_json, "
     "last_prompt_tokens, allow_spawn, model_id, model_provider, messages_json"
 )
-
-
-def _status_row(session: SubAgentSession) -> SubAgentStatusRow:
-    """The small columns of a fully loaded session."""
-    return SubAgentStatusRow(
-        id=session.id,
-        status=session.status,
-        rounds=session.rounds,
-        updated_at=session.updated_at,
-    )
 
 
 def _message_to_json(msg: Message) -> dict[str, Any]:
@@ -527,60 +516,6 @@ class SqliteSubAgentSessionRepository:
             return None
         return self._row_to_session(row)
 
-    async def find_status(
-        self,
-        session_id: SubAgentSessionId,
-    ) -> SubAgentStatusRow | None:
-        """Small columns only (no transcript); ``None`` when absent."""
-        rows = await self._status_rows(
-            "WHERE id = ?", (session_id.value,), op="find_status",
-        )
-        return rows[0] if rows else None
-
-    async def list_statuses_by_root_conversation(
-        self,
-        root_conversation_id: ConversationId,
-    ) -> tuple[SubAgentStatusRow, ...]:
-        """Small columns of every session under a root, ``created_at`` ASC.
-
-        The narrow twin of :meth:`list_by_root_conversation` for pollers:
-        it never reads ``messages_json`` / ``round_snapshots_json``.
-        """
-        return await self._status_rows(
-            "WHERE root_conversation_id = ? ORDER BY created_at ASC",
-            (root_conversation_id.value,),
-            op="list_statuses_by_root_conversation",
-        )
-
-    async def _status_rows(
-        self, where: str, params: tuple[object, ...], *, op: str,
-    ) -> tuple[SubAgentStatusRow, ...]:
-        try:
-            async with self._db.connection() as conn:
-                cur = await conn.execute(
-                    "SELECT id, status, rounds, updated_at "
-                    f"FROM chat_subagent_session {where}",
-                    params,
-                )
-                rows = await cur.fetchall()
-                await cur.close()
-        except Exception as exc:  # noqa: BLE001
-            raise PersistenceError(
-                f"chat.sub_agent_session.{op}_failed",
-                f"failed to read sub-agent session status: {exc}",
-                operation=f"sub_agent_session.{op}",
-                cause=exc,
-            ) from exc
-        return tuple(
-            SubAgentStatusRow(
-                id=SubAgentSessionId.of(str(r[0])),
-                status=SubAgentSessionStatus(str(r[1])),
-                rounds=int(r[2]),
-                updated_at=datetime.fromisoformat(str(r[3])),
-            )
-            for r in rows
-        )
-
     async def get(self, session_id: SubAgentSessionId) -> SubAgentSession:
         """Return the aggregate; raise :class:`SubAgentSessionNotFoundError`."""
         session = await self.find(session_id)
@@ -843,24 +778,6 @@ class QueuedSubAgentSessionRepository:
         self, session_id: SubAgentSessionId
     ) -> SubAgentSession | None:
         return await self._inner.find(session_id)
-
-    async def find_status(
-        self, session_id: SubAgentSessionId
-    ) -> SubAgentStatusRow | None:
-        narrow = getattr(self._inner, "find_status", None)
-        if narrow is not None:
-            return await narrow(session_id)
-        session = await self._inner.find(session_id)
-        return None if session is None else _status_row(session)
-
-    async def list_statuses_by_root_conversation(
-        self, root_conversation_id: ConversationId
-    ) -> tuple[SubAgentStatusRow, ...]:
-        narrow = getattr(self._inner, "list_statuses_by_root_conversation", None)
-        if narrow is not None:
-            return await narrow(root_conversation_id)
-        sessions = await self._inner.list_by_root_conversation(root_conversation_id)
-        return tuple(_status_row(s) for s in sessions)
 
     async def delete(self, session_id: SubAgentSessionId) -> None:
         await self._inner.delete(session_id)

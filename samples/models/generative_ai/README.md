@@ -1,6 +1,6 @@
 ﻿# Generative AI Models
 
-This directory contains Python inference samples for generative AI models running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+This directory contains Python inference samples for generative AI models running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 ## Models
 

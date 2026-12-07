@@ -215,7 +215,7 @@ def run_model(model_name: str, extra_args: str = ""):
 def interactive_menu():
     """Show an interactive numbered menu and run the selected model."""
     print("\n" + "="*60)
-    print("  QAI Appbuilder – Sample Model Launcher")
+    print("  QAI AppBuilder – Sample Model Launcher")
     print("="*60)
     index_map = list_models()
 
@@ -259,7 +259,7 @@ def interactive_menu():
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Interactive launcher for QAI Appbuilder sample models.",
+        description="Interactive launcher for QAI AppBuilder sample models.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )

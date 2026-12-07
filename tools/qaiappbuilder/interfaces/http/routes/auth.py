@@ -1108,7 +1108,7 @@ _SIGNED_OUT_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Signed out — QAI Appbuilder</title>
+  <title>Signed out — QAI AppBuilder</title>
   <style>
     html, body { height: 100%; }
     body {
@@ -1166,7 +1166,7 @@ _SIGNED_OUT_HTML = """<!doctype html>
 </head>
 <body>
   <main>
-    <div class="brand">QAI Appbuilder</div>
+    <div class="brand">QAI AppBuilder</div>
     <h1>You&rsquo;ve been signed out</h1>
     <p>Sign in again to continue.</p>
     <a class="btn" href="/auth/login">Sign in again</a>

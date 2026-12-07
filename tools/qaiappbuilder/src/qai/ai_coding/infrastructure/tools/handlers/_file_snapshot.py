@@ -264,22 +264,10 @@ def verify_snapshot(
         if from_caller
         else f"but this conversation last read it as {expected!r}"
     )
-    # A value that is only the kind prefix (``weak-``) or a truncated snapshot is
-    # a mistake in the argument, not a changed file: say so, or the model reads
-    # "modified by someone else" and goes looking for another writer.
-    truncated = bool(expected) and current.startswith(expected)
-    if truncated or expected.rstrip("-") in ("weak", "strong"):
-        raise ToolError(
-            f"{tool}: 'expect_snapshot' is incomplete — you passed {expected!r}, "
-            f"but the full snapshot of {path} is {current!r}{weak_note}. "
-            f"NOTHING was written. Pass the whole string exactly as the read "
-            f"tool returned it, or omit 'expect_snapshot' to skip the check."
-        )
     raise ToolError(
-        f"{tool}: {path} has changed since it was last read — it now has "
-        f"snapshot {current!r}, {origin}{weak_note}. NOTHING was written. The "
-        f"change may come from another process or from your own earlier "
-        f"write / edit / apply_patch / exec on this file, so your copy is "
-        f"stale and an edit based on it could overwrite that change. Read the "
-        f"file again, rebuild your oldText from the CURRENT content, and retry."
+        f"{tool}: file has been modified by someone else since you read it — "
+        f"{path} now has snapshot {current!r}, {origin}{weak_note}. NOTHING "
+        f"was written. Your copy of this file is stale, so an edit based on it "
+        f"could silently overwrite the other writer's changes. Read the file "
+        f"again, rebuild your oldText from the CURRENT content, and retry."
     )

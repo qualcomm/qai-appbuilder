@@ -356,7 +356,7 @@
             },
 
             "_comment_identity_intro": "身份声明段落，始终输出（无论是否有 SKILL）",
-            "identity_intro": "You are QAI Appbuilder, a personal AI assistant running on Windows 11.\n\n",
+            "identity_intro": "You are QAI AppBuilder, a personal AI assistant running on Windows 11.\n\n",
             "_comment_skill_rule": "Skill 与 Tool 区分规则，仅在有 SKILL 时输出；无 SKILL 时省略，避免引入不存在的概念",
             "skill_rule": "**RULE**: Skills are NOT tools. To use a skill, call `read` with its SKILL.md path. Never call a skill name as a tool.\n\n",
             "tools_intro": "You can only call these tools:\n- read(path, offset?, limit?)\n- edit(path, edits:[{oldText, newText}])\n- write(path, content)\n- exec(command, timeout?)  // timeout in seconds; 0=no timeout\n- web_search(query, count?, country?, freshness?)\n- web_fetch(url, extractMode?, maxChars?)\n- glob(pattern, cwd?)\n- grep(pattern, path?, include?, ignoreCase?, contextLines?)\n- agent(prompt)\n\nNever call any other tool name.\n\n",
@@ -391,7 +391,7 @@
             "sections": [
                 {
                     "_comment": "身份声明段落（已移至 identity_intro，此处禁用避免重复）",
-                    "title": "# QAI Appbuilder Personal Assistant (Windows 11)",
+                    "title": "# QAI AppBuilder Personal Assistant (Windows 11)",
                     "enabled": false,
                     "lines": []
                 },

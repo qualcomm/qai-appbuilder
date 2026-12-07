@@ -43,7 +43,6 @@ from qai.chat.application.ports import (
 )
 from qai.platform.qgenie_user_agent import apply_qgenie_user_agent
 from qai.platform.logging import get_logger
-from qai.platform.logging.llm_request_log import log_llm_request as _log_llm_request
 
 _log = get_logger(__name__)
 
@@ -335,8 +334,7 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
             ],
             "stream": False,
             "max_tokens": self.max_tokens,
-            # temperature is not sent to cloud models (see CLOUD_UNSENT_SAMPLING_KEYS in model_param_resolver);
-            # ``self.temperature`` is kept only for configuration compatibility.
+            "temperature": self.temperature,
         }
         _log.info(
             "chat.title_generator.request",
@@ -346,9 +344,6 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
             timeout_seconds=request.timeout_seconds,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
-        )
-        _log_llm_request(
-            payload=payload, url=url, requested_model=request.model_id, kind="title"
         )
 
         try:

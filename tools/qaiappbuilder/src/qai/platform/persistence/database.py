@@ -32,7 +32,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shutil
-import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -359,23 +358,11 @@ class Database:
         """
         corrupt = False
         try:
-            started = time.perf_counter()
             async with self._raw_connect() as conn:
                 cur = await conn.execute("PRAGMA integrity_check")
                 rows = await cur.fetchall()
                 await cur.close()
             results = [row[0] for row in rows]
-            # The check reads the whole file, so start-up slows as the DB
-            # grows; record how long it took (observation only).
-            try:
-                _log.info(
-                    "database.integrity_check_timing",
-                    duration_ms=round((time.perf_counter() - started) * 1000, 1),
-                    db_bytes=self._path.stat().st_size,
-                    result="ok" if results == ["ok"] else "error",
-                )
-            except Exception:  # noqa: BLE001 — logging must not abort start-up
-                pass
             if results == ["ok"]:
                 return  # healthy — nothing to do
             # integrity_check returned one or more error rows

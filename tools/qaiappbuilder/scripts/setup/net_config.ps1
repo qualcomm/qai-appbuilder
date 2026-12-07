@@ -130,9 +130,8 @@ if (-not $proxyUrl) {
 if ($proxyUrl -and $proxyUrl -notmatch '^[a-z]+://') { $proxyUrl = "http://$proxyUrl" }
 
 # ---- environment dump (written once, before the probes) ---------------------------
-function Write-EnvDiag([string[]]$Urls, [switch]$HeaderOnly, [switch]$NoHeader) {
-    if (-not $NoHeader) { Write-Log ('=== net_config {0}  {1} ===' -f $LogMode, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) }
-    if ($HeaderOnly) { return }
+function Write-EnvDiag([string[]]$Urls) {
+    Write-Log ('=== net_config {0}  {1} ===' -f $LogMode, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
     Write-Log ('OS         : {0}  64bit={1}  arch={2}' -f [Environment]::OSVersion.VersionString, [Environment]::Is64BitOperatingSystem, $env:PROCESSOR_ARCHITECTURE)
     Write-Log ('PowerShell : {0}  CLR {1}  user={2}' -f $PSVersionTable.PSVersion, $PSVersionTable.CLRVersion, [Environment]::UserName)
     Write-Log ('TLS        : {0}' -f [Net.ServicePointManager]::SecurityProtocol)
@@ -229,12 +228,6 @@ $probeScript = {
                 $code = [int]$resp.StatusCode
                 if ($Mode -eq 'range') {
                     $log.Add("  try ${try}: HTTP $code $($resp.StatusDescription) in $($sw.ElapsedMilliseconds) ms -> does not serve files (FAIL)")
-                    $done = @{ ok = $false; ms = $sw.ElapsedMilliseconds; note = "HTTP $code"; tries = $try; detail = "HTTP $code $($resp.StatusDescription)" }
-                } elseif ($code -eq 407 -or ($code -eq 403 -and ([Uri]$Url).Host -eq 'pypi.org')) {
-                    # 407 = the proxy wants credentials, 403 from pypi.org = blocked by a proxy / firewall: the
-                    # request never reached a usable server, so the source would fail later during the downloads.
-                    # (Other 4xx still prove reachability: some probe URLs answer 403/404 at their root.)
-                    $log.Add("  try ${try}: HTTP $code $($resp.StatusDescription) in $($sw.ElapsedMilliseconds) ms -> blocked (FAIL)")
                     $done = @{ ok = $false; ms = $sw.ElapsedMilliseconds; note = "HTTP $code"; tries = $try; detail = "HTTP $code $($resp.StatusDescription)" }
                 } else {
                     $log.Add("  try ${try}: HTTP $code $($resp.StatusDescription) in $($sw.ElapsedMilliseconds) ms -> host reachable (OK)")
@@ -539,13 +532,8 @@ if (-not $NoProbe) {
     # -Need may list a group twice (_setup_env.bat builds "core,browser,browser,builder" for --builder with --with-browser): probe each group once.
     $seenGroups = @{}
     foreach ($g in ($Need -split ',')) { $g = $g.Trim(); if ($groups.ContainsKey($g) -and -not $seenGroups.ContainsKey($g)) { $seenGroups[$g] = $true; $list += $groups[$g] } }
-    # The full environment dump (system-proxy / WPAD lookup per host, DNS lookups without timeout, adapters) ran
-    # serially before every probe; it only matters for diagnosing a failure, so it now runs after one.
-    Write-EnvDiag @() -HeaderOnly
+    Write-EnvDiag @($list | ForEach-Object { $_[1] } | Where-Object { $_ }) 
     Show-Probes $list
-    if (@($list | Where-Object { $results.ContainsKey($_[0]) -and -not $results[$_[0]].ok }).Count -gt 0) {
-        Write-EnvDiag @($list | ForEach-Object { $_[1] } | Where-Object { $_ }) -NoHeader
-    }
     # Only judge a group that was actually probed (frontend-only probes).
     # github.com is not needed to pick the profile: uv comes from a PyPI wheel. It IS needed later (x64 qai_appbuilder
     # wheel, aria2c, guard); the cn profile then selects a GitHub proxy below, so a failing probe here is not fatal.
@@ -569,28 +557,6 @@ function Select-AutoProfile([bool]$OfficialOk, $OfficialMs, $CnOk, $CnMs) {
     return @{ profile = 'official'; why = 'neither the official source nor the cn mirror is reachable' }
 }
 
-# Download speed of one source: GET the first 1 MB of the same pinned wheel (ast-grep-cli 0.45.1, which setup
-# downloads anyway) for at most $Sec seconds. Returns KB/s, 0 when it failed. HEAD latency said nothing about
-# bandwidth: a user got the official source at 744 ms vs 412 ms for tuna, then ~40-64 KB/s for two hours.
-$ThroughputPath = 'packages/f9/96/5544e348c00381c7526462332dcb56ed1129de3402b0610a100fc683db84/ast_grep_cli-0.45.1-py3-none-win_amd64.whl'
-function Measure-Throughput([string]$Url, [int]$Sec = 6) {
-    $sw = [Diagnostics.Stopwatch]::StartNew(); $got = 0L
-    try {
-        $req = [Net.HttpWebRequest]::Create($Url)
-        $req.Timeout = $Sec * 1000; $req.ReadWriteTimeout = $Sec * 1000; $req.AllowAutoRedirect = $true
-        $req.UserAgent = 'qai-setup-preflight'; $req.AddRange(0, 1048575)
-        if ($proxyUrl) { $req.Proxy = New-Object Net.WebProxy($proxyUrl, $true) }
-        $res = $req.GetResponse(); $st = $res.GetResponseStream(); $buf = New-Object byte[] 65536
-        try {
-            while ($sw.Elapsed.TotalSeconds -lt $Sec) { $n = $st.Read($buf, 0, $buf.Length); if ($n -le 0) { break }; $got += $n }
-        } finally { $st.Close(); $res.Close() }
-    } catch { Write-Log ("THROUGHPUT {0}: {1}" -f $Url, $_.Exception.Message) }
-    $secs = [Math]::Max($sw.Elapsed.TotalSeconds, 0.001)
-    $kbps = [long]($got / 1KB / $secs)
-    Write-Log ("THROUGHPUT {0}: {1} bytes in {2:N1} s = {3} KB/s" -f $Url, $got, $secs, $kbps)
-    return $kbps
-}
-
 $profile = $Mirror
 if ($Mirror -eq 'auto') {
     $profile = 'official'
@@ -603,24 +569,11 @@ if ($Mirror -eq 'auto') {
         if ($results.ContainsKey('pypi.org (PyPI)')) { $offMs = [long]$results['pypi.org (PyPI)'].ms }
         if ($cnR) { $cnMs = [long]$cnR.ms }
         $pick = Select-AutoProfile $pypiOk $offMs ([bool]($cnR -and $cnR.ok)) $cnMs
-        # Both reachable and latency alone did not pick cn: decide by measured download speed (one after the
-        # other, so the two do not share the link). cn only when clearly faster (> 1.5x), official otherwise.
-        if ($pypiOk -and $cnR -and $cnR.ok -and $pick.profile -eq 'official' -and $results.ContainsKey('pypi.org (PyPI)')) {
-            Write-Host '[NET] both sources reachable - measuring download speed (up to ~12 s) ...'
-            $offKb = Measure-Throughput "https://files.pythonhosted.org/$ThroughputPath"
-            $cnKb  = Measure-Throughput "https://pypi.tuna.tsinghua.edu.cn/$ThroughputPath"
-            Write-Host "[NET]   download speed: official $offKb KB/s, cn mirror $cnKb KB/s"
-            if ($cnKb -gt 0 -and $cnKb -gt 1.5 * $offKb) {
-                $pick = @{ profile = 'cn'; why = "the cn mirror downloads faster ($cnKb vs $offKb KB/s)" }
-            } elseif ($offKb -gt 0) {
-                $pick = @{ profile = 'official'; why = "official downloads fast enough ($offKb vs $cnKb KB/s)" }
-            }
-        }
         $profile = $pick.profile
         # Always record the numbers behind the decision, so the log shows why the other profile was not picked.
         $offTxt = if (-not $results.ContainsKey('pypi.org (PyPI)')) { 'not probed' } elseif ($pypiOk) { "$offMs ms" } else { 'unreachable' }
         $cnTxt  = if (-not $cnR) { 'not probed' } elseif ($cnR.ok) { "$cnMs ms" } else { 'unreachable' }
-        $detail = "official: $offTxt, cn mirror: $cnTxt; cn is chosen when official is unreachable, > 300 ms and > 2x slower, or downloads > 1.5x slower"
+        $detail = "official: $offTxt, cn mirror: $cnTxt; cn is chosen only when official is unreachable, or > 300 ms and > 2x slower"
         Write-Host "[NET] auto: $($pick.why) -> $profile"
         Write-Host "[NET]   ($detail)"
         Write-Log "AUTO: $profile - $($pick.why) [$detail]"

@@ -85,7 +85,7 @@ hazard).
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from qai.chat.application.ports import (
@@ -190,39 +190,6 @@ def _thought_signature_required(
         if isinstance(ts, dict) and "required" in ts:
             return bool(ts.get("required"))
     return _is_vertex_gemini_family(*model_ids)
-
-
-#: Qwen models whose thinking can be switched off per request (Qwen3 hybrid thinking). The thinking-only
-#: variants (QwQ / QVQ / "...-thinking") always reason and are excluded - same split as the
-#: ``qwen_reasoner`` / ``qwen`` families in ``qai.chat.domain.model_profiles``.
-_QWEN_RE = re.compile(r"qwen", re.I)
-_QWEN_THINKING_ONLY_RE = re.compile(r"qwq|qvq|qwen.*think", re.I)
-
-
-def is_qwen_thinking_switchable(*model_ids: str | None) -> bool:
-    """True when any id names a Qwen model whose thinking can be turned off."""
-    ids = [m for m in model_ids if m]
-    return any(_QWEN_RE.search(m) for m in ids) and not any(
-        _QWEN_THINKING_ONLY_RE.search(m) for m in ids
-    )
-
-
-def _qwen_thinking_disabled(
-    model_params: dict[str, Any] | None,
-    *model_ids: str | None,
-) -> bool:
-    """True when this request must switch Qwen thinking OFF.
-
-    Only an explicit ``params.thinking.enabled: false`` (the cloud-model panel's toggle) does it; absent,
-    thinking stays on (the model's own default). Ignored for non-Qwen / thinking-only models.
-    """
-    if not is_qwen_thinking_switchable(*model_ids):
-        return False
-    if isinstance(model_params, dict):
-        th = model_params.get("thinking")
-        if isinstance(th, dict) and th.get("enabled") is False:
-            return True
-    return False
 
 
 # QGenie's dual-bucket metering lives in the platform shared kernel
@@ -433,7 +400,6 @@ class ProviderRoutingLLMStream:
         "_local_cache",
         "_query_stream_factory",
         "_family_max_tokens_overrides",
-        "_persist_model_param",
     )
 
     def __init__(
@@ -452,12 +418,7 @@ class ProviderRoutingLLMStream:
         query_stream_factory: Callable[[str], LLMStreamPort | None]
         | None = None,
         family_max_tokens_overrides: dict[str, Any] | None = None,
-        persist_model_param: Callable[[str, str, Any], Awaitable[None]] | None = None,
     ) -> None:
-        # ``(display_model_id, param_name, value)`` -> write ``params[param_name]`` onto
-        # that model's saved config. Wired at the composition root so this layer
-        # never imports model_catalog; ``None`` keeps learning in-memory only.
-        self._persist_model_param = persist_model_param
         self._default = default_stream
         self._resolver = model_resolver
         self._ids = ids
@@ -632,31 +593,6 @@ class ProviderRoutingLLMStream:
         model_params = resolved.params if isinstance(resolved.params, dict) else None
         if model_params:
             merged_extra["__model_params__"] = model_params
-            # Per-model raw body fields (cloud-model panel "extra request params"),
-            # e.g. {"reasoning_effort": "none"}; merged onto the wire body.
-            _eb = model_params.get("extra_body")
-            if isinstance(_eb, dict) and _eb:
-                merged_extra["__extra_body__"] = dict(_eb)
-        # Let the transport write a learned per-model fix back to the saved config
-        # (fire-and-forget; a failure only means it is re-learned after a restart).
-        if (
-            self._persist_model_param is not None
-            and not resolved.is_local
-            and not (model_params or {}).get("tools_reasoning_effort_none")
-        ):
-            _persist = self._persist_model_param
-            _display_id = request.model_hint or resolved.model_id
-
-            def _on_effort_none_learned(
-                _p: Any = _persist, _m: str = _display_id
-            ) -> None:
-                import asyncio as _asyncio
-
-                _asyncio.get_running_loop().create_task(
-                    _p(_m, "tools_reasoning_effort_none", True)
-                )
-
-            merged_extra["__on_effort_none_learned__"] = _on_effort_none_learned
         # Vertex AI / Google Gemini thinking models need the pre-send history
         # flatten so a turn whose prior tool_calls lack a ``thought_signature``
         # does not 400. Decide via ``_thought_signature_required`` (SIG-FLATTEN-
@@ -669,12 +605,6 @@ class ProviderRoutingLLMStream:
             model_params, resolved.model_id, resolved.api_model_id
         ):
             merged_extra["__flatten_no_signature__"] = True
-        # Qwen3 hybrid thinking switched off for this model (cloud-model panel toggle,
-        # ``params.thinking.enabled: false``): the transport sends ``enable_thinking: false``.
-        if _qwen_thinking_disabled(
-            model_params, resolved.model_id, resolved.api_model_id
-        ):
-            merged_extra["__thinking_off__"] = True
         # QGenie meters each request into one of two independent quota buckets
         # and picks the bucket from the outbound ``User-Agent`` alone. Thread
         # the user's chosen bucket so the transport can set that header.

@@ -34,10 +34,6 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const store = useChatTabsStore();
 
-/** temperature / top_p are not sent to cloud models any more (and local models ignore them): their
- *  sliders are hidden; max_tokens stays. The tab state keeps both values unchanged. */
-const SHOW_TEMPERATURE_TOP_P = false;
-
 const activeTab = computed(() => store.activeTab);
 
 const params = computed(() => activeTab.value?.modelParams ?? DEFAULT_MODEL_PARAMS);
@@ -129,10 +125,8 @@ onBeforeUnmount(() => {
         </span>
       </label>
 
-      <!-- Temperature (V1 index.html:1066-1073). Hidden: temperature is no longer sent to cloud models
-           (llm_stream CLOUD_UNSENT_SAMPLING_KEYS) and local models do not use it. Kept for parity. -->
+      <!-- Temperature (V1 index.html:1066-1073) -->
       <div
-        v-if="SHOW_TEMPERATURE_TOP_P"
         class="model-params-row"
         :style="params.useDefaults ? 'opacity:0.4;pointer-events:none' : ''"
       >
@@ -152,9 +146,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Top P (V1 index.html:1074-1081). Hidden for the same reason as temperature. -->
+      <!-- Top P (V1 index.html:1074-1081) -->
       <div
-        v-if="SHOW_TEMPERATURE_TOP_P"
         class="model-params-row"
         :style="params.useDefaults ? 'opacity:0.4;pointer-events:none' : ''"
       >

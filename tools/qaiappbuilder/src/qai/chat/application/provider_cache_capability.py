@@ -185,7 +185,7 @@ class ProviderCacheCapabilityRegistry:
         model shows ``state_before=unknown`` while the count grows, proving
         each model_hint is learned independently rather than clobbering a peer.
         """
-        _log.debug(
+        _log.info(
             "chat.diag.cache_capability_mark",
             model_hint=model_hint,
             state_before=state_before,
@@ -206,7 +206,7 @@ class ProviderCacheCapabilityRegistry:
         cache_read_tokens: int,
     ) -> None:
         """Emit a state-machine EDGE (UNKNOWN→SUPPORTS / UNKNOWN→NO_CACHE)."""
-        _log.debug(
+        _log.info(
             "chat.diag.cache_capability_transition",
             model_hint=model_hint,
             state_before=state_before,
@@ -223,7 +223,7 @@ class ProviderCacheCapabilityRegistry:
         gets a chance to establish + hit before we decide)."""
         if not model_hint:
             # unknown → assume supports → aging OFF
-            _log.debug(
+            _log.info(
                 "chat.diag.cache_capability_gate",
                 model_hint=None,
                 state=_UNKNOWN,
@@ -233,7 +233,7 @@ class ProviderCacheCapabilityRegistry:
             return False
         state = self._state.get(model_hint, _UNKNOWN)
         enabled = state == _NO_CACHE
-        _log.debug(
+        _log.info(
             "chat.diag.cache_capability_gate",
             model_hint=model_hint,
             state=state,

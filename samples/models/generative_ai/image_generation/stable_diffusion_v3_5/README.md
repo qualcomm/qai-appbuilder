@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Stable Diffusion v3.5 Medium** generates 1024×1024 images from text prompts using the MM-DiT (Multimodal Diffusion Transformer) architecture, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
+**Stable Diffusion v3.5 Medium** generates 1024×1024 images from text prompts using the MM-DiT (Multimodal Diffusion Transformer) architecture, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
 
 - **Task**: Text-to-Image Generation
 - **Output**: 1024×1024 RGB image

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""HTTP routes for ``remote_deploy`` — SSH-based remote QAI Appbuilder management.
+"""HTTP routes for ``remote_deploy`` — SSH-based remote QAI AppBuilder management.
 
 Endpoints
 ---------
@@ -341,7 +341,7 @@ def build_router(*, container: "Container") -> APIRouter:
 
     @router.post("/deploy")
     async def deploy(req: DeployRequest) -> StreamingResponse:
-        """Install and start QAI Appbuilder on a remote host (one shot).
+        """Install and start QAI AppBuilder on a remote host (one shot).
 
         Returns an SSE stream of log lines followed by a final
         ``event: done`` or ``event: error`` frame.
