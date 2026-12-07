@@ -99,6 +99,7 @@ from qai.platform.background_process.id import new_bgp_id
 from qai.platform.background_process.ports import (
     BackgroundProcessManagerPort,
     Info,
+    MAIN_AGENT_ID,
     Logs,
     ManagerError,
     Ready,
@@ -602,6 +603,50 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
                     "stop_session terminate failed id=%s", active.info.id
                 )
 
+    async def stop_owner(
+        self, session_id: str, owner_agent_id: str
+    ) -> list[Info]:
+        """Terminate the live processes ``owner_agent_id`` started in ``session_id``.
+
+        Used when an agent's loop ends: whatever it left running must not
+        outlive it. Only NON-terminal records are touched.
+
+        The ``stopping`` / ``stopped`` updates ARE published, deliberately: other
+        subscribers need them to settle (the async-job ledger frees the job's
+        concurrency slot on the terminal update; the UI card leaves "running").
+        ``silent`` only drops the final ``Deleted``. Keeping a stale notice away
+        from an owner that is gone is the notice channel's job (its mailbox is
+        closed), not a reason to hide the event from everyone else.
+
+        Returns the :class:`Info` snapshots of the processes that were stopped
+        (taken BEFORE termination, so the caller can name them in a report).
+        """
+        targets = [
+            a
+            for a in list(self._state.processes.values())
+            if a.info.session_id == session_id
+            and a.info.owner_agent_id == owner_agent_id
+            and a.info.status not in TERMINAL_STATUSES
+        ]
+        stopped: list[Info] = []
+
+        async def _stop_one(active: Active) -> Info | None:
+            snapshot = _clone_info(active.info)
+            try:
+                await self._terminate(active, remove=True, silent=True)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "stop_owner terminate failed id=%s", active.info.id
+                )
+                return None
+            return snapshot
+
+        # Concurrently: each kill may wait out a grace period, and the owner's
+        # run is held open until this returns.
+        results = await asyncio.gather(*(_stop_one(a) for a in targets))
+        stopped.extend(s for s in results if s is not None)
+        return stopped
+
     async def adopt(
         self,
         *,
@@ -610,6 +655,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
         command: str,
         cwd: str,
         description: str | None = None,
+        owner_agent_id: str = MAIN_AGENT_ID,
     ) -> Info:
         """M5 auto-background: adopt an already-running subprocess.
 
@@ -677,6 +723,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             extra_env=None,
             shell=None,
             inject_file_guard=False,
+            owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
         )
         info = Info(
             id=process_id,
@@ -695,6 +742,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             signal=None,
             output="",
             time=Time(started=now_ms, updated=now_ms, ended=None),
+            owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
         )
         active = Active(
             info=info,
@@ -1028,6 +1076,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             signal=None,
             output="",
             time=Time(started=now_ms, updated=now_ms, ended=None),
+            owner_agent_id=input.owner_agent_id,
         )
         return Active(
             info=info,

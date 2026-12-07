@@ -495,6 +495,17 @@ class Container:
             )
         except Exception:  # noqa: BLE001 — never block startup
             pass
+        # A sub-agent's background processes must not outlive it: late-bind the
+        # cleanup callback onto the agent handler (the manager is built after
+        # chat, so it cannot be passed to the constructor).
+        try:
+            _wire_subagent_process_cleanup(self.chat, self.background_process.manager)
+        except Exception:  # noqa: BLE001 — never block startup
+            from qai.platform.logging import get_logger as _gl
+
+            _gl(__name__).warning(
+                "chat.di.subagent_process_cleanup_wire_failed", exc_info=True
+            )
         # ``computer`` desktop-control platform module — wired right after
         # ``background_process`` (same phase-2 tail slot). The controller is
         # lazy (per conversation owner), so no worker subprocess spawns at
@@ -1114,7 +1125,11 @@ class _StreamingToolInvocationBridge:
         from qai.platform.logging.exec_log import ExecCallLog
 
         call_log = ExecCallLog(
-            command=command, cwd=cwd, timeout=timeout, shell=str(args.get("shell") or "auto")
+            command=command,
+            cwd=cwd,
+            timeout=timeout,
+            shell=str(args.get("shell") or "auto"),
+            agent_id=str(getattr(request, "agent_id", "") or ""),
         )
         try:
             await self._enforce_exec_guard(command=command, cwd=cwd)
@@ -1196,6 +1211,9 @@ class _StreamingToolInvocationBridge:
                     getattr(getattr(request, "tab_id", None), "value", "")
                     or ""
                 ),
+                # Which agent issued this exec ("main" or a sub-agent id): a
+                # command handed to the background manager is owned by it.
+                agent_id=str(getattr(request, "agent_id", "") or "main"),
                 call_log=call_log,
             )
         try:
@@ -1228,9 +1246,14 @@ class _StreamingToolInvocationBridge:
         # the per-turn soft-steer context from the tab-keyed registry.
         # Empty string / absent → auto-background stays off (safe default).
         tab_id_value: str = "",
+        agent_id: str = "main",
         call_log: Any = None,
     ):
         """Legacy streaming exec via ``stream_exec`` (no injected runner).
+
+        ``agent_id`` is the agent that issued this exec; it becomes the
+        ``owner_agent_id`` of the process if the command is handed to the
+        background-process manager.
 
         Runs the command un-isolated through the OS shell.  Seeded with the
         V1 ``exec`` env (PortableGit PATH + venv ``Scripts`` +
@@ -1255,6 +1278,7 @@ class _StreamingToolInvocationBridge:
         )
         from qai.ai_coding.infrastructure.tools.handlers.exec_diagnostics import (
             format_exit_diagnostics,
+            is_benign_nonzero_exit,
         )
         from qai.chat.application.ports import (
             ToolStreamChunk,
@@ -1361,6 +1385,7 @@ class _StreamingToolInvocationBridge:
         _aborted_by_user = False
         # How the process ended, for the service log (``call_log.end`` below).
         _final_exit_code: int | None = None
+        _final_benign = False
         _final_timed_out = False
         _final_error: BaseException | None = None
         # The two streams of a normal exit; empty on abort / hand-off / error, where
@@ -1445,7 +1470,10 @@ class _StreamingToolInvocationBridge:
                 elif frame.kind is ExecStreamFrameKind.STDERR:
                     if frame.data:
                         if call_log is not None:
-                            call_log.output(stderr=len(frame.data))
+                            call_log.output(
+                                stderr=len(frame.data),
+                                stderr_text=frame.data if isinstance(frame.data, str) else "",
+                            )
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDERR, text=frame.data
                         )
@@ -1491,6 +1519,7 @@ class _StreamingToolInvocationBridge:
                                 command=command,
                                 cwd=cwd or "",
                                 description=None,
+                                owner_agent_id=agent_id,
                             )
                             _adopted = True
                             _adopted_bgp_id = _info.id
@@ -1552,11 +1581,21 @@ class _StreamingToolInvocationBridge:
                     f" keeps running. Its result will be delivered to you"
                     f" automatically when it finishes — you do NOT need to"
                     f" poll for it. Handle the new message; do not report this"
-                    f" command as finished or failed, and do not re-run it."
+                    f" command as finished or failed, and do not re-run it. If"
+                    f" you are a sub-agent and your answer depends on this job's"
+                    f" result, wait for it with background_process wait before"
+                    f" you finish: a job still running when you finish is"
+                    f" stopped."
                 )
                 ok = True
             else:
-                ok = (result.exit_code == 0) and not result.timed_out
+                # A normal non-zero result (grep: no matches) is not a failure.
+                _final_benign = bool(
+                    is_benign_nonzero_exit(command, result.exit_code)
+                ) and not result.timed_out
+                ok = (
+                    result.exit_code == 0 or _final_benign
+                ) and not result.timed_out
                 _final_exit_code = result.exit_code
                 _final_timed_out = bool(result.timed_out)
                 # 2026-07-20 architectural fix: strip CLIXML from stderr ONLY.
@@ -1623,6 +1662,7 @@ class _StreamingToolInvocationBridge:
         if call_log is not None:
             call_log.end(
                 exit_code=None if _adopted or _aborted_by_user else _final_exit_code,
+                benign=_final_benign,
                 timed_out=_final_timed_out,
                 backgrounded=_adopted,
                 aborted=_aborted_by_user,
@@ -1691,6 +1731,7 @@ class _StreamingToolInvocationBridge:
         )
         from qai.ai_coding.infrastructure.tools.handlers.exec_diagnostics import (
             format_exit_diagnostics,
+            is_benign_nonzero_exit,
         )
         from qai.chat.application.ports import (
             ToolStreamChunk,
@@ -1745,7 +1786,7 @@ class _StreamingToolInvocationBridge:
                     if text:
                         stderr_collected.append(text)
                         if call_log is not None:
-                            call_log.output(stderr=len(frame.data))
+                            call_log.output(stderr=len(frame.data), stderr_text=text)
                         yield ToolStreamChunk(
                             kind=ToolStreamChunkKind.STDERR, text=text
                         )
@@ -1771,7 +1812,8 @@ class _StreamingToolInvocationBridge:
             return
 
         _code = exit_code if exit_code is not None else -1
-        ok = (_code == 0) and not timed_out
+        _benign = bool(is_benign_nonzero_exit(command, _code)) and not timed_out
+        ok = (_code == 0 or _benign) and not timed_out
         stdout_str = "".join(stdout_collected)
         stderr_str = "".join(stderr_collected)
         # Strip PowerShell CLIXML from stderr ONLY (see the docstring +
@@ -1819,7 +1861,7 @@ class _StreamingToolInvocationBridge:
             consolidated = _maybe_append_fileguard_hint(consolidated)
 
         if call_log is not None:
-            call_log.end(exit_code=_code, timed_out=timed_out)
+            call_log.end(exit_code=_code, timed_out=timed_out, benign=_benign)
         yield ToolStreamChunk(
             kind=ToolStreamChunkKind.DONE,
             result=self._store_consolidated(
@@ -1943,6 +1985,38 @@ def _compose_streaming_exec_output(
         if diag:
             parts.append(diag.lstrip("\n"))
     return "\n".join(parts)
+
+
+def _wire_subagent_process_cleanup(chat: ChatServices, manager: Any) -> None:
+    """Give the agent handler a way to stop what a sub-agent left running.
+
+    The background-process manager is built AFTER chat (see
+    ``Container._build_contexts``), so the handler cannot take it as a
+    constructor argument; this late-binds a closure instead. The chat layer
+    only ever sees ``async (conversation_id, subagent_id) -> list[str]`` — it
+    never imports ``qai.platform.background_process``.
+    """
+    from qai.platform.logging import get_logger
+
+    uc = getattr(chat, "stream_chat_use_case", None)
+    handler = getattr(uc, "_agent_event_stream", None)
+    if handler is None or not hasattr(handler, "_stop_owned_processes"):
+        # Without this a sub-agent's processes silently outlive it and a rename of
+        # the private attribute would disable the feature with no trace at all.
+        get_logger(__name__).warning(
+            "chat.di.subagent_process_cleanup_not_wired",
+            has_use_case=uc is not None,
+            has_handler=handler is not None,
+        )
+        return
+
+    async def _stop_owned(conversation_id: str, subagent_id: str) -> list[str]:
+        stopped = await manager.stop_owner(conversation_id, subagent_id)
+        return [
+            f"{info.id} ({info.description or info.command})" for info in stopped
+        ]
+
+    handler._stop_owned_processes = _stop_owned
 
 
 def _wire_streaming_exec_into_chat(

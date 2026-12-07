@@ -1801,6 +1801,12 @@ def build_chat_services(container: Container) -> ChatServices:
         max_depth_reader=_max_recursion_depth_reader,
     )
 
+    # Mailbox for notices addressed to a SUB-agent (a background process it
+    # started). Shared by the dispatcher (producer) and the sub-agent loop.
+    from qai.chat.adapters.agent_notice_inbox import AgentNoticeInbox
+
+    agent_notice_inbox = AgentNoticeInbox()
+
     agent_handler: AgentToolHandler | None = None
     try:
         agent_handler = AgentToolHandler(
@@ -2776,7 +2782,15 @@ def build_chat_services(container: Container) -> ChatServices:
         mid = doc.get("selected_model_id")
         return mid if isinstance(mid, str) and mid else None
 
+    if agent_handler is not None:
+        agent_handler._notice_inbox = agent_notice_inbox
+    else:
+        # No handler => no sub-agents run, so there is nothing to deliver to; say so
+        # rather than leaving the dispatcher's mailbox silently unread.
+        _log.warning("chat.di.agent_notice_inbox_not_wired")
     background_job_dispatcher = BackgroundJobDispatcher(
+        agent_notice_inbox=agent_notice_inbox,
+        task_ledger=task_usage_ledger,
         bus=events,
         conversations=conversations,
         coordinator=agent_session_coordinator,

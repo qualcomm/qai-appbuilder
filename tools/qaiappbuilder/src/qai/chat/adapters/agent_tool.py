@@ -148,7 +148,9 @@ from qai.chat.domain.ids import (
 from qai.chat.domain.message import Message
 from qai.chat.domain.model_profiles import get_context_limit, get_model_profile
 from qai.chat.domain.stream_frame import StreamFrame, StreamFrameType
+from qai.chat.adapters.agent_notice_inbox import format_notice_batch
 from qai.chat.application.use_cases._streaming_helpers import (
+    SYSTEM_NOTICE_WIRE_PREFIX as _SYSTEM_NOTICE_WIRE_PREFIX,
     classify_error_frame as _classify_error_frame,
     rebuild_history_wire_messages as _rebuild_history_wire_messages,
     repair_orphan_tool_messages as _repair_orphan_tool_messages,
@@ -608,6 +610,8 @@ class AgentToolHandler:
         "_abort_registry",
         "_budget_tracker",
         "_clock",
+        "_stop_owned_processes",
+        "_notice_inbox",
         "_compaction_engine",
         "_compress_threshold_ratio",
         "_compressor",
@@ -741,6 +745,18 @@ class AgentToolHandler:
         task_usage_ledger: "TaskUsageLedger | None" = None,
     ) -> None:
         self._task_ledger = task_usage_ledger
+        # Late-bound by the composition root once the background-process
+        # manager exists (it is built AFTER chat). ``async (conversation_id,
+        # subagent_id) -> list[str]`` stops the live processes that sub-agent
+        # started and returns a short label per stopped process. ``None``
+        # (legacy / unit stubs) → nothing is cleaned up, as before.
+        self._stop_owned_processes: (
+            Callable[[str, str], Awaitable[list[str]]] | None
+        ) = None
+        # Mailbox the dispatcher posts this sub-agent's background-process
+        # notices into (shared instance, wired at the composition root).
+        # ``None`` (legacy / unit stubs) -> the sub-agent receives none, as before.
+        self._notice_inbox: Any | None = None
         self._llm = llm
         self._tool_executor = tool_executor
         self._max_rounds = max_rounds
@@ -1388,6 +1404,36 @@ class AgentToolHandler:
                     self._task_ledger.end_subagent(task_id, _abort_id)
                 except Exception:  # noqa: BLE001
                     pass
+            # Whatever this sub-agent left running must not outlive it: stop the
+            # background processes it started (every exit path — normal, error,
+            # cancel). Shielded so a cancellation being unwound cannot skip it.
+            if self._stop_owned_processes is not None and _abort_id:
+                try:
+                    _stopped = await asyncio.shield(
+                        self._stop_owned_processes(
+                            request.conversation_id.value, _abort_id
+                        )
+                    )
+                    if _stopped:
+                        _log.info(
+                            "chat.agent_tool.owned_processes_stopped",
+                            subagent_id=_abort_id,
+                            count=len(_stopped),
+                            processes=_stopped,
+                        )
+                except Exception:  # noqa: BLE001 — cleanup never masks the unwind
+                    # (``CancelledError`` is a BaseException: it is deliberately
+                    # NOT swallowed here, so a cancel keeps propagating.)
+                    pass
+            # The run is over: close its mailbox AFTER the processes are stopped
+            # (their events are published asynchronously and must find it
+            # closed), so nothing is left unread, and a later resume does not
+            # start by reading a stale notice.
+            if self._notice_inbox is not None and _abort_id:
+                try:
+                    self._notice_inbox.close(_abort_id)
+                except Exception:  # noqa: BLE001 — cleanup never masks the unwind
+                    pass
             if self._abort_registry is not None and _abort_id is not None:
                 try:
                     self._abort_registry.unregister(_abort_id)
@@ -1907,6 +1953,12 @@ class AgentToolHandler:
             # whether a broadcaster is wired (previously it was gated behind the
             # broadcaster, so a registry-only wiring leaked the flag on cancel).
             broadcast["id"] = session.id.value
+            # A resumed sub-agent starts a new run: its mailbox accepts again.
+            if self._notice_inbox is not None:
+                try:
+                    self._notice_inbox.open(session.id.value)
+                except Exception:  # noqa: BLE001
+                    pass
             # Task ledger: register this run under the spawning task (a resumed
             # session starts from ZERO for this task — historical
             # ``session.usage`` is never read).
@@ -3064,6 +3116,27 @@ class AgentToolHandler:
         _last_tool_round_holder: dict[str, int] = {"round": 0}
         _empty_completion_retry_used = {"used": False}
         _no_progress_break = {"triggered": False}
+        # Background-process notices addressed to THIS sub-agent (see
+        # ``AgentNoticeInbox``) are folded into the next round by the kernel's
+        # ``inject_hook``. A finishing round is NOT held open for notices or live
+        # processes (same as Claude Code): the ``[Backgrounded]`` receipt tells a
+        # sub-agent to ``background_process wait`` when its answer depends on a
+        # job, and whatever is still running is stopped when the run ends.
+        def _own_agent_id() -> str | None:
+            return session.id.value if session is not None else None
+
+        async def _inject_own_notices(round_no: int) -> list[str]:
+            """Notices for this agent, as one ``user`` turn for the next round."""
+            box, me = self._notice_inbox, _own_agent_id()
+            if box is None or me is None:
+                return []
+            items = box.drain(me)
+            if not items:
+                return []
+            return [
+                format_notice_batch(items, prefix=_SYSTEM_NOTICE_WIRE_PREFIX)
+            ]
+
         # Per-conversation token-budget (max_budget_tokens) sub-agent state.
         # ``triggered`` flips once a completed sub-agent round pushes the PARENT
         # conversation's shared pool at/over the cap; the loop then stops before
@@ -3378,6 +3451,11 @@ class AgentToolHandler:
                 and last_tool_round > 0
                 and not _empty_completion_retry_used["used"]
                 and round_no > 1
+                # Not on the last allowed round: the kernel's ``continue`` would end
+                # its loop with no terminal event at all (an empty result).
+                and not (
+                    effective_max_rounds > 0 and round_no >= effective_max_rounds
+                )
             ):
                 _log.info(
                     "chat.subagent.empty_completion_retry",
@@ -3484,6 +3562,7 @@ class AgentToolHandler:
                 on_round_open=_on_round_open,
                 on_round_end=_on_round_end,
                 compact_hook=_compact_hook,
+                inject_hook=_inject_own_notices,
             ):
                 if isinstance(ev, KernelRoundStarted):
                     rounds_done = ev.round_no
@@ -4573,11 +4652,20 @@ class AgentToolHandler:
                 return f"[guardrail_blocked] {verdict.reason}"
 
         # Dispatch to the real tool registry.
+        # A sub-agent's tool call names the sub-agent as its owner so anything
+        # it starts (a background process) can be attributed to it and cleaned
+        # up when its loop ends. ``current_subagent_id`` is ``None`` only for
+        # a repo-less legacy/stub run; that falls back to the main-agent id.
         request = ToolInvocationRequest(
             tab_id=tab_id,
             conversation_id=conversation_id,
             tool_name=tool_name,
             arguments=arguments,
+            agent_id=(
+                current_subagent_id.value
+                if current_subagent_id is not None
+                else "main"
+            ),
         )
 
         # L3 — streaming exec (父子统一 with the takeover path): when the caller

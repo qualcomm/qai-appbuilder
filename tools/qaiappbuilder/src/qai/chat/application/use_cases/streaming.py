@@ -7129,15 +7129,19 @@ class StreamChatUseCase:
                     if m.role is not MessageRole.SYSTEM_NOTICE:
                         continue
                     src = (m.meta or {}).get(SYSTEM_NOTICE_META_SOURCE_ID)
+                    # ``source_id`` is a sub-agent id OR a background-process id:
+                    # the ledger maps both to the task that started them, so a
+                    # process's completion follow-up is booked to ITS task.
                     cand = ledger.task_for_subagent(
                         src if isinstance(src, str) else None
                     )
                     if ledger.has_task(cand):
                         task_id = cand
                         break
-                # No sub-agent match (e.g. a background-process notice):
-                # fall through to a FRESH task anchored on the notice — never
-                # glue it onto an unrelated (possibly hours-old) task.
+                # No match (a notice about something started before the ledger
+                # knew it, e.g. across a restart): fall through to a FRESH task
+                # anchored on the notice — never glue it onto an unrelated
+                # (possibly hours-old) task.
             if task_id is None:
                 task_id = user_msg.id.value
                 ledger.open_task(

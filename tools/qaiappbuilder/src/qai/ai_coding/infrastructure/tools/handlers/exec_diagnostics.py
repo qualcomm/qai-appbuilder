@@ -59,6 +59,7 @@ __all__ = [
     "build_fileguard_denial_hint",
     "command_has_explicit_redirect",
     "format_exit_diagnostics",
+    "is_benign_nonzero_exit",
     "text_has_access_denied_signal",
 ]
 
@@ -539,6 +540,69 @@ def _is_quote_stripped_inline_script(*, command: str, combined: str) -> bool:
     ) and '"<string>"' in combined
 
 
+# ---------------------------------------------------------------------------
+# Non-zero exits that are a normal RESULT, not a failure.
+# ---------------------------------------------------------------------------
+# ``grep`` exits 1 for "no match", ``git diff --exit-code`` for "differs",
+# ``robocopy`` 1..7 for "copied something". Reading those as failures made the
+# model retry a command that had worked. Only a SINGLE simple command is
+# judged: with a pipe / chain the exit code belongs to whichever part ran last,
+# and a verify command still treats any non-zero exit as a failure (it does not
+# use this).
+_SHELL_CHAIN_RE = re.compile(r"[|;&<>`\n]|\$\(")
+_GIT_DIFF_EXIT_FLAGS = ("--exit-code", "--quiet")
+# program -> (exit codes, explanation)
+_BENIGN_EXITS: dict[str, tuple[frozenset[int], str]] = {
+    "grep": (frozenset({1}), "no matches"),
+    "egrep": (frozenset({1}), "no matches"),
+    "fgrep": (frozenset({1}), "no matches"),
+    "rg": (frozenset({1}), "no matches"),
+    "findstr": (frozenset({1}), "no matches"),
+    "fc": (frozenset({1}), "the files differ"),
+    "diff": (frozenset({1}), "the files differ"),
+    "where": (frozenset({1}), "not found"),
+    "robocopy": (
+        frozenset(range(1, 8)),
+        "files were copied / differences found; robocopy only fails at 8 or above",
+    ),
+}
+
+
+def is_benign_nonzero_exit(command: str, exit_code: int | None) -> str:
+    """Why ``exit_code`` is a normal result for ``command``, or ``""`` when it is not.
+
+    Conservative: anything that is not one plain command (pipe, ``&&``, ``;``,
+    redirect, subshell) or not on the table returns ``""`` and stays a failure.
+    """
+    if not exit_code or not command:
+        return ""
+    text = command.strip()
+    # PowerShell call operator at the very start (``& 'C:\x\rg.exe' foo``).
+    if text.startswith("&") and not text.startswith("&&"):
+        text = text[1:].lstrip()
+    if not text or _SHELL_CHAIN_RE.search(text):
+        return ""
+    tokens = text.replace('"', " ").replace("'", " ").split()
+    if not tokens:
+        return ""
+    # ``& 'C:\\x\\rg.exe'`` / ``"C:\\x\\grep.exe"`` -> bare program name.
+    program = re.split(r"[\\/]", tokens[0])[-1].lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    if program == "git" and len(tokens) > 1:
+        sub = tokens[1].lower()
+        if sub == "grep":
+            return "no matches" if exit_code == 1 else ""
+        if sub == "diff" and exit_code == 1:
+            if any(flag in tokens for flag in _GIT_DIFF_EXIT_FLAGS):
+                return "the files differ"
+        return ""
+    entry = _BENIGN_EXITS.get(program)
+    if entry is None or exit_code not in entry[0]:
+        return ""
+    return entry[1]
+
+
 def format_exit_diagnostics(
     exit_code: int,
     stdout: str,
@@ -555,6 +619,13 @@ def format_exit_diagnostics(
     """
     if exit_code == 0:
         return ""
+
+    _benign = is_benign_nonzero_exit(command, exit_code)
+    if _benign:
+        return (
+            f"\n[note] exit {exit_code} here means: {_benign}. "
+            "This is a normal result, not an error — do not retry."
+        )
 
     stdout = stdout or ""
     stderr = stderr or ""

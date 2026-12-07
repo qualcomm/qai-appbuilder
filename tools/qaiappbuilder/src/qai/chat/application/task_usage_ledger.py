@@ -153,8 +153,38 @@ class TaskUsageLedger:
     def latest_task(self, conversation_id: str) -> str | None:
         return self._latest_by_conv.get(conversation_id)
 
+    def task_at(self, conversation_id: str, at_ms: int) -> str | None:
+        """The conversation's task that was in flight at ``at_ms``.
+
+        The latest task STARTED at or before that instant. For a process that
+        was only observed after it ended: by then a newer task may have opened,
+        and "the latest task now" would book the process to the wrong one.
+        """
+        best: _Task | None = None
+        for task in self._tasks.values():
+            if task.conversation_id != conversation_id or task.started_ms > at_ms:
+                continue
+            if best is None or task.started_ms >= best.started_ms:
+                best = task
+        return best.task_id if best is not None else None
+
     def task_for_subagent(self, subagent_id: str | None) -> str | None:
         return self._task_by_subagent.get(subagent_id) if subagent_id else None
+
+    def bind_process(self, process_id: str | None, task_id: str | None) -> bool:
+        """Remember which task a background process was started for.
+
+        A process's completion notice later opens a follow-up turn; that turn
+        looks the task up here (:meth:`task_for_subagent` reads the same map,
+        keyed by the notice's source id) so it is booked to the ORIGINAL task
+        instead of opening a new one. First binding wins.
+        """
+        if not process_id or not self.has_task(task_id):
+            return False
+        if process_id in self._task_by_subagent:
+            return False
+        self._task_by_subagent[process_id] = task_id  # type: ignore[assignment]
+        return True
 
     def begin_subagent(
         self, task_id: str | None, subagent_id: str, name: str | None

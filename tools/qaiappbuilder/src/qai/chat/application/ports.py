@@ -740,6 +740,12 @@ class ToolInvocationRequest:
     conversation_id: ConversationId
     tool_name: str
     arguments: dict[str, Any]
+    # Which agent is making this call: ``"main"`` for the conversation's main
+    # agent, the sub-agent id for a sub-agent. The tab and conversation ids
+    # are SHARED by the main agent and all its sub-agents, so a tool that
+    # creates something with a lifetime (a background process) cannot tell
+    # who owns it without this. Tail-appended with a default (§3.1).
+    agent_id: str = "main"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

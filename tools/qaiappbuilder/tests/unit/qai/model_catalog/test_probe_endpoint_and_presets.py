@@ -47,13 +47,16 @@ def test_presets_are_well_formed_and_have_no_models() -> None:
         assert "aff=" not in p.api_key_url and "utm_" not in p.api_key_url
 
 
-def test_qgenie_preset_matches_quota_provider_id() -> None:
+def test_qgenie_is_not_a_built_in_preset() -> None:
+    # QGenie is an internal provider: it is saved by the first-launch flow / the
+    # user, so it is deliberately NOT offered in the public preset list. The quota
+    # reader still reads the saved provider under this id.
     from qai.model_catalog.application.use_cases.get_qgenie_quota import (
         QGENIE_PROVIDER_ID,
     )
 
-    p = {x.id: x for x in PROVIDER_PRESETS}[QGENIE_PROVIDER_ID]
-    assert p.base_url == "https://qgenie-api.qualcomm.com/v1"
+    assert QGENIE_PROVIDER_ID == "qgenie"
+    assert QGENIE_PROVIDER_ID not in {x.id for x in PROVIDER_PRESETS}
 
 
 def test_probe_passes_trimmed_url_and_key_through() -> None:

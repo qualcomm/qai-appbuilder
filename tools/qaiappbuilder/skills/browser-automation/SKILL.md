@@ -53,6 +53,25 @@ Prefer `web_search` to find pages. Use `browser` when you must *interact*.
    `close` only detaches — stop the browser via the `background_process` that
    started it.
 
+## The `tab` object inside `code`
+
+`tab` is a small page-side facade, **not Playwright**. It has ONLY:
+`url()`, `title()`, `query(sel)` (returns the element's *name string*, not an
+element), `text(sel?)`, `click(sel)`, `fill(sel, value)`, `type(sel, value)`,
+`check(sel)`, `observe()` (array of `{id, role, tag, name}`).
+
+These do **not** exist inside `code` and fail with `... is not a function`:
+`evaluate`, `locator`, `aria_snapshot`, `extract`, `wait_for_*`, `screenshot`,
+and chaining such as `tab.query(...).click()` or `tab.observe().then(...)`. Use
+the matching `op=` call (`op="aria_snapshot"`, `op="extract"`, ...) instead, or
+plain DOM (`document.querySelector(...)`) in `code`.
+
+- `observe()` re-numbers `ref/eN` on every call. After the page changes (a click
+  that re-renders), call it again before reusing a ref.
+- `text/<x>` matches the first element whose *textContent* contains `<x>`. A
+  cell whose accessible name comes from `aria-label` has no such text: select it
+  with `[aria-label="..."]` or a fresh `ref/eN`.
+
 ## Selectors
 
 CSS by default, plus: `text/<substring>`, `xpath/<expr>`, `aria/<name>`, and
