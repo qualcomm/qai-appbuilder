@@ -1034,6 +1034,10 @@ async def _dispatch_exec(
             # Windows: don't flash a console window for the child (no-op on
             # POSIX). stdout/stderr are still captured via the pipes above.
             creationflags=no_window_creationflags(),
+            # POSIX: lead a new session / process group so Stop / timeout can
+            # kill the whole subtree, not just the shell. See
+            # ``qai.platform.process.tree_kill``.
+            start_new_session=sys.platform != "win32",
         )
     except FileNotFoundError as e:
         raise ToolError(f"exec: shell binary not found: {e}") from e

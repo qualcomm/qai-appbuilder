@@ -34,6 +34,7 @@ import asyncio
 import codecs
 import enum
 import logging
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -308,6 +309,10 @@ async def _stream_impl(
             # Windows: don't flash a console window for the child (no-op on
             # POSIX). stdout/stderr are still captured via the pipes above.
             creationflags=no_window_creationflags(),
+            # POSIX: lead a new session / process group so Stop / timeout can
+            # kill the whole subtree (``bash -c "python x.py"``), not just the
+            # shell. See ``qai.platform.process.tree_kill``.
+            start_new_session=sys.platform != "win32",
         )
     else:
         proc = await asyncio.create_subprocess_shell(
@@ -320,6 +325,10 @@ async def _stream_impl(
             # Windows: don't flash a console window for the child (no-op on
             # POSIX). stdout/stderr are still captured via the pipes above.
             creationflags=no_window_creationflags(),
+            # POSIX: lead a new session / process group so Stop / timeout can
+            # kill the whole subtree (``bash -c "python x.py"``), not just the
+            # shell. See ``qai.platform.process.tree_kill``.
+            start_new_session=sys.platform != "win32",
         )
 
     # M5 (chat path): notify the outer bridge about the fresh proc IMMEDIATELY
