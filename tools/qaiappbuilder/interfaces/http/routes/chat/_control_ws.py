@@ -747,6 +747,14 @@ async def _handle_stop_frame(
     result = await container.chat.stop_chat_use_case.execute(
         StopChatInput(tab_id=TabId.of(tab_id_raw), reason=reason),
     )
+    if result.aborted:
+        # Same as REST: flag the run in the broadcaster so attached viewers
+        # (and the "running sessions" list) see the stop immediately, instead
+        # of only after the turn notices the abort Event at its next check.
+        container.chat.chat_stream_broadcaster.mark_aborted(
+            TabId.of(tab_id_raw),
+            reason=reason,
+        )
     logger.info(
         "chat.control.stop",
         tab_id=tab_id_raw,

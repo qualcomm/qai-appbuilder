@@ -253,6 +253,13 @@ from qai.platform.time import Clock
 
 _log = get_logger(__name__)
 
+# How long the parallel tool round waits for its cancelled drain tasks to
+# unwind after Stop / an outer cancel. A tool that swallows CancelledError (or
+# whose cleanup hangs) must not keep the round, and so the whole turn, from
+# ending: after this grace period we log and move on, leaving the shielded
+# gather task to finish (or not) in the background.
+_PARALLEL_CANCEL_GRACE_S = 5.0
+
 
 @contextlib.asynccontextmanager
 async def _null_async_ctx() -> "AsyncIterator[None]":
@@ -15170,7 +15177,19 @@ class StreamChatUseCase:
             if not gather_task.done():
                 gather_task.cancel()
                 try:
-                    await gather_task
+                    # Bounded: a tool that ignores the cancel must not wedge
+                    # Stop. ``shield`` keeps the timeout from re-cancelling
+                    # the gather task; it keeps unwinding on its own.
+                    await asyncio.wait_for(
+                        asyncio.shield(gather_task),
+                        timeout=_PARALLEL_CANCEL_GRACE_S,
+                    )
+                except TimeoutError:
+                    _log.warning(
+                        "chat.parallel_tools_cancel_timeout",
+                        grace_s=_PARALLEL_CANCEL_GRACE_S,
+                        calls=n,
+                    )
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
 
