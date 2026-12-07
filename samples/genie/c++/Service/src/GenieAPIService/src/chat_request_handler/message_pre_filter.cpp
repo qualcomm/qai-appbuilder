@@ -378,7 +378,6 @@ const char kRawIdxKey[] = "__genie_raw_idx";
 
 struct EvictionState {
     const void* model = nullptr;
-    size_t raw_size = 0;
     size_t boundary = 0;
     size_t prefix_hash = 0;
     std::vector<size_t> dropped;
@@ -408,7 +407,7 @@ bool LookupEvictionState(const std::string& key, const void* model, const json& 
     const EvictionState& st = it->second;
     if (st.model != model) {
         invalid_reason = "model_switch";
-    } else if (raw.size() < st.raw_size || st.boundary > raw.size()) {
+    } else if (st.boundary > raw.size()) {
         invalid_reason = "message_shrink";
     } else if (HashRawPrefix(raw, st.boundary) != st.prefix_hash) {
         invalid_reason = "fingerprint_change";
@@ -814,7 +813,7 @@ bool MessagePreFilter::GetDroppedRawIndices(const std::string& evict_key, const 
     if (it == g_eviction_states.end())
         return false;
     const EvictionState& st = it->second;
-    if (raw_messages.size() < st.raw_size || st.boundary > raw_messages.size())
+    if (st.boundary > raw_messages.size())
         return false;
     if (HashRawPrefix(raw_messages, st.boundary) != st.prefix_hash)
         return false;
@@ -3062,7 +3061,6 @@ nlohmann::ordered_json MessagePreFilter::PreFilterMessages(
         }
         EvictionState next_state;
         next_state.model = handle.get();
-        next_state.raw_size = msg.size();
         for (size_t i = 0; i < present.size(); ++i) {
             if (!present[i]) next_state.dropped.push_back(i);
         }
