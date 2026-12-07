@@ -46,8 +46,8 @@ from ..async_runner import (
     poll_qsc_async,
     wait_for_job,
 )
-from ..config import ASYNC_MAX_WAIT, ASYNC_POLL_INTERVAL
-from ..qsc_client import QSCClient, QSCError, get_client
+from ..config import ASYNC_MAX_WAIT, ASYNC_POLL_INTERVAL, SEARCH_STALL_S
+from ..qsc_client import QSCClient, QSCError, QSCNotFoundError, get_client
 from .st_skills import SkillResult, _err, _handle_qsc_error, _short
 
 
@@ -434,8 +434,11 @@ def search_cr_in_build(
     Arguments:
         cr_ids   : list of CR numbers (at most 20)
         build_id : the target build ID
-        wait     : the extension tool forces True; scripts may opt into background mode.
-                   Cooperative 1800 s worker budget + 30 s wait grace; not an infinite wait.
+        wait     : the extension tool forces True; scripts may opt into background mode
+                   (one job, cooperative 1800 s budget).
+                   With wait the batch gets SEARCH_STALL_S (180 s). If QSC still says Pending,
+                   each CR is looked up on its own (in parallel, same budget); CRs still Pending
+                   then are reported as Stuck with their requestId. About 6-7 minutes at worst.
 
     Shape of data.result when done:
         {
@@ -462,57 +465,10 @@ def search_cr_in_build(
     ids = [int(x) for x in cr_ids]
     description = f"Is each of {len(ids)} CR(s) in build {_short(build_id)}"
 
-    def _submit():
-        return c.post(
-            "/chipSoftware/changeRequests/search",
-            body={
-                "softwareItemType": "ProductBuild",
-                "softwareItem": build_id,
-                "changeRequestIds": ids,
-            },
-        )
-
-    job_id = poll_qsc_async(
-        client=c,
-        submit_fn=_submit,
-        status_path_fn=lambda rid: f"/chipSoftware/changeRequests/search/{rid}",
-        result_path_fn=lambda rid: f"/chipSoftware/changeRequests/search/{rid}",
-        description=description,
-        kind="search_cr",
-        build_id=build_id,
-        poll_interval=max(30, ASYNC_POLL_INTERVAL),
-        max_wait=SEARCH_MAX_WAIT_S,
-    )
-
     if wait:
-        final = wait_for_job(job_id, timeout=SEARCH_MAX_WAIT_S + 30)
-        if final is None:
-            return _err("CR search timed out waiting for its final result. Check QPM by hand.")
-        if not final.ok:
-            return final
-        result_data = final.data.get("result", {})
-        conclusion = _interpret_cr_search_result(result_data)
+        return _search_and_wait(c, ids, build_id, description)
 
-        # -- Persist the verdicts in the ledger -----------------------------------
-        try:
-            from .. import ledger as _ledger
-
-            batch = _search_ledger_batch(result_data, build_id)
-            if batch:
-                _ledger.upsert_batch(batch, source="search_cr_in_build", job_id=job_id)
-        except Exception as exc:  # noqa: BLE001 - a ledger write failure must not affect the main flow
-            log.warning("ledger write failed: %s", type(exc).__name__)
-
-        return SkillResult(
-            ok=True,
-            data=final.data,
-            message=(f"CR inclusion check finished (target build: {build_id}):\n" + conclusion)
-            + (
-                f"\n[truncated] {result_data.get('truncation_reason')}"
-                if result_data.get("truncated")
-                else ""
-            ),
-        )
+    job_id = _start_search(c, ids, build_id, description, max_wait=SEARCH_MAX_WAIT_S)
 
     return SkillResult(
         ok=True,
@@ -527,6 +483,173 @@ def search_cr_in_build(
             f"[!] Note: this endpoint may need a special permission; if it fails, check the job "
             f"state."
         ),
+    )
+
+
+def _start_search(
+    c: QSCClient, ids: list[int], build_id: str, description: str, *, max_wait: float
+) -> str:
+    """Submit one cr search job and poll it in the background; returns the job id."""
+
+    def _submit():
+        try:
+            return c.post(
+                "/chipSoftware/changeRequests/search",
+                body={
+                    "softwareItemType": "ProductBuild",
+                    "softwareItem": build_id,
+                    "changeRequestIds": ids,
+                },
+            )
+        except QSCNotFoundError as e:
+            # The search path itself exists; a 404 here means QSC does not know the build.
+            raise QSCNotFoundError(
+                f"Build {build_id!r} was not found in QSC; check the build string.",
+                status_code=e.status_code,
+                body=e.body,
+            ) from e
+
+    return poll_qsc_async(
+        client=c,
+        submit_fn=_submit,
+        status_path_fn=lambda rid: f"/chipSoftware/changeRequests/search/{rid}",
+        result_path_fn=lambda rid: f"/chipSoftware/changeRequests/search/{rid}",
+        description=description,
+        kind="search_cr",
+        build_id=build_id,
+        poll_interval=max(30, ASYNC_POLL_INTERVAL),
+        max_wait=max_wait,
+    )
+
+
+def _stalled_request_id(result: SkillResult | None) -> str | None:
+    """The requestId ("" if unknown) of a search that never finished; None for other outcomes."""
+    if result is None:
+        return ""
+    data = getattr(result, "data", None)
+    data = data if isinstance(data, dict) else {}
+    # Only a job QSC itself kept answering as not-finished counts as stuck; one whose polls
+    # all failed until the deadline is a failure and keeps its own message.
+    if not result.ok and data.get("timed_out") and data.get("last_status"):
+        return str(data.get("request_id") or "")
+    return None
+
+
+def _write_search_ledger(result_data: dict, build_id: str, job_id: str) -> None:
+    try:
+        from .. import ledger as _ledger
+
+        batch = _search_ledger_batch(result_data, build_id)
+        if batch:
+            _ledger.upsert_batch(batch, source="search_cr_in_build", job_id=job_id)
+    except Exception as exc:  # noqa: BLE001 - a ledger write failure must not affect the main flow
+        log.warning("ledger write failed: %s", type(exc).__name__)
+
+
+def _stuck_line(cid: int, request_id: str) -> str:
+    rid = f"requestId {request_id}; " if request_id else ""
+    return (
+        f"  [stuck] CR {cid} [Stuck] -> QSC did not finish this lookup (still Pending after "
+        f"{SEARCH_STALL_S} s); {rid}check it on the QPM web page or retry later. "
+        "Report it as stuck: it is neither Fixed nor Not Fixed."
+    )
+
+
+def _search_and_wait(
+    c: QSCClient, ids: list[int], build_id: str, description: str
+) -> SkillResult:
+    """Look the batch up; if QSC leaves it Pending, look each CR up on its own.
+
+    Some CR x build pairs never leave Pending on QSC, and one of them keeps its whole batch
+    Pending. So the batch gets SEARCH_STALL_S; if it is still Pending then, every CR is
+    submitted separately (polled in parallel) with the same budget. CRs that finish get their
+    normal verdict (and ledger entry); the ones still Pending are reported as Stuck with their
+    requestId and are never written to the ledger.
+    """
+    job_id = _start_search(c, ids, build_id, description, max_wait=SEARCH_STALL_S)
+    final = wait_for_job(job_id, timeout=SEARCH_STALL_S + 30)
+    if final is not None and final.ok:
+        result_data = final.data.get("result", {})
+        _write_search_ledger(result_data, build_id, job_id)
+        return SkillResult(
+            ok=True,
+            data=final.data,
+            message=(
+                f"CR inclusion check finished (target build: {build_id}):\n"
+                + _interpret_cr_search_result(result_data)
+            )
+            + (
+                f"\n[truncated] {result_data.get('truncation_reason')}"
+                if result_data.get("truncated")
+                else ""
+            ),
+        )
+
+    stalled = _stalled_request_id(final)
+    if stalled is None:
+        return final  # a real failure (submit error, Failed state, unload): report it as is
+    if len(ids) == 1:
+        return SkillResult(
+            ok=False,
+            data={"stuck": {ids[0]: stalled}},
+            message=(
+                f"CR inclusion check did not finish (target build: {build_id}):\n"
+                + _stuck_line(ids[0], stalled)
+            ),
+        )
+
+    # The batch is stuck: one CR per job, all polled in parallel.
+    log.warning(
+        "cr search batch of %d stuck in Pending after %ss; looking each CR up on its own",
+        len(ids),
+        SEARCH_STALL_S,
+    )
+    jobs = {
+        cid: _start_search(
+            c, [cid], build_id, f"Is CR {cid} in build {_short(build_id)}",
+            max_wait=SEARCH_STALL_S,
+        )
+        for cid in ids
+    }
+    rows: list[dict] = []
+    incomplete: list[int] = []
+    stuck: dict[int, str] = {}
+    failed: dict[int, str] = {}
+    for cid, jid in jobs.items():
+        single = wait_for_job(jid, timeout=SEARCH_STALL_S + 30)
+        if single is not None and single.ok:
+            data = single.data.get("result", {})
+            if data.get("truncated") or data.get("incomplete"):
+                incomplete.append(cid)
+            else:
+                rows.extend(data.get("changeRequests") or data.get("data") or [])
+            continue
+        rid = _stalled_request_id(single)
+        if rid is not None:
+            stuck[cid] = rid
+        else:
+            failed[cid] = single.message if single is not None else "no result"
+
+    merged = {"data": rows}
+    if rows:
+        _write_search_ledger(merged, build_id, job_id)
+    lines = [f"CR inclusion check finished (target build: {build_id}):"]
+    if rows:
+        lines.append(_interpret_cr_search_result(merged))
+    lines += [_stuck_line(cid, rid) for cid, rid in stuck.items()]
+    lines += [
+        f"  [?] CR {cid} [Unknown] -> the result came back incomplete; check it by hand."
+        for cid in incomplete
+    ]
+    lines += [f"  [error] CR {cid} -> lookup failed: {msg}" for cid, msg in failed.items()]
+    lines.append(
+        f"Note: QSC left the whole batch Pending for {SEARCH_STALL_S} s, so each CR was looked "
+        "up on its own."
+    )
+    return SkillResult(
+        ok=bool(rows),
+        data={"result": merged, "stuck": stuck, "failed": failed, "incomplete": incomplete},
+        message="\n".join(lines),
     )
 
 

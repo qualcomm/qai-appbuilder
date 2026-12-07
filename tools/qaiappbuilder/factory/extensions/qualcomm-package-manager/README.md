@@ -162,11 +162,15 @@ it is not a guaranteed hard wall-clock cutoff.
 
 For `search_cr`, the extension entry point **forces `wait=True`**, even for aliases or a
 model-supplied `wait=false`. The worker polls internally at intervals of **at least 30 seconds**
-and reuses the completion response (no extra results GET). Its search-only budget is 1800 seconds;
-the tool's finite wait adds 30 seconds of grace. Delta / knownIssues retain their 600-second
-background budget. Search never returns an intermediate job id for the LLM to poll with
-`check_job`: it returns the final answer, an API failure, a timeout with manual fallback, or
-an extension-unload/disable error. This is not an infinite wait. Host Stop/cancel can interrupt
+and reuses the completion response (no extra results GET). Some CR × build pairs never leave
+`Pending` on QSC, and one such CR keeps its whole batch `Pending`. So the batch gets **180 seconds**
+(`SEARCH_STALL_S`); if QSC still says `Pending`, every CR is submitted on its own (polled in
+parallel, same budget). CRs that finish get their normal verdict and ledger entry; CRs still
+`Pending` are reported as **`Stuck`** with their requestId and are never written to the ledger.
+Worst case is about 6-7 minutes. A single failed poll (e.g. a gateway 502) no longer fails the
+job; three in a row do. Delta / knownIssues retain their 600-second background budget. Search
+never returns an intermediate job id for the LLM to poll with `check_job`: it returns the final
+answer (possibly with Stuck CRs), an API failure, or an extension-unload/disable error. This is not an infinite wait. Host Stop/cancel can interrupt
 the tool await; Python worker threads and in-flight HTTP calls are not forcibly killed and may
 continue until the cooperative deadline or extension unload. Host repeated-tool safeguards
 remain enabled.
