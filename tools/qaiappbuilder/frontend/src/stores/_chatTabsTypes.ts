@@ -914,6 +914,8 @@ export interface PendingQuestionItem {
   readonly header?: string;
   readonly options: PendingQuestionOption[];
   readonly multiple: boolean;
+  /** True = the user may leave this question unanswered. */
+  readonly optional?: boolean;
 }
 
 export interface PendingQuestion {

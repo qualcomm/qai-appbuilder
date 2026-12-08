@@ -206,6 +206,7 @@ const isLastPage = computed(() => page.value >= total.value - 1);
  *  only an image is not blocked from advancing / submitting). */
 const currentHasAnswer = computed(
   () =>
+    currentQuestion.value?.optional === true ||
     answerForQuestion(page.value).trim() !== "" ||
     images.imagesFor(page.value).length > 0,
 );
