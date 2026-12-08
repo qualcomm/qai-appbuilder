@@ -26,7 +26,7 @@ from typing import Any
 
 from qai.ext import ActionCall, ActionResult, ExtensionContext, RouteRequest, RouteResponse, ToolCall
 
-from . import config, confirm_gate, drafts, file_dialog, log, messages, ops, payload
+from . import config, confirm_gate, drafts, file_dialog, log, messages, ops, payload, quota
 from .errors import CaseError
 
 _SECRET_USER = "case_username"
@@ -46,17 +46,30 @@ _QUERY_DESCRIPTION = (
 
 _DRAFT_DESCRIPTION = (
     "Save a case draft on THIS computer (nothing is sent). The draft may be INCOMPLETE: save "
-    "what is known and leave the rest out; the user fills in the remaining fields in the "
-    "Review & submit form, which has dropdowns for project, category, priority and case type. "
-    "Do NOT interview the user in the chat for those. mode='new': `fields` may hold subject, "
-    "description, ContactEmail, AMSSDMSSBuildID, CustomerTrackingNumber and, only when the "
+    "what is known and leave the rest out; the user completes it in the Review & submit form, "
+    "which has dropdowns for project, category, priority and case type, and OPENS BY ITSELF on "
+    "this draft once it is saved: do not ask the user for missing values first (no `question` "
+    "popup), save at once. REQUIRED for a case: subject, "
+    "description, CustomerProjectId, ProblemArea1/2/3, priority, CaseType, ContactEmail "
+    "(a real address, never 'unknown'), AMSSDMSSBuildID and CustomerTrackingNumber (the "
+    "extension fills that one in itself: leave it out, never ask for it or invent it, pass it "
+    "only when the user gave a real number); never "
+    "suggest a required value may be left blank. Check a contact e-mail with "
+    "case_query contacts before saving it. project_type is 'wireless-device' only for a "
+    "Wireless Device project (Hawi/SM8975 device projects are); otherwise 'other'; ask if "
+    "unsure, do not guess. mode='new': `fields` may hold subject, "
+    "description, ContactEmail, AMSSDMSSBuildID and, only when the "
     "user clearly stated them, CustomerProjectId, ProblemArea1/2/3, priority, CaseType, "
     "FieldTest, TelAFReleaseID, TestCase; project_type ('wireless-device' or 'other') only if "
-    "known. mode='existing': case_number, comment (with contact_email) and/or attachments. "
+    "known. mode='existing': case_number, comment (with contact_email) and/or attachments (an "
+    "existing-case draft opens the same window). "
     "attachments = absolute paths of files the user chose, each optionally {path, purpose}. "
     "Never fill in an example, a default or a guess: an empty field is correct. The result "
-    "lists `missing` fields. Tell the user the draft is saved and to open Review & submit to "
-    "complete and confirm it; you cannot submit it. Pass draft_id to replace a draft."
+    "lists `missing` fields. Tell the user the draft is saved and the Review & submit window has "
+    "opened for them to complete and confirm it; you cannot submit it. ALWAYS pass the draft_id returned by the "
+    "previous save when you add to or change that draft (otherwise a second draft is created); "
+    "set new_draft=true only when the user really wants another, separate draft. A project id "
+    "or problem area that is not one of the account's real choices is rejected."
 )
 
 _QUERY_SCHEMA = {
@@ -79,7 +92,14 @@ _DRAFT_SCHEMA = {
         "comment": {"type": "string", "description": "At most 4000 characters."},
         "contact_email": {"type": "string"},
         "attachments": {"type": "array", "items": {"type": ["string", "object"]}},
-        "draft_id": {"type": "string"},
+        "draft_id": {
+            "type": "string",
+            "description": "The id returned by the previous save. REQUIRED when updating a draft.",
+        },
+        "new_draft": {
+            "type": "boolean",
+            "description": "True only to force a separate new draft with the same subject.",
+        },
     },
     "required": ["mode"],
 }
@@ -125,7 +145,11 @@ def _text_error(exc: CaseError, lang: str) -> str:
 def _register_routes(ctx: ExtensionContext) -> None:
     def status(_req: RouteRequest) -> dict[str, Any]:
         # whether credentials are saved, never the credentials themselves
-        return {"credentials_set": config.credentials_ok(), "username": config.read_username()}
+        return {
+            "credentials_set": config.credentials_ok(),
+            "username": config.read_username(),
+            "quota": quota.snapshot(),
+        }
 
     def save_credentials(req: RouteRequest) -> Any:
         body = _body(req)
@@ -352,6 +376,37 @@ def test_connection(call: ActionCall) -> ActionResult:
     return ActionResult(message=text, ok=True)
 
 
+# /case [submit|guide|settings|help]: the panel each word opens (the ids registered in web/index.js)
+_CASE_PANELS = {"": "submit", "submit": "submit", "guide": "guide", "settings": "settings"}
+_CASE_USAGE = (
+    "/case            Open Review & submit (your case drafts)\n"
+    "/case guide      Open Get started\n"
+    "/case settings   Open Settings (the Case API account)\n"
+    "/case help       Show this text\n"
+    "After the panel opens this tab is in Case Manager mode: just describe the problem and the "
+    "assistant prepares a draft for you to check."
+)
+
+
+def open_case(call: ActionCall) -> ActionResult:
+    """``/case [submit|guide|settings|help]``: select Case Manager and open one panel.
+
+    Selecting it (done by the app for ``open_panel``) also adds this extension's prompt to the
+    turns that follow. Nothing here touches the Case API; the argument is only compared.
+    """
+    lang = messages.pick(call.lang)
+    arg = call.arg.strip().lower()
+    if arg in ("help", "?"):
+        return ActionResult(message=messages.t(lang, _CASE_USAGE))
+    panel = _CASE_PANELS.get(arg)
+    if panel is None:
+        # do not echo free text back at length; the usage list is the useful part
+        shown = arg[:40]
+        text = messages.t(lang, "Unknown option: {arg}", arg=shown)
+        return ActionResult(message=f"{text}\n{messages.t(lang, _CASE_USAGE)}", ok=False)
+    return ActionResult(open_panel=panel)
+
+
 def activate(ctx: ExtensionContext) -> None:
     log.use(ctx.logger)
 
@@ -384,17 +439,38 @@ def activate(ctx: ExtensionContext) -> None:
     def case_save_draft(call: ToolCall) -> str:
         args = dict(call.arguments)
         draft_id = str(args.pop("draft_id", "") or "")
+        new_draft = bool(args.pop("new_draft", False))
+        reused = False
         try:
+            ops.check_choices(args.get("fields"))
+            if not draft_id and not new_draft and args.get("mode") == "new":
+                fields = args.get("fields")
+                subject = fields.get("subject") or fields.get("Subject") if isinstance(fields, dict) else ""
+                draft_id = ops.find_reusable(str(subject or ""))
+                reused = bool(draft_id)
             draft = drafts.save(args, draft_id)
         except CaseError as exc:
-            return f"ERROR: {exc}"
+            # a value that is wrong (not an e-mail address, a bad type ...) is refused, not stored:
+            # the assistant must tell the user and ask again, never retry with a made-up value
+            return (
+                f"ERROR: {exc} The draft was NOT saved. Tell the user what is wrong and ask "
+                "for a corrected value with the `question` tool; never make a value up."
+            )
         log.info("draft saved mode=%s missing=%d", draft["mode"], len(draft["missing"]))
         gaps = ", ".join(draft["missing"]) or "none"
+        note = (
+            "An earlier draft with the same subject was UPDATED, not duplicated. "
+            if reused
+            else ""
+        )
         return (
-            f"Draft saved (id {draft['id']}). Nothing has been sent. Still to fill in by the "
-            f"user in the form: {gaps}. Tell the user to open Review & submit to complete the "
-            "draft (dropdowns are provided) and confirm there; do not ask for those fields in "
-            "the chat, and you cannot submit it."
+            f"{note}Draft saved.\ndraft_id: {draft['id']}\n"
+            "Pass this draft_id on EVERY later save of this draft; without it a new draft is created. "
+            f"Nothing has been sent. Still missing: {gaps}. "
+            "The Review & submit window opens by itself on this draft: do not ask the user for the "
+            "missing values; tell them what is still empty and that they complete it there "
+            "(if closed: the button under the input box or /case), then Check and Confirm. "
+            "You cannot submit it."
         )
 
     ctx.register_tool(
@@ -405,4 +481,5 @@ def activate(ctx: ExtensionContext) -> None:
     )
     _register_routes(ctx)
     ctx.register_action("test_connection", test_connection)
+    ctx.register_action("open_case", open_case)
     log.info("activated version=%s", ctx.version)

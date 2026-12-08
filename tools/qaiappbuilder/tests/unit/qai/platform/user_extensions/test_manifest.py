@@ -226,3 +226,37 @@ def test_load_manifest_errors(tmp_path: Path) -> None:
     (ext / "extension.json").write_text("[]", encoding="utf-8")
     with pytest.raises(ManifestError, match="must be a JSON object"):
         load_manifest(ext)
+
+
+# ---- a tool that opens one of the extension's panels (tools[].opens_panel) --------------------
+
+
+def _tool(**extra: Any) -> dict[str, Any]:
+    return {"name": "demo_echo", "group": "edit", **extra}
+
+
+def test_a_tool_may_declare_the_panel_it_opens() -> None:
+    m = _parse(
+        manifest(
+            entry="main.py",
+            tools=[_tool(opens_panel="submit", opens_panel_key="draft_id")],
+        )
+    )
+    (decl,) = m.tools
+    assert (decl.opens_panel, decl.opens_panel_key) == ("submit", "draft_id")
+    (plain,) = _parse(manifest(entry="main.py", tools=[tool_decl("demo_echo")])).tools
+    assert (plain.opens_panel, plain.opens_panel_key) == ("", "")
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ({"opens_panel": "Bad Panel"}, r"opens_panel must be a panel id"),
+        ({"opens_panel": 3}, r"opens_panel must be a panel id"),
+        ({"opens_panel": "submit", "opens_panel_key": "Draft-Id"}, r"opens_panel_key"),
+        ({"opens_panel_key": "draft_id"}, r"opens_panel_key needs opens_panel"),
+    ],
+)
+def test_a_bad_panel_declaration_is_refused(extra: dict[str, Any], message: str) -> None:
+    with pytest.raises(ManifestError, match=message):
+        _parse(manifest(entry="main.py", tools=[_tool(**extra)]))

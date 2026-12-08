@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -248,14 +249,14 @@ def _route(w, method: str, path: str, body: Any = None, query: dict | None = Non
     return asyncio.run(call_handler(handler, req))
 
 
-def _action(w, action_id: str, lang: str = "") -> Any:
+def _action(w, action_id: str, lang: str = "", arg: str = "") -> Any:
     """Run an action the way the host does: look up its declaration + handler, validate, call."""
     from qai.platform.user_extensions import run_action
 
     found = w.host.action_handler(NAME, action_id)
     assert found is not None, "action not registered: " + action_id
     decl, handler = found
-    return asyncio.run(run_action(decl, handler, {}, lang=lang))
+    return asyncio.run(run_action(decl, handler, {}, lang=lang, arg=arg))
 
 
 def _fields(**over: str) -> dict[str, str]:
@@ -270,6 +271,7 @@ def _fields(**over: str) -> dict[str, str]:
         "CaseType": "Bug/Issue",
         "ContactEmail": EMAIL,
         "AMSSDMSSBuildID": "BUILD.1.0",
+        "CustomerTrackingNumber": "TRK-1",
     }
     base.update(over)
     return base
@@ -292,8 +294,18 @@ def _save_new(w, **over) -> str:
             )
         )
     )
-    assert out.startswith("Draft saved"), out
-    return out.split("id ")[1].split(")")[0]
+    assert "Draft saved" in out, out
+    return _draft_id(out)
+
+
+def _draft_id(out: str) -> str:
+    return out.split("draft_id: ")[1].split()[0]
+
+
+def _tool_save(w, **args) -> str:
+    handler = w.sink.handler_for("case_save_draft")
+    call = SimpleNamespace(arguments=args, conversation_id="c", tab_id="t")
+    return asyncio.run(handler(call))
 
 
 def _call_tool(w, name: str, **args: Any) -> str:
@@ -350,7 +362,7 @@ def test_unknown_intent_cannot_be_used_to_write(world) -> None:
 def test_saving_a_draft_sends_nothing(world) -> None:
     _creds(world)
     _save_new(world)
-    assert world.api.calls == []
+    assert world.api.writes() == []
 
 
 # -- drafts are validated locally ---------------------------------------------------------------
@@ -361,8 +373,11 @@ def test_saving_accepts_an_incomplete_draft_and_reports_what_is_missing(world) -
         world, "case_save_draft", mode="new", fields={"subject": "x", "description": "d"}
     )
     assert out.startswith("Draft saved") and "CustomerProjectId" in out
-    assert "project_type" in out and "do not ask for those fields in the chat" in out
-    draft_id = out.split("id ")[1].split(")")[0]
+    assert "project_type" in out
+    # the form opens by itself: the assistant is told NOT to ask for the gaps, and not to submit
+    assert "opens by itself" in out and "do not ask the user" in out
+    assert "`question`" not in out and "You cannot submit it" in out
+    draft_id = _draft_id(out)
     found = _route(world, "GET", f"drafts/{draft_id}")
     assert found["fields"] == {"subject": "x", "description": "d"}
     assert {"CustomerProjectId", "priority", "CaseType", "ContactEmail"} <= set(found["missing"])
@@ -384,6 +399,53 @@ def test_saving_still_rejects_wrong_values(world) -> None:
     assert "digit" in h(mode="existing", case_number="12-3", comment="c")
 
 
+def test_a_refused_value_tells_the_assistant_to_ask_again_not_to_invent(world) -> None:
+    out = _call_tool(
+        world,
+        "case_save_draft",
+        mode="new",
+        project_type="other",
+        fields={"subject": "s", "ContactEmail": "aaaa"},
+    )
+    assert out.startswith("ERROR") and "NOT saved" in out
+    assert "`question` tool" in out and "never make a value up" in out
+    assert list((world.tmp / "extensions-data").rglob("drafts/*.json")) == [], "nothing was stored"
+
+
+def test_the_skill_marks_every_required_field_as_required(world) -> None:
+    """A required field must never look optional to the assistant ("unknown: leave blank")."""
+    pay = sys.modules[f"{world.prefix}.payload"]
+    text = _skill_text()
+    rows = {ln.split("|")[1].strip(): ln for ln in text.splitlines() if ln.startswith("| ") and "|" in ln[2:]}
+    for label in ("软件 Build ID", "客户跟踪号", "联系人邮箱"):
+        assert "**必填**" in rows[label], f"{label} is not marked required"
+    for label in ("FieldTest、TelAFReleaseID、TestCase",):
+        assert "可留空" in rows[label]
+    # the list of required fields in the skill covers what the code requires
+    named = text.split("**必填项**：", 1)[1].split("。", 1)[0]
+    # each field the code requires is covered by one entry of the skill's list
+    covered = {
+        "subject": "标题",
+        "description": "描述",
+        "CustomerProjectId": "客户项目",
+        "ProblemArea1": "问题分类",
+        "ProblemArea2": "问题分类",
+        "ProblemArea3": "问题分类",
+        "priority": "优先级",
+        "CaseType": "Case 类型",
+        "ContactEmail": "联系人邮箱",
+        "AMSSDMSSBuildID": "Build ID",
+        "CustomerTrackingNumber": "客户跟踪号",
+    }
+    assert set(covered) == set(pay.REQUIRED), "a required field is not listed in this test"
+    for field, token in covered.items():
+        assert token in named, f"the skill's required list lacks {token} ({field})"
+    # no wording that invites leaving a required field blank
+    assert "未知可留空" not in text.replace("不要写“未知可留空”", "")
+    desc = sys.modules[world.prefix]._DRAFT_DESCRIPTION
+    assert "REQUIRED for a case" in desc and "never 'unknown'" in desc
+
+
 def test_check_is_where_the_strict_validation_happens(world) -> None:
     _creds(world)
     h = lambda **a: _call_tool(world, "case_save_draft", **a)  # noqa: E731
@@ -392,11 +454,101 @@ def test_check_is_where_the_strict_validation_happens(world) -> None:
         ({"subject": "x"}, "Missing required fields"),
         (_fields(CaseType="Whatever"), "documented value"),
         (_fields(AMSSDMSSBuildID="b" * 76), "75"),
+        # (a missing tracking number is filled in on save when there is an account)
     ]:
-        draft_id = h(**base, fields=fields).split("id ")[1].split(")")[0]
+        draft_id = _draft_id(h(**base, fields=fields))
         out = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
         assert not out["ready"] and expected in out["message"]
     assert world.api.writes() == []
+
+
+def _skill_text() -> str:
+    return (EXT / "skills" / "case-create" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_the_skill_text_agrees_with_the_rules_in_the_code(world) -> None:
+    """The skill is written by hand, so what it tells the assistant must match what the code
+    enforces: a value the skill offers but the code rejects (or the reverse) fails here."""
+    pay = sys.modules[f"{world.prefix}.payload"]
+    text = _skill_text()
+    # every case type and every priority the dialog offers is named in the skill
+    for value in (*pay.CASE_TYPE_CHOICES, *pay.PRIORITY_CHOICES):
+        assert f"`{value}`" in text, f"the skill does not mention {value}"
+    # and every one the skill names in backticks as a type or priority is a value the code accepts
+    accepted = pay.CASE_TYPES | pay.PRIORITIES
+    row = lambda key: next(ln for ln in text.splitlines() if ln.startswith(f"| {key}"))  # noqa: E731
+    for key in ("优先级", "Case 类型"):
+        named = set(re.findall(r"`([^`]+)`", row(key)))
+        assert named and named <= accepted, f"{key}: {sorted(named - accepted)}"
+    # the required text fields the skill collects are required by the code, and nothing else is
+    assert "CustomerTrackingNumber" in pay.REQUIRED and "客户跟踪号 | **必填**" in text
+    assert "75" in text and "4000" in text, "the Build ID and comment limits are stated"
+    for optional in sorted(pay.OPTIONAL):
+        assert optional in text, f"the conditional field {optional} is not explained"
+    assert pay.COMMENT_MAX == 4000
+    # the project types the skill names are the ones the code knows
+    for kind in pay.PROJECT_TYPES:
+        assert kind in text
+    # the tools and intents it tells the assistant to use exist
+    ops = sys.modules[f"{world.prefix}.ops"]
+    for intent in re.findall(r"`(projects|problem_areas|contacts|list_cases|get_case|receipts)`", text):
+        assert intent in ops.QUERY_INTENTS
+    for intent in ops.QUERY_INTENTS:
+        assert intent in text, f"the skill never uses the intent {intent}"
+    assert "case_query" in text and "case_save_draft" in text
+
+
+def test_the_skill_has_no_way_to_write_to_the_service(world) -> None:
+    """Only SKILL.md is shipped: no script that could talk to the Case API behind the dialog."""
+    folder = EXT / "skills" / "case-create"
+    assert [p.name for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts] == [
+        "SKILL.md"
+    ]
+    text = _skill_text()
+    for banned in ("--submit", "QC_CASE_PASSWORD", "QC_CASE_USERNAME", "case_api.py"):
+        assert banned not in text
+    # it never tells the assistant it can submit or that the user's password is needed
+    assert "不能提交" in text and "不要向用户要密码" in text
+
+
+def test_the_case_create_skill_is_found_and_its_id_is_free(world) -> None:
+    root = [r for r in world.host.skill_roots() if r.extension == NAME]
+    assert root and "case-create" in root[0].skill_ids
+    # the id may not collide with a skill of the app itself
+    app_skills = {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()}
+    assert "case-create" not in app_skills
+    text = (EXT / "skills" / "case-create" / "SKILL.md").read_text(encoding="utf-8")
+    assert text.startswith("---\nname: case-create\n"), "the name is the directory name"
+    assert "case_save_draft" in text and "question" in text
+
+
+def test_the_case_command_opens_the_panels_and_explains_itself(world) -> None:
+    assert _action(world, "open_case").open_panel == "submit"
+    assert _action(world, "open_case", arg="submit").open_panel == "submit"
+    assert _action(world, "open_case", arg=" Guide ").open_panel == "guide"
+    assert _action(world, "open_case", arg="settings").open_panel == "settings"
+    # the panels it names really exist in the front-end module
+    source = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    for panel in ("submit", "guide", "settings"):
+        assert f'id: "{panel}"' in source
+    helped = _action(world, "open_case", lang="zh-CN", arg="help")
+    assert helped.ok and not helped.open_panel and "/case settings" in helped.message
+    assert "打开" in helped.message, "the usage follows the language"
+    bad = _action(world, "open_case", lang="zh-CN", arg="x" * 100 + "!")
+    assert bad.ok is False and not bad.open_panel
+    assert "x" * 41 not in bad.message, "free text is not echoed at length"
+    # it is a slash command, not a button, and the command is declared for the app
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    assert "case" in json.dumps(entry)
+
+
+def test_a_draft_without_a_tracking_number_reports_it_as_missing_when_there_is_no_account(
+    world,
+) -> None:
+    # with an account the extension fills it in (see the tests below); without one nothing can be
+    fields = {k: v for k, v in _fields().items() if k != "CustomerTrackingNumber"}
+    out = _call_tool(world, "case_save_draft", mode="new", project_type="other", fields=fields)
+    assert "CustomerTrackingNumber" in out
 
 
 def test_conditional_fields_are_reported_for_wireless_device(world) -> None:
@@ -415,7 +567,7 @@ def test_conditional_fields_are_reported_for_wireless_device(world) -> None:
         project_type="other",
         fields=_fields(ProblemArea1="Modem Software"),
     )
-    assert "FieldTest" not in out and "Still to fill in by the user in the form: none" in out
+    assert "FieldTest" not in out and "Still missing: none" in out
 
 
 def test_existing_case_draft_reports_what_it_lacks(world) -> None:
@@ -425,7 +577,7 @@ def test_existing_case_draft_reports_what_it_lacks(world) -> None:
     out = h(mode="existing", case_number="00012345", comment="c")
     assert "contact_email" in out
     out = h(mode="existing", case_number="00012345", comment="c", contact_email=EMAIL)
-    assert "Still to fill in by the user in the form: none" in out
+    assert "Still missing: none" in out
 
 
 # -- the form's routes ----------------------------------------------------------------------------
@@ -630,7 +782,7 @@ def test_an_update_to_an_existing_case_leaves_no_draft(world) -> None:
         contact_email=EMAIL,
         attachments=[str(world.attach)],
     )
-    draft_id = out.split("id ")[1].split(")")[0]
+    draft_id = _draft_id(out)
     r = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
     done = _route(world, "POST", "write/confirm", {"token": r["token"]})
     assert done["ok"] and done["draft_deleted"] is True and done["case_number"] == "00012345"
@@ -654,7 +806,7 @@ def test_a_failed_update_keeps_the_draft_with_only_what_is_left_to_do(world) -> 
         contact_email=EMAIL,
         attachments=[str(world.attach)],
     )
-    draft_id = out.split("id ")[1].split(")")[0]
+    draft_id = _draft_id(out)
     r = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
     done = _route(world, "POST", "write/confirm", {"token": r["token"]})
     assert not done["ok"] and not done["draft_deleted"] and "FAILED" in done["message"]
@@ -682,7 +834,7 @@ def test_the_list_tells_a_new_case_draft_from_a_leftover_update(world) -> None:
         comment="Will not go.",
         contact_email=EMAIL,
     )
-    update_id = out.split("id ")[1].split(")")[0]
+    update_id = _draft_id(out)
     kinds = {d["id"]: d for d in _route(world, "GET", "drafts")["drafts"]}
     assert kinds[new_id]["mode"] == "new" and kinds[new_id]["target_case"] == ""
     assert kinds[update_id]["mode"] == "existing"
@@ -702,7 +854,7 @@ def test_a_failed_comment_keeps_the_draft_untouched(world) -> None:
         comment="Will not go.",
         contact_email=EMAIL,
     )
-    draft_id = out.split("id ")[1].split(")")[0]
+    draft_id = _draft_id(out)
     r = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
     done = _route(world, "POST", "write/confirm", {"token": r["token"]})
     assert not done["ok"] and not done["draft_deleted"]
@@ -725,6 +877,85 @@ def test_a_name_identifies_a_draft_and_survives_the_assistant_resaving_it(world)
         world, "POST", "drafts/save", {"mode": "new", "label": "x" * 61, "lang": "zh-CN"}
     )
     assert not too_long["ok"] and "最多 60 个字符" in too_long["message"]
+
+
+def test_saving_a_draft_opens_the_review_form_through_the_manifest(world) -> None:
+    # the chat front end opens the panel from this declaration and the `draft_id:` line of the result
+    (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
+    assert entry["tool_panels"] == [{"tool": "case_save_draft", "panel": "submit", "key": "draft_id"}]
+    out = _tool_save(world, mode="new", fields={"subject": "Opens the form"})
+    line = [ln for ln in out.splitlines() if ln.startswith("draft_id: ")]
+    assert len(line) == 1 and re.fullmatch(r"draft_id: [0-9a-f]{32}", line[0])
+    assert 'panel.id === "submit"' not in out and "EVERY later save" in out
+    web = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    assert 'id: "submit"' in web, "the panel the manifest names must exist"
+    assert "props.draft_id" in web, "and it must open the draft it is given"
+
+
+def test_a_failed_save_gives_the_front_end_nothing_to_open(world) -> None:
+    out = _tool_save(world, mode="new", fields={"subject": "X", "ContactEmail": "aaaa"})
+    assert out.startswith("ERROR") and "draft_id: " not in out
+
+
+def test_a_second_save_without_the_id_updates_the_same_draft(world) -> None:
+    first = _tool_save(world, mode="new", fields={"subject": "Same problem"})
+    second = _tool_save(
+        world, mode="new", fields={"subject": "  same   PROBLEM ", "AMSSDMSSBuildID": "B1"}
+    )
+    assert _draft_id(first) == _draft_id(second) and "UPDATED" in second
+    assert len(list((world.tmp / "extensions-data" / NAME / "drafts").glob("*.json"))) == 1
+    other = _tool_save(world, mode="new", new_draft=True, fields={"subject": "Same problem"})
+    assert _draft_id(other) != _draft_id(first), "new_draft forces a separate draft"
+    different = _tool_save(world, mode="new", fields={"subject": "Another problem"})
+    assert _draft_id(different) not in (_draft_id(first), _draft_id(other))
+
+
+def test_an_old_or_submitted_draft_is_not_reused(world) -> None:
+    _creds(world)
+    first = _save_new(world)
+    path = world.tmp / "extensions-data" / NAME / "drafts" / f"{first}.json"
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    again = _tool_save(world, mode="new", fields={"subject": "Reboot after resume"})
+    assert _draft_id(again) != first, "older than the reuse window"
+    os.utime(path, None)
+    r = _route(world, "POST", "write/prepare", {"draft_id": first})
+    _route(world, "POST", "write/confirm", {"token": r["token"]})
+    after = _tool_save(world, mode="new", fields={"subject": "Reboot after resume"})
+    assert _draft_id(after) not in (first, _draft_id(again)) or "UPDATED" in after
+    assert _draft_id(after) != first, "a submitted draft is never reused"
+
+
+def test_a_made_up_project_or_problem_area_is_refused(world) -> None:
+    _creds(world)
+    bad_project = _tool_save(
+        world, mode="new", fields={"subject": "X", "CustomerProjectId": "qcs"}
+    )
+    assert bad_project.startswith("ERROR") and "NOT saved" in bad_project
+    bad_area = _tool_save(
+        world,
+        mode="new",
+        fields={"subject": "X", "CustomerProjectId": PROJECT, "ProblemArea1": "PA1"},
+    )
+    assert bad_area.startswith("ERROR") and "ProblemArea1" in bad_area
+    mismatch = _tool_save(
+        world,
+        mode="new",
+        fields={"subject": "X", "ProblemArea1": "Audio", "ProblemArea2": "Nope"},
+    )
+    assert mismatch.startswith("ERROR") and "ProblemArea2" in mismatch
+    good = _tool_save(
+        world,
+        mode="new",
+        fields={
+            "subject": "Good",
+            "CustomerProjectId": PROJECT,
+            "ProblemArea1": "Audio",
+            "ProblemArea2": "Driver",
+            "ProblemArea3": "Crash",
+        },
+    )
+    assert "Draft saved" in good
 
 
 def test_the_form_cannot_write_to_the_service(world) -> None:
@@ -824,23 +1055,217 @@ def test_case_is_kept_when_read_back_or_attachment_fails(world) -> None:
     assert len([c for c in world.api.writes() if c["path"].endswith("/cases")]) == 1
 
 
-def test_check_stops_on_invalid_routing_or_duplicate_tracking(world) -> None:
-    _creds(world)
-    bad = _save_new(world, CustomerProjectId="NOPE")
-    out = _route(world, "POST", "write/prepare", {"draft_id": bad})
-    assert not out["ready"] and "not an active project" in out["message"]
-    world.api.respond_cases = None
-    original = world.api._route
+def _seen_uploads(world) -> tuple[list[str], list[str]]:
+    """(starts, content types) of the uploads the fake service has seen."""
+    starts = [
+        c
+        for c in world.api.writes()
+        if c["method"] == "POST" and c["path"].endswith("/attachments")
+    ]
+    puts = [c for c in world.api.calls if c["method"] == "PUT" and "amazonaws" in c["url"]]
+    return starts, [p["headers"].get("content-type", "") for p in puts]
 
-    def with_dup(method, path, body):
+
+def test_the_upload_type_follows_the_file_extension(world) -> None:
+    ops = sys.modules[f"{world.prefix}.ops"]
+    assert ops.content_type_for("a.LOG") == "text/plain"
+    assert ops.content_type_for("x.zip") == "application/zip"
+    assert ops.content_type_for("x.json") == "application/json"
+    assert ops.content_type_for("dump.bin") == "application/octet-stream"
+    assert ops.content_type_for("noext") == "application/octet-stream"
+    _creds(world)
+    out = _call_tool(
+        world,
+        "case_save_draft",
+        mode="existing",
+        case_number="00012345",
+        comment="c",
+        contact_email=EMAIL,
+        attachments=[str(world.attach)],  # logs.zip
+    )
+    r = _route(world, "POST", "write/prepare", {"draft_id": _draft_id(out)})
+    assert _route(world, "POST", "write/confirm", {"token": r["token"]})["ok"]
+    assert _seen_uploads(world)[1] == ["application/zip"]
+
+
+def test_an_attachment_that_is_on_storage_is_only_attached_the_next_time(world) -> None:
+    """The file reached storage but the last step failed: trying again must not send it again."""
+    _creds(world)
+
+    def update_draft() -> str:
+        out = _call_tool(
+            world,
+            "case_save_draft",
+            mode="existing",
+            case_number="00012345",
+            attachments=[str(world.attach)],
+        )
+        return _draft_id(out)
+
+    world.api.fail[("PUT", "/cases/00012345/attachments")] = 500
+    first = _route(world, "POST", "write/prepare", {"draft_id": update_draft()})
+    out = _route(world, "POST", "write/confirm", {"token": first["token"]})
+    assert not out["ok"] and "FAILED" in out["message"]
+    starts, types = _seen_uploads(world)
+    assert len(starts) == 1 and len(types) == 1, "the file went to storage once"
+
+    world.api.fail.clear()
+    second = _route(world, "POST", "write/prepare", {"draft_id": update_draft()})
+    out = _route(world, "POST", "write/confirm", {"token": second["token"]})
+    assert out["ok"], out["message"]
+    assert "already uploaded" in out["message"] and "attached" in out["message"]
+    starts, types = _seen_uploads(world)
+    assert len(starts) == 1 and len(types) == 1, "no second start and no second upload"
+    finishes = [c for c in world.api.writes() if c["method"] == "PUT" and c["path"].endswith("/attachments")]
+    assert len(finishes) == 2 and finishes[0]["body"] == finishes[1]["body"], "the same FileKey"
+
+    # once attached the earlier attempt is settled: a third try uploads normally again
+    third = _route(world, "POST", "write/prepare", {"draft_id": update_draft()})
+    assert _route(world, "POST", "write/confirm", {"token": third["token"]})["ok"]
+    starts, types = _seen_uploads(world)
+    assert len(starts) == 2 and len(types) == 2
+
+
+def test_an_old_stranded_upload_is_not_resumed(world) -> None:
+    """Storage drops an unattached file after 24 hours, so an old key is not reused."""
+    _creds(world)
+    world.api.fail[("PUT", "/cases/00012345/attachments")] = 500
+    out = _call_tool(
+        world, "case_save_draft", mode="existing", case_number="00012345", attachments=[str(world.attach)]
+    )
+    draft_id = _draft_id(out)
+    r = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
+    assert not _route(world, "POST", "write/confirm", {"token": r["token"]})["ok"]
+    receipts = list(next(world.tmp.rglob("receipts")).glob(f"{draft_id}-upload*.json"))
+    assert len(receipts) == 1
+    old = time.time() - 25 * 3600
+    os.utime(receipts[0], (old, old))
+    world.api.fail.clear()
+    r = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
+    out = _route(world, "POST", "write/confirm", {"token": r["token"]})
+    assert out["ok"] and "already uploaded" not in out["message"]
+    assert len(_seen_uploads(world)[0]) == 2, "a fresh upload was started"
+
+
+def test_check_stops_on_invalid_routing(world) -> None:
+    _creds(world)
+    # the assistant's tool refuses a made-up project; the dialog's own save does not, so Check is
+    # still the last line of defence
+    saved = _route(
+        world,
+        "POST",
+        "drafts/save",
+        {"mode": "new", "project_type": "other", "fields": _fields(CustomerProjectId="NOPE")},
+    )
+    out = _route(world, "POST", "write/prepare", {"draft_id": saved["draft"]["id"]})
+    assert not out["ready"] and "not an active project" in out["message"]
+
+
+def test_check_does_not_search_for_a_duplicate_tracking_number(world) -> None:
+    _creds(world)
+    original = world.api._route
+    seen: list[str] = []
+
+    def spy(method, path, body):
+        seen.append(f"{method} {path}")
         if path.endswith("/cases") and method == "GET":
             return world.api.respond([{"CaseNumber": "00000009", "CustomerTrackingNumber": "T-1"}])
         return original(method, path, body)
 
-    world.api._route = with_dup
-    dup = _save_new(world, CustomerTrackingNumber="T-1")
-    out = _route(world, "POST", "write/prepare", {"draft_id": dup})
-    assert not out["ready"] and "00000009" in out["message"]
+    world.api._route = spy
+    draft = _save_new(world, CustomerTrackingNumber="T-1")
+    out = _route(world, "POST", "write/prepare", {"draft_id": draft})
+    assert out["ready"], out
+    assert not [s for s in seen if s.startswith("GET") and s.endswith("/cases")]
+
+
+def test_the_dialog_has_no_find_existing_cases_route_any_more(world) -> None:
+    manifest = json.loads((EXT / "extension.json").read_text(encoding="utf-8"))
+    assert "cases/find" not in {r["path"] for r in manifest["routes"]}
+    assert not hasattr(sys.modules[f"{world.prefix}.ops"], "find_by_tracking")
+    web = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    assert "cases/find" not in web and "case-find-tracking" not in web
+    # the assistant can still look a tracking number up, on request
+    assert "tracking_number" in sys.modules[world.prefix]._QUERY_DESCRIPTION
+
+
+# -- the customer tracking number is filled in by the extension ----------------------------------
+
+STAMP = re.compile(r"^svc-account_\d{17}$")
+
+
+def _no_tracking(**over) -> dict:
+    return {k: v for k, v in _fields(**over).items() if k != "CustomerTrackingNumber"}
+
+
+def test_a_new_draft_without_a_tracking_number_gets_user_and_time(world) -> None:
+    _creds(world)
+    out = _tool_save(world, mode="new", project_type="other", fields=_no_tracking())
+    draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
+    assert STAMP.match(draft["fields"]["CustomerTrackingNumber"]), draft["fields"]
+    assert "CustomerTrackingNumber" not in draft["missing"]
+    # the form's own save does the same
+    saved = _route(
+        world, "POST", "drafts/save", {"mode": "new", "project_type": "other", "fields": {}}
+    )
+    assert STAMP.match(saved["draft"]["fields"]["CustomerTrackingNumber"])
+
+
+def test_the_time_part_is_the_local_time_of_the_save(world) -> None:
+    _creds(world)
+    drafts_mod = sys.modules[f"{world.prefix}.drafts"]
+    whole = time.mktime((2026, 12, 8, 14, 5, 9, 0, 0, -1))
+    # milliseconds are part of it, and short ones are zero-padded (0.25 s and 0.005 s are exact)
+    assert drafts_mod.default_tracking_number(whole + 0.25) == "svc-account_20261208140509250"
+    assert drafts_mod.default_tracking_number(whole) == "svc-account_20261208140509000"
+    assert drafts_mod.default_tracking_number(whole + 0.5).endswith("500")
+    # two saves a millisecond apart do not collide
+    assert drafts_mod.default_tracking_number(whole + 0.25) != drafts_mod.default_tracking_number(
+        whole + 0.251
+    )
+
+
+def test_a_value_the_user_typed_is_never_replaced(world) -> None:
+    _creds(world)
+    out = _tool_save(world, mode="new", fields=_fields(CustomerTrackingNumber="JIRA-123"))
+    draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
+    assert draft["fields"]["CustomerTrackingNumber"] == "JIRA-123"
+
+
+def test_a_re_save_keeps_the_number_the_draft_already_has(world) -> None:
+    _creds(world)
+    first = _tool_save(world, mode="new", fields=_no_tracking())
+    draft_id = _draft_id(first)
+    number = _route(world, "GET", f"drafts/{draft_id}")["fields"]["CustomerTrackingNumber"]
+    # the assistant saves again with the id and without the number: it must not change
+    _tool_save(world, mode="new", draft_id=draft_id, fields=_no_tracking(subject="Changed"))
+    again = _route(world, "GET", f"drafts/{draft_id}")
+    assert again["fields"]["CustomerTrackingNumber"] == number
+    assert again["fields"]["subject"] == "Changed"
+    # and the user editing the number in the form changes it
+    edited = _route(
+        world,
+        "POST",
+        "drafts/save",
+        {"id": draft_id, "mode": "new", "fields": _fields(CustomerTrackingNumber="MY-1")},
+    )
+    assert edited["draft"]["fields"]["CustomerTrackingNumber"] == "MY-1"
+
+
+def test_without_an_account_nothing_is_made_up(world) -> None:
+    out = _tool_save(world, mode="new", project_type="other", fields=_no_tracking())
+    draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
+    assert "CustomerTrackingNumber" not in draft["fields"]
+    assert "CustomerTrackingNumber" in draft["missing"]
+
+
+def test_an_existing_case_draft_gets_no_tracking_number(world) -> None:
+    _creds(world)
+    out = _tool_save(
+        world, mode="existing", case_number="00012345", comment="hi", contact_email=EMAIL
+    )
+    draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
+    assert "CustomerTrackingNumber" not in json.dumps(draft)
 
 
 def test_comment_and_attachment_to_an_existing_case(world) -> None:
@@ -854,7 +1279,7 @@ def test_comment_and_attachment_to_an_existing_case(world) -> None:
         contact_email=EMAIL,
         attachments=[str(world.attach)],
     )
-    draft_id = out.split("id ")[1].split(")")[0]
+    draft_id = _draft_id(out)
     r = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
     assert r["ready"] and "Update case 00012345" in r["operation"]
     done = _route(world, "POST", "write/confirm", {"token": r["token"]})
@@ -946,7 +1371,7 @@ def test_validation_errors_are_translated_with_their_values(world) -> None:
 
 def test_tools_keep_answering_the_model_in_english(world) -> None:
     out = _call_tool(world, "case_save_draft", mode="x")
-    assert out == "ERROR: mode must be 'new' or 'existing'."
+    assert out.startswith("ERROR: mode must be 'new' or 'existing'. The draft was NOT saved.")
     out = _call_tool(world, "case_query", intent="projects")
     assert "not configured" in out and "未" not in out
 
@@ -989,10 +1414,13 @@ def test_every_message_has_both_chinese_translations(world) -> None:
         "The account lacks the API role or access to the project.",
         "Quota exceeded: stop and follow the server's recovery guidance.",
         "Check the server state before writing again.",
-        "The outcome is UNKNOWN: check the case on the server before trying again.",
+        "The outcome is UNKNOWN: the case may already exist. Look it up (ask the assistant to "
+        "search by the customer tracking number) before trying again.",
         "Nothing was created or changed.",
-        "Checked: project, problem area combination, contact, tracking number.",
+        "Checked: project, problem area combination, contact.",
         "Checked: the case exists and the contact is active.",
+        "Unknown option: {arg}",
+        sys.modules[world.prefix]._CASE_USAGE,
     }
     gate = sys.modules[f"{world.prefix}.confirm_gate"]
     used |= set(gate._REFUSALS.values())
@@ -1234,7 +1662,9 @@ def test_unconfigured_account_gives_a_clear_error(world) -> None:
 
 
 def test_credentials_route_is_write_only_and_applies_live(world) -> None:
-    assert _route(world, "GET", "status") == {"credentials_set": False, "username": ""}
+    status = _route(world, "GET", "status")
+    assert status.pop("quota")["level"] == "unknown"  # nothing was read yet
+    assert status == {"credentials_set": False, "username": ""}
     r = _route(world, "POST", "credentials", {"username": USER, "password": PASSWORD})
     assert r == {"credentials_set": True, "username": USER}
     assert PASSWORD not in json.dumps(_route(world, "GET", "status"))
@@ -1266,6 +1696,50 @@ def test_test_connection_shows_what_the_service_said_on_a_500(world) -> None:
     assert "T-9" in out.message
     assert "before writing" not in out.message, "a read must not talk about writes"
     assert PASSWORD not in out.message
+
+
+def test_the_remaining_calls_are_remembered_and_shown_in_status(world) -> None:
+    _creds(world)
+    assert _route(world, "GET", "status")["quota"]["level"] == "unknown"
+    _action(world, "test_connection")  # one read: the response carries RemainingAPICalls
+    q = _route(world, "GET", "status")["quota"]
+    assert q["remaining"] == 450 and q["level"] == "ok" and q["age_seconds"] is not None
+
+
+def test_a_response_without_the_count_keeps_the_last_one(world) -> None:
+    quota = sys.modules[f"{world.prefix}.quota"]
+    quota.record(40)
+    quota.record(None)  # a response that has no count must not erase what we know
+    quota.record(True)
+    quota.record(-3)
+    snap = quota.snapshot()
+    assert snap["remaining"] == 40 and snap["level"] == "low"
+
+
+def test_a_429_is_remembered_until_a_newer_count_arrives(world) -> None:
+    _creds(world)
+    quota = sys.modules[f"{world.prefix}.quota"]
+    quota.record(10)
+
+    def limited(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url, 429, "x", {"Retry-After": "3600"}, io.BytesIO(b"{}")
+        )
+
+    sys.modules[f"{world.prefix}.net"].open_url = limited
+    assert _action(world, "test_connection").ok is False
+    snap = _route(world, "GET", "status")["quota"]
+    assert snap["level"] == "limited" and snap["retry_after"] == "3600"
+    quota.record(500)  # a later successful response clears it
+    assert quota.snapshot()["level"] == "ok"
+
+
+def test_an_old_count_is_shown_as_unknown(world) -> None:
+    quota = sys.modules[f"{world.prefix}.quota"]
+    quota.record(100)
+    later = time.time() + 25 * 3600
+    assert quota.snapshot(later)["level"] == "unknown"
+    assert quota.snapshot(later)["remaining"] is None
 
 
 def test_non_json_error_body_is_shown_as_a_short_snippet(world) -> None:

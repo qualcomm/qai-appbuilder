@@ -94,6 +94,7 @@ const extensions = {
   mode: {
     frontendFailed: "Extension UI failed to load",
     close: "Close",
+    minimize: "Minimize (keeps what you typed)",
     button: "Extension",
     exit: "Leave this extension mode",
     none: "No extension adds an entry here yet.",

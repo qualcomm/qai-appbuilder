@@ -94,6 +94,7 @@ const extensions = {
   mode: {
     frontendFailed: "扩展界面加载失败",
     close: "关闭",
+    minimize: "收起（已填内容不会丢）",
     button: "扩展",
     exit: "退出该扩展模式",
     none: "还没有扩展在这里提供入口。",

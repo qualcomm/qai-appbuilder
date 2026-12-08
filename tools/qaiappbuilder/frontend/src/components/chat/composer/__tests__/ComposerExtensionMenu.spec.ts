@@ -451,6 +451,70 @@ describe("ComposerExtensionMenu", () => {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
     });
 
+    it("the window is not modal: it does not claim the screen from the conversation", async () => {
+      await mountWithPanels();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull());
+      const dialog = document.querySelector('[data-testid="ext-panel"]') as HTMLElement;
+      expect(dialog.getAttribute("aria-modal")).toBe("false"); // assistive tech: the page behind is live
+    });
+
+    // jsdom does not apply the component's stylesheet, so the rules are read from the shipped file:
+    // the layer behind the window takes no mouse and paints nothing (no dimming, no blur), and only
+    // the window itself takes the mouse.
+    it("the layer behind the window is see-through and lets the mouse through", () => {
+      const source = readFileSync(resolve(__dirname, "../ComposerExtensionMenu.vue"), "utf-8");
+      const rule = /\.ext-panel-overlay\s*\{([^}]*)\}/.exec(source)?.[1];
+      expect(rule, "the .ext-panel-overlay rule exists").toBeTruthy();
+      expect(rule).toMatch(/pointer-events:\s*none/);
+      expect(rule).toMatch(/background:\s*transparent/);
+      expect(rule).toMatch(/backdrop-filter:\s*none/);
+      const dialog = /\.ext-panel-dialog\s*\{([^}]*)\}/.exec(source)?.[1];
+      expect(dialog, "the .ext-panel-dialog rule exists").toBeTruthy();
+      expect(dialog).toMatch(/pointer-events:\s*auto/);
+    });
+
+    it("minimising hides the dialog without unmounting it, and its button brings it back", async () => {
+      const w = await mountWithPanels();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
+      const body = document.querySelector('[data-testid="body-guide"]');
+      const overlay = document.querySelector('[data-testid="ext-panel"]')!.parentElement as HTMLElement;
+      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
+      await flushPromises();
+      expect(overlay.style.display).toBe("none"); // the conversation behind it can be read
+      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body); // same node: state kept
+      await w.find('[data-panel-id="guide"]').trigger("click");
+      await flushPromises();
+      expect(overlay.style.display).not.toBe("none");
+      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body);
+    });
+
+    it("closing (X) after minimising really closes it", async () => {
+      await mountWithPanels();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
+      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
+      await flushPromises();
+      (document.querySelector('[data-testid="ext-panel-close"]') as HTMLElement).click();
+      await flushPromises();
+      expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
+    });
+
+    it("a new request for the panel rebuilds it on what the request names", async () => {
+      await mountWithPanels();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
+      const first = document.querySelector('[data-testid="body-guide"]');
+      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
+      await flushPromises();
+      useExtensionModes().clearPanelRequest();
+      request("guide"); // e.g. the assistant saved another draft
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBe(first));
+      const overlay = document.querySelector('[data-testid="ext-panel"]')!.parentElement as HTMLElement;
+      expect(overlay.style.display).not.toBe("none"); // and it is shown again
+    });
+
     it("an unknown panel id still selects the extension but opens no dialog", async () => {
       const w = await mountWithPanels();
       request("nope");

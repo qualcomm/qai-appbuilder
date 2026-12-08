@@ -94,6 +94,7 @@ const extensions = {
   mode: {
     frontendFailed: "擴充介面載入失敗",
     close: "關閉",
+    minimize: "收起（已填內容不會丟）",
     button: "擴充",
     exit: "離開此擴充模式",
     none: "尚無擴充在這裡提供入口。",

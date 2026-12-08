@@ -30,7 +30,7 @@ export function activate(api) {
     lineHeight: "24px", fontWeight: "bold",
   };
   const muted = { opacity: 0.75, fontSize: "0.9em" };
-  const root = { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" };
+  const root = { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere", overflowX: "hidden" };
   const labelStyle = { fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontWeight: 500 };
   const btnStyle = { flex: "0 0 auto", padding: "var(--space-2) var(--space-4)" };
   const okBtn = "rename-dialog-btn rename-dialog-btn--confirm";
@@ -42,19 +42,22 @@ export function activate(api) {
     {
       label: () => tr("把刚才的问题整理成高通 case 草稿", "Turn the problem we just discussed into a Qualcomm case draft"),
       ask: () => tr(
-        "请把刚才的问题整理成高通 case 草稿并保存。已有信息直接使用；项目、分类、优先级这些我在“审阅并提交”里选，不要在对话里逐项问我。",
-        "Turn the problem we just discussed into a Qualcomm case draft and save it. Reuse what is known; I will pick project, category and priority in \"Review & submit\", so do not ask me for them one by one in the chat.",
+        "请用 case-create 技能把刚才的问题整理成高通 case 草稿并立即保存。已有信息直接使用，缺的项不要提问，也不要弹 question 窗口；保存后“审阅并提交”窗口会自动打开，我在表单里补全。",
+        "Use the case-create skill to turn the problem we just discussed into a Qualcomm case draft and save it right away. Use what is known; do not ask for the missing values and do not open a question popup: the Review & submit form opens by itself after saving and I will complete it there.",
       ),
     },
     {
       label: () => tr("查看一个已有 case", "Look at an existing case"),
-      ask: () => tr("我想查看一个已有的高通 case。请先问我 case 编号。", "I want to look at an existing Qualcomm case. Ask me for the case number first."),
+      ask: () => tr(
+        "我想查看一个已有的高通 case。请用 question 弹窗问我 case 编号（文本输入，保留前导零），再查询。",
+        "I want to look at an existing Qualcomm case. Ask me for the case number in a question popup (free text, keep leading zeros), then look it up.",
+      ),
     },
     {
       label: () => tr("给已有 case 补充评论或附件", "Add a comment or files to an existing case"),
       ask: () => tr(
-        "我想给一个已有的高通 case 补充评论或附件。请先问我 case 编号，再根据我给的内容保存草稿；其余的我在“审阅并提交”里补。",
-        "I want to add a comment or files to an existing Qualcomm case. Ask me for the case number, save a draft from what I give you, and I will complete the rest in \"Review & submit\".",
+        "我想给一个已有的高通 case 补充评论或附件。请用一个 question 弹窗问我 case 编号和要补充的评论（评论可留空，联系人邮箱也在这里问），再保存草稿；附件我在“审阅并提交”里选。",
+        "I want to add a comment or files to an existing Qualcomm case. Ask me in one question popup for the case number and the comment (the comment may be left blank; also the contact e-mail), then save a draft; I will choose the attachments in \"Review & submit\".",
       ),
     },
     {
@@ -127,8 +130,8 @@ export function activate(api) {
                 "data-testid": "case-example", onClick: () => ask(item),
               }, item.label())),
             h("div", { style: { ...muted, marginTop: "8px" } }, tr(
-              "助手只负责写标题和描述并保存草稿，不能提交。项目、分类、优先级、case 类型在“审阅并提交”里用下拉选择；建单、补评论、传附件都要在那里由你检查并确认。它不能关闭 case、改优先级或升级，也不会通知你高通的回复。",
-              "The assistant writes the subject and description and saves a draft; it cannot submit. You pick the project, category, priority and case type from dropdowns in \"Review & submit\", and creating a case, adding a comment and uploading files all happen there after you check and confirm. It cannot close a case, change its priority or escalate, and it does not notify you of Qualcomm's replies.",
+              "助手负责写标题和描述、用弹窗问齐缺的信息并保存草稿，不能提交。没回答的项可以在“审阅并提交”（或输入 /case）里补选；建单、补评论、传附件都要在那里由你检查并确认。它不能关闭 case、改优先级或升级，也不会通知你高通的回复。",
+              "The assistant writes the subject and description, asks for missing values in a popup and saves a draft; it cannot submit. Anything you left unanswered you can complete in \"Review & submit\" (or type /case); creating a case, adding a comment and uploading files all happen there after you check and confirm. It cannot close a case, change its priority or escalate, and it does not notify you of Qualcomm's replies.",
             )),
           ]);
         return () => h("div", { style: root }, [flow(), step1(), step2(), step3()]);
@@ -151,7 +154,7 @@ export function activate(api) {
     CaseType: () => tr("Case 类型", "Case type"),
     ContactEmail: () => tr("联系人邮箱", "Contact e-mail"),
     AMSSDMSSBuildID: () => tr("软件 Build ID", "Software build ID"),
-    CustomerTrackingNumber: () => tr("客户跟踪号（可选）", "Customer tracking number (optional)"),
+    CustomerTrackingNumber: () => tr("客户跟踪号", "Customer tracking number"),
     FieldTest: () => "FieldTest",
     TelAFReleaseID: () => "TelAFReleaseID",
     TestCase: () => "TestCase",
@@ -161,6 +164,11 @@ export function activate(api) {
     contact_email: () => tr("联系人邮箱", "Contact e-mail"),
   };
   const labelOf = (key) => (FIELD_LABELS[key] ? FIELD_LABELS[key]() : key);
+  // The text behind the small (i) next to the field: what the number is for, and what is filled in.
+  const TRACKING_HINT = () => tr(
+    "客户跟踪号是客户内部问题跟踪系统里的编号，可以用来跟踪高通的 case。默认自动填入“用户名_年月日时分秒毫秒”；如果你有真实的内部编号，请改成真实值。",
+    "The customer tracking number is the number in the customer's own issue-tracking system and can be used to follow the Qualcomm case. It is filled in automatically as \"user name_yyyymmddhhmmssfff\"; if you have a real internal number, replace it with that.",
+  );
   const WIRELESS_PA1 = ["Modem Software", "RF Software"];
   const TELAF_PA2 = ["TelAF", "TelAF (Telematics Application Framework)"];
 
@@ -169,8 +177,12 @@ export function activate(api) {
     title: { en: "Review & submit", "zh-CN": "审阅并提交", "zh-TW": "審閱並提交" },
     component: {
       name: "CaseSubmit",
-      setup() {
+      // `draft_id`: set when the assistant just saved a draft and the host opened this panel for it.
+      props: { draft_id: { type: String, default: "" } },
+      setup(props) {
         const credsSet = ref(null);
+        const accountName = ref(""); // the saved Case API user name (never the password)
+        const quota = ref(null); // the last remaining-call count the service reported (see case_ext/quota.py)
         const list = ref([]); // the drafts loaded so far (one page at a time, "show more" appends)
         const listInfo = ref({ total: 0, has_more: false, counts: { all: 0, unsubmitted: 0, submitted: 0 } });
         const filter = ref("all"); // all | unsubmitted | submitted
@@ -206,11 +218,36 @@ export function activate(api) {
           list.value = append ? [...list.value, ...page] : page;
           listInfo.value = { total: r.total ?? list.value.length, has_more: Boolean(r.has_more), counts: r.counts || listInfo.value.counts };
         }
-        // Reload from the top, keeping as many rows as the user had already opened.
-        async function refresh() {
+        // Also called after a check or a submit: those are the calls that use up the quota.
+        async function refreshQuota() {
           try {
             const s = await get("status");
             credsSet.value = Boolean(s && s.credentials_set);
+            accountName.value = String((s && s.username) || "");
+            quota.value = (s && s.quota) || null;
+          } catch { /* the line just keeps its old value */ }
+        }
+        const ageText = (sec) => (sec < 90 ? tr("刚刚", "just now") : sec < 5400 ? tr(`${Math.round(sec / 60)} 分钟前`, `${Math.round(sec / 60)} min ago`) : tr(`${Math.round(sec / 3600)} 小时前`, `${Math.round(sec / 3600)} h ago`));
+        const quotaLine = () => {
+          const q = quota.value;
+          if (!q || credsSet.value === false) return null;
+          const bad = q.level === "limited" || q.level === "low";
+          let text;
+          if (q.level === "limited") {
+            text = tr("今日 API 调用次数可能已用完（服务返回 429），请稍后再试" + (q.retry_after ? `（服务建议等待：${q.retry_after}）` : ""),
+              "The daily API quota may be used up (the service answered 429); try again later" + (q.retry_after ? ` (the service says wait: ${q.retry_after})` : ""));
+          } else if (q.remaining === null || q.remaining === undefined) {
+            return null; // not known yet: show nothing rather than a line that explains why
+          } else {
+            text = tr(`剩余 API 调用次数：${q.remaining}（${ageText(q.age_seconds)}读到）${q.level === "low" ? "，快用完了" : ""}`,
+              `Remaining API calls: ${q.remaining} (read ${ageText(q.age_seconds)})${q.level === "low" ? ", running low" : ""}`);
+          }
+          return h("div", { style: { ...muted, color: bad ? danger : undefined, fontWeight: bad ? "bold" : undefined }, "data-testid": "case-quota", "data-level": q.level }, text);
+        };
+        // Reload from the top, keeping as many rows as the user had already opened.
+        async function refresh() {
+          try {
+            await refreshQuota();
             applyPage(await get(listQuery(0, Math.max(PAGE, list.value.length))), false);
           } catch (err) {
             error.value = message(err);
@@ -265,6 +302,12 @@ export function activate(api) {
             case_number: source.case_number || "", comment: source.comment || "", contact_email: source.contact_email || "",
             missing: source.missing || [],
           }));
+          // A new case needs its own tracking number: the template's would repeat the old case's.
+          if (copy.mode === "new") {
+            const fresh = generatedTracking();
+            if (fresh) copy.fields.CustomerTrackingNumber = fresh;
+            else delete copy.fields.CustomerTrackingNumber;
+          }
           const attachments = files.value.map((f) => ({ path: f.path, size: f.size || 0, purpose: f.purpose || "" }));
           adopt({ ...copy, id: "", status: "unsubmitted", submitted_case: "", attachments });
           dirty.value = true; // not saved yet
@@ -291,6 +334,8 @@ export function activate(api) {
           await refresh();
           loadOptions();
           loadLimits();
+          // Straight into the draft the assistant prepared; the user completes what is still empty.
+          if (props.draft_id) await open(props.draft_id);
         });
 
         async function discard() {
@@ -328,9 +373,18 @@ export function activate(api) {
             error.value = message(err);
           }
         }
+        // `<Case API user name>_<yyyymmddhhmmssfff>` in local time: the same value the server makes when a
+        // draft is saved without one. Empty when no account is saved yet.
+        function generatedTracking() {
+          if (!accountName.value) return "";
+          const d = new Date();
+          const p = (n) => String(n).padStart(2, "0");
+          return `${accountName.value}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${String(d.getMilliseconds()).padStart(3, "0")}`;
+        }
         function newDraft(mode) {
           resetMessages();
-          adopt({ mode, fields: {}, attachments: [], project_type: "", case_number: "", comment: "", contact_email: "" });
+          const fields = mode === "new" && generatedTracking() ? { CustomerTrackingNumber: generatedTracking() } : {};
+          adopt({ mode, fields, attachments: [], project_type: "", case_number: "", comment: "", contact_email: "" });
           dirty.value = true;
         }
         async function back() {
@@ -397,6 +451,7 @@ export function activate(api) {
             const r = await post("write/prepare", { draft_id: draft.value.id });
             if (r.ready) checked.value = r;
             else failedCheck.value = r;
+            await refreshQuota();
           } catch (err) {
             error.value = message(err);
           } finally {
@@ -424,6 +479,7 @@ export function activate(api) {
             }
             if (r.ok) api.toast.success(tr("已提交", "Submitted"));
             else api.toast.error(r.case_number ? tr("case 已创建，但有附件没上传", "Case created, but an attachment failed") : tr("没有提交成功", "Not submitted"));
+            await refreshQuota();
           } catch (err) {
             checked.value = null;
             error.value = message(err);
@@ -435,8 +491,8 @@ export function activate(api) {
         // ---- ask the assistant for a draft when there is none -----------------------------
         function askForDraft() {
           api.sendPrompt(tr(
-            "请帮我整理一份高通 case 草稿。已有的信息直接使用，整理好后保存为草稿；不要在对话里逐项问我，缺少的项我在“审阅并提交”里填写。",
-            "Help me prepare a Qualcomm case draft. Reuse what is already known and save it as a draft. Do not ask me field by field in the chat; I will fill in what is missing in \"Review & submit\".",
+            "请用 case-create 技能帮我整理一份高通 case 草稿并立即保存。已有的信息直接使用，缺的项不要提问，也不要弹 question 窗口；保存后“审阅并提交”窗口会自动打开，我在表单里补全。",
+            "Use the case-create skill to prepare a Qualcomm case draft for me and save it right away. Use what is already known; do not ask for the missing values and do not open a question popup: the Review & submit form opens by itself after saving and I will complete it there.",
           ));
           if (typeof api.closePanel === "function") api.closePanel();
         }
@@ -458,13 +514,17 @@ export function activate(api) {
         };
         const col = { display: "flex", flexDirection: "column", gap: "var(--space-1)", minWidth: 0 };
         const needMark = (key) => (draft.value.missing || []).includes(key) && !(draft.value.fields || {})[key];
-        const lab = (key, required = true) =>
-          h("span", { style: { ...labelStyle, color: needMark(key) ? danger : labelStyle.color } },
-            labelOf(key) + (required ? " *" : ""));
+        // `hint` adds a small ⓘ after the label; hovering it (or the label) shows the text.
+        const lab = (key, required = true, hint = "") =>
+          h("span", { style: { ...labelStyle, color: needMark(key) ? danger : labelStyle.color }, title: hint || undefined }, [
+            labelOf(key) + (required ? " *" : ""),
+            hint ? h("span", { "data-testid": `case-hint-${key}`, "aria-label": hint, tabindex: 0,
+              style: { marginLeft: "6px", cursor: "help", color: "var(--accent, #3a7bd5)", fontWeight: "bold" } }, "ⓘ") : null,
+          ]);
 
-        const textField = (key, { multiline = false, required = true, placeholder = "", ph } = {}) =>
+        const textField = (key, { multiline = false, required = true, placeholder = "", ph, hint = "" } = {}) =>
           h("label", { style: col }, [
-            lab(key, required),
+            lab(key, required, hint),
             h(multiline ? "textarea" : "input", {
               value: draft.value.fields[key] || "",
               rows: multiline ? 8 : undefined,
@@ -519,7 +579,48 @@ export function activate(api) {
           ]);
         };
 
-        const projectChoices = () => ((options.value && options.value.projects) || []).map((p) => ({ value: p.id, label: p.name ? `${p.name} (${p.id})` : p.id }));
+        // Projects are shown by NAME only; the id is what is stored. Two projects can share a name,
+        // so a repeated name gets its id appended to tell them apart.
+        const projectList = () => {
+          const all = (options.value && options.value.projects) || [];
+          const count = {};
+          all.forEach((p) => { count[p.name || p.id] = (count[p.name || p.id] || 0) + 1; });
+          return all.map((p) => {
+            const base = p.name || p.id;
+            return { id: p.id, label: count[base] > 1 ? `${base} (${p.id})` : base };
+          });
+        };
+        const projectLabelOf = (id) => (projectList().find((p) => p.id === id) || {}).label || id || "";
+        const projectTyped = ref(null); // what the user is typing; null = show the chosen project
+        // A filter box: typing narrows the list (the browser's list matches any part of the name),
+        // and a typed name that is exactly one project's name sets it.
+        const projectField = () => {
+          const f = draft.value.fields;
+          const list = projectList();
+          const shown = projectTyped.value !== null ? projectTyped.value : projectLabelOf(f.CustomerProjectId);
+          const listId = "case-project-list";
+          return h("label", { style: col }, [
+            h("span", { style: { ...labelStyle, color: !f.CustomerProjectId ? danger : labelStyle.color } }, labelOf("CustomerProjectId") + " *"),
+            h("input", {
+              value: shown, list: listId, class: "config-input", disabled: busy.value || unloaded(),
+              placeholder: tr("输入关键字过滤，再选择项目…", "Type to filter, then choose a project…"),
+              "data-testid": "case-f-CustomerProjectId", autocomplete: "off",
+              onInput: (e) => {
+                const text = e.target.value;
+                const hit = list.find((p) => p.label === text);
+                if (hit) { f.CustomerProjectId = hit.id; projectTyped.value = null; } else { projectTyped.value = text; if (!text) delete f.CustomerProjectId; }
+                edited();
+              },
+              // leaving the box with text that matches no project drops it, so a half-typed word
+              // never stays behind as if it were the choice
+              onBlur: () => { projectTyped.value = null; },
+            }),
+            h("datalist", { id: listId }, list.map((p) => h("option", { key: p.id, value: p.label }))),
+            projectTyped.value !== null && projectTyped.value !== ""
+              ? h("span", { style: muted }, tr("还没选定：请从列表里点选一个项目", "Not chosen yet: pick one project from the list"))
+              : null,
+          ]);
+        };
         const fixed = (key) => asChoices((options.value && options.value[key]) || []);
 
         const newForm = () => {
@@ -530,7 +631,7 @@ export function activate(api) {
           return [
             textField("subject"),
             textField("description", { multiline: true }),
-            selectField(labelOf("CustomerProjectId"), f.CustomerProjectId, projectChoices(), (v) => { f.CustomerProjectId = v; }, "case-f-CustomerProjectId", { disabled: unloaded() }),
+            projectField(),
             selectField(labelOf("project_type"), draft.value.project_type, (fixedTypes()), (v) => { draft.value.project_type = v; }, "case-f-project_type"),
             h("div", { style: { ...muted, marginTop: "-4px" } }, tr("无线设备（Wireless Device）项目选“wireless-device”，其它选“other”。", "Choose \"wireless-device\" for a Wireless Device project, otherwise \"other\".")),
             selectField(labelOf("ProblemArea1"), f.ProblemArea1, asChoices(Object.keys(problemAreas()).sort()), (v) => setPa(1, v), "case-f-ProblemArea1", { disabled: unloaded() }),
@@ -548,7 +649,7 @@ export function activate(api) {
             selectField(labelOf("CaseType"), f.CaseType, fixed("case_types"), (v) => { f.CaseType = v; }, "case-f-CaseType"),
             textField("ContactEmail", { ph: "name@company.com" }),
             textField("AMSSDMSSBuildID", { ph: tr("你使用的 Qualcomm 软件 Build ID，最多 75 个字符", "The Qualcomm software build ID you use, at most 75 characters") }),
-            textField("CustomerTrackingNumber", { required: false }),
+            textField("CustomerTrackingNumber", { hint: TRACKING_HINT() }),
           ];
         };
         const fixedTypes = () => (((options.value && options.value.project_types) || ["other", "wireless-device"]).map((v) => ({ value: v, label: v })));
@@ -682,11 +783,18 @@ export function activate(api) {
               "This draft can no longer be edited or sent, so a case is not created twice. To open a new case click \"New from this template\": everything in this draft is copied into a new draft, which is saved only when you click Save draft.")),
           ]);
         };
+        // The name a draft shows when the user gave none. Never stored: it follows the subject (new
+        // case) or the case number (update), so it cannot go out of date.
+        const defaultName = (mode, subject, caseNumber) =>
+          mode === "existing"
+            ? tr(`更新 case${caseNumber ? " " + caseNumber : ""}`, `Update case${caseNumber ? " " + caseNumber : ""}`)
+            : (subject || "").trim();
         const nameField = () =>
           h("label", { style: col }, [
-            h("span", { style: labelStyle }, tr("草稿名称（可留空，用来在列表里认出它，也可以当模板名）", "Draft name (optional; identifies it in the list, or names a template)")),
+            h("span", { style: labelStyle }, tr("草稿名称（可留空，留空时自动用标题或“更新 case 编号”；也可以当模板名）", "Draft name (optional; left empty it is the subject, or \"Update case <number>\"; or name a template)")),
             h("input", { value: draft.value.label || "", maxlength: 60, class: "config-input", disabled: busy.value, "data-testid": "case-f-label",
-              placeholder: tr("例如：Modem 问题模板", "e.g. Modem issue template"),
+              placeholder: defaultName(draft.value.mode, (draft.value.fields || {}).subject, draft.value.case_number)
+                || tr("例如：Modem 问题模板", "e.g. Modem issue template"),
               onInput: (e) => { draft.value.label = e.target.value; edited(); } }),
           ]);
 
@@ -748,12 +856,12 @@ export function activate(api) {
         const emptyView = () =>
           h("div", { "data-testid": "case-no-drafts" }, [
             h("div", { style: { ...box, fontWeight: "bold", lineHeight: 1.6 } }, tr(
-              "助手整理好的草稿会出现在这里。项目、分类、优先级这些固定选项，你在表单里用下拉选择，不用在对话里回答。",
-              "Drafts the assistant prepared appear here. Project, category and priority are dropdowns in the form; you do not answer them in the chat.")),
+              "助手整理好的草稿会出现在这里。缺的项目、分类、优先级等，助手会用一个弹窗一次问齐；没回答的，你也可以在表单里用下拉补选。",
+              "Drafts the assistant prepared appear here. The assistant asks for what is missing (project, category, priority ...) in one popup; anything left unanswered you can still pick in the form.")),
             h("div", { style: box }, [
               h("div", { style: { fontWeight: "bold", marginBottom: "6px" } }, tr("开始的两种方式", "Two ways to start")),
               h("ol", { style: { margin: "6px 0", paddingLeft: "20px", lineHeight: 1.7 } }, [
-                h("li", tr("点“让助手帮我整理草稿”：助手根据对话里已有的内容写好标题和描述并保存，不会逐项提问。", "Click \"Ask the assistant to prepare a draft\": it writes the subject and description from what is already in the conversation and saves them, without asking field by field.")),
+                h("li", tr("点“让助手帮我整理草稿”：助手根据对话里已有的内容写好标题和描述，缺的项用一个弹窗问齐，然后保存草稿。", "Click \"Ask the assistant to prepare a draft\": it writes the subject and description from what is already in the conversation, asks for what is missing in one popup, then saves the draft.")),
                 h("li", tr("或点“新建 case 草稿”，自己直接填写表单。", "Or click \"New case draft\" and fill in the form yourself.")),
               ]),
             ]),
@@ -770,16 +878,20 @@ export function activate(api) {
               h("button", { type: "button", class: filter.value === key ? okBtn : cancelBtn, style: { ...btnStyle, padding: "var(--space-1) var(--space-3)" },
                 "data-testid": `case-filter-${key}`, onClick: () => setFilter(key) }, `${name()} ${listInfo.value.counts[key] ?? 0}`)),
             h("input", { value: search.value, class: "config-input", "data-testid": "case-search", style: { flex: "1 1 140px", minWidth: 0 },
-              placeholder: tr("搜索名称、标题或 case 编号", "Search name, subject or case number"),
+              placeholder: tr("搜索草稿", "Search drafts"),
+              title: tr("按名称、标题或 case 编号搜索", "Search by name, subject or case number"),
               onInput: (e) => onSearch(e.target.value) }),
           ]);
         const draftRow = (d) => {
           const update = d.mode === "existing";
-          const name = d.label || d.title || tr("（还没有标题）", "(no subject yet)");
+          const name = d.label || (update ? defaultName("existing", "", d.target_case) : d.title) || tr("（还没有标题）", "(no subject yet)");
           const asking = confirmId.value === d.id;
-          return h("div", { key: d.id, "data-testid": "case-draft-row", style: { ...box, marginBottom: 0, display: "flex", gap: "var(--space-2)", alignItems: "center" } }, [
-            h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-testid": "case-draft", style: { flex: "1 1 0", minWidth: 0, textAlign: "left" }, onClick: () => open(d.id) }, [
-              h("div", { style: { fontWeight: "bold" } }, name),
+          // A long subject is cut to one line with an ellipsis (the full text is the tooltip); the
+          // delete button keeps its place on the right and the row never gets wider than the dialog.
+          return h("div", { key: d.id, "data-testid": "case-draft-row", style: { ...box, marginBottom: 0, display: "flex", gap: "var(--space-2)", alignItems: "center", overflow: "hidden" } }, [
+            h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-testid": "case-draft", title: name,
+              style: { flex: "1 1 0", minWidth: 0, maxWidth: "100%", textAlign: "left", display: "block", overflow: "hidden", whiteSpace: "normal", height: "auto" }, onClick: () => open(d.id) }, [
+              h("div", { style: { fontWeight: "bold", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, name),
               h("div", { style: { ...muted, display: "flex", flexWrap: "wrap", gap: "0 var(--space-3)" } }, [
                 // the kind of draft: a new case, or an update of an existing one (a leftover of a failed update)
                 h("span", { "data-testid": "case-draft-kind", style: { fontWeight: "bold", opacity: 1 } },
@@ -790,7 +902,7 @@ export function activate(api) {
                 h("span", { "data-testid": "case-draft-time" }, timeText(d.updated_at)),
               ]),
             ]),
-            h("button", { type: "button", class: asking ? okBtn : cancelBtn, style: { ...btnStyle, color: asking ? undefined : danger, padding: "var(--space-1) var(--space-2)", flex: "0 0 auto" }, disabled: busy.value,
+            h("button", { type: "button", class: asking ? okBtn : cancelBtn, style: { ...btnStyle, color: asking ? undefined : danger, padding: "var(--space-1) var(--space-2)", flex: "0 0 auto", marginLeft: "auto" }, disabled: busy.value,
               "data-testid": "case-draft-delete", title: asking ? tr("再点一次删除", "Click again to delete") : tr("删除", "Delete"),
               "aria-label": tr("删除草稿", "Delete draft"), onClick: () => deleteFromList(d.id) }, asking ? "✓" : "🗑"),
           ]);
@@ -836,6 +948,7 @@ export function activate(api) {
                 ])
               : null,
             error.value ? h("div", { role: "alert", style: { color: danger }, "data-testid": "case-error" }, error.value) : null,
+            quotaLine(),
             ...(draft.value ? formView() : listView()),
           ]);
       },

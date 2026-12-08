@@ -75,6 +75,8 @@ export interface ExtensionUiEntry {
   commands?: ExtensionUiCommand[];
   /** URL of the extension's front-end ES module (route A), `null` when it has none. */
   module?: string | null;
+  /** Tools whose success opens one of the extension's panels (`tools[].opens_panel`). */
+  tool_panels?: { tool: string; panel: string; key: string }[];
 }
 
 export interface ActionRunResult {
@@ -170,9 +172,14 @@ async function runAction(
  * `open_panel`). The composer's extension menu owns the dialog, so it watches this, opens the
  * panel and clears it. `seq` makes two identical requests in a row both count.
  */
-const panelRequest = ref<{ tabId: string; extension: string; panel: string; seq: number } | null>(
-  null,
-);
+const panelRequest = ref<{
+  tabId: string;
+  extension: string;
+  panel: string;
+  /** What the tool result said (e.g. `{ draft_id }`), `null` for a slash command. */
+  params: Record<string, string> | null;
+  seq: number;
+} | null>(null);
 let panelSeq = 0;
 
 /**
@@ -185,12 +192,13 @@ function openExtensionPanel(
   extension: string,
   panel: string,
   leaveBuiltInMode: () => void,
+  params: Record<string, string> | null = null,
 ): boolean {
   if (!entries.value.some((e) => e.name === extension)) return false;
   leaveBuiltInMode();
   selected.set(tabId, extension);
   panelSeq += 1;
-  panelRequest.value = { tabId, extension, panel, seq: panelSeq };
+  panelRequest.value = { tabId, extension, panel, params, seq: panelSeq };
   return true;
 }
 
@@ -234,6 +242,15 @@ function findCommand(typed: string): { extension: string; command: ExtensionUiCo
   return null;
 }
 
+/** The panel a successful run of `tool` opens, from the extension manifests; `null` when none. */
+function toolPanelFor(tool: string): { extension: string; panel: string; key: string } | null {
+  for (const e of entries.value) {
+    const hit = (e.tool_panels ?? []).find((t) => t.tool === tool);
+    if (hit) return { extension: e.name, panel: hit.panel, key: hit.key };
+  }
+  return null;
+}
+
 export function useExtensionModes() {
   return {
     entries: computed(() => entries.value),
@@ -242,6 +259,7 @@ export function useExtensionModes() {
     ensureLoaded,
     commandList,
     findCommand,
+    toolPanelFor,
     panelRequest: computed(() => panelRequest.value),
     clearPanelRequest: (): void => {
       panelRequest.value = null;

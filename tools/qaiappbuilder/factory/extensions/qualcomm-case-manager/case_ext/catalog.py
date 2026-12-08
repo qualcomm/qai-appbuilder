@@ -112,6 +112,38 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "剩余调用次数：{calls}。",
         "zh-TW": "剩餘呼叫次數：{calls}。",
     },
+    "- {name}: already uploaded earlier, finishing the attachment": {
+        "zh-CN": "- {name}：之前已经上传，这次只完成挂接",
+        "zh-TW": "- {name}：之前已經上傳，這次只完成掛接",
+    },
+    # -- the /case command --------------------------------------------------------------------
+    "Unknown option: {arg}": {
+        "zh-CN": "不认识的参数：{arg}",
+        "zh-TW": "不認識的參數：{arg}",
+    },
+    (
+        "/case            Open Review & submit (your case drafts)\n"
+        "/case guide      Open Get started\n"
+        "/case settings   Open Settings (the Case API account)\n"
+        "/case help       Show this text\n"
+        "After the panel opens this tab is in Case Manager mode: just describe the problem and the "
+        "assistant prepares a draft for you to check."
+    ): {
+        "zh-CN": (
+            "/case            打开“审阅并提交”（你的 case 草稿）\n"
+            "/case guide      打开“快速上手”\n"
+            "/case settings   打开设置（Case API 账号）\n"
+            "/case help       显示这份说明\n"
+            "打开面板后，这个标签页即进入 Case Manager 模式：直接描述问题，助手会整理成草稿给你检查。"
+        ),
+        "zh-TW": (
+            "/case            開啟「審閱並提交」（你的 case 草稿）\n"
+            "/case guide      開啟「快速上手」\n"
+            "/case settings   開啟設定（Case API 帳號）\n"
+            "/case help       顯示這份說明\n"
+            "開啟面板後，這個標籤頁即進入 Case Manager 模式：直接描述問題，助手會整理成草稿給你檢查。"
+        ),
+    },
     # -- routing checks -----------------------------------------------------------------------
     "ContactEmail is not an active contact for this account.": {
         "zh-CN": "ContactEmail 不是该账号下有效的联系人。",
@@ -124,10 +156,6 @@ CATALOG: dict[str, dict[str, str]] = {
     "The ProblemArea1/2/3 combination is not valid.": {
         "zh-CN": "ProblemArea1/2/3 这个组合不是有效的分类。",
         "zh-TW": "ProblemArea1/2/3 這個組合不是有效的分類。",
-    },
-    "A case with this CustomerTrackingNumber already exists: {numbers}.": {
-        "zh-CN": "已经存在使用该 CustomerTrackingNumber 的 case：{numbers}。",
-        "zh-TW": "已經存在使用該 CustomerTrackingNumber 的 case：{numbers}。",
     },
     # -- field validation ---------------------------------------------------------------------
     "{field} must be a nonempty string.": {
@@ -207,6 +235,14 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "评论超过 4000 个字符，请改用附件上传。",
         "zh-TW": "評論超過 4000 個字元，請改用附件上傳。",
     },
+    "CustomerProjectId {value} is not a project of this account. Use the id returned by case_query projects.": {
+        "zh-CN": "CustomerProjectId {value} 不是此账号下的项目。请使用 case_query projects 返回的 id。",
+        "zh-TW": "CustomerProjectId {value} 不是此帳號下的專案。請使用 case_query projects 回傳的 id。",
+    },
+    "ProblemArea{level} {value} is not valid here. Use a combination returned by case_query problem_areas.": {
+        "zh-CN": "ProblemArea{level} {value} 在此无效。请使用 case_query problem_areas 返回的组合。",
+        "zh-TW": "ProblemArea{level} {value} 在此無效。請使用 case_query problem_areas 回傳的組合。",
+    },
     # -- drafts -------------------------------------------------------------------------------
     "Invalid draft id.": {"zh-CN": "草稿 ID 无效。", "zh-TW": "草稿 ID 無效。"},
     "Draft not found.": {"zh-CN": "找不到这份草稿。", "zh-TW": "找不到這份草稿。"},
@@ -260,9 +296,9 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "这份草稿已经提交为 case {number}，不能再次发送。要建另一个 case，请点“以此为模板新建”。",
         "zh-TW": "這份草稿已經提交為 case {number}，不能再次傳送。要建立另一個 case，請按「以此為範本新增」。",
     },
-    "Checked: project, problem area combination, contact, tracking number.": {
-        "zh-CN": "已核对：项目、问题分类组合、联系人、客户跟踪号。",
-        "zh-TW": "已核對：專案、問題分類組合、聯絡人、客戶追蹤號。",
+    "Checked: project, problem area combination, contact.": {
+        "zh-CN": "已核对：项目、问题分类组合、联系人。",
+        "zh-TW": "已核對：專案、問題分類組合、聯絡人。",
     },
     "Checked: the case exists and the contact is active.": {
         "zh-CN": "已核对：该 case 存在，联系人有效。",
@@ -293,9 +329,9 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "{what}失败：{reason} {tail} 回执：{receipt}。{detail}",
         "zh-TW": "{what}失敗：{reason} {tail} 回執：{receipt}。{detail}",
     },
-    "The outcome is UNKNOWN: check the case on the server before trying again.": {
-        "zh-CN": "结果未知：再次尝试前，请先到服务端核对这个 case。",
-        "zh-TW": "結果未知：再次嘗試前，請先到服務端核對這個 case。",
+    "The outcome is UNKNOWN: the case may already exist. Look it up (ask the assistant to search by the customer tracking number) before trying again.": {
+        "zh-CN": "结果未知：这个 case 可能已经建出。再次尝试前，请先查一下（让助手按客户跟踪号查找）。",
+        "zh-TW": "結果未知：這個 case 可能已經建立。再次嘗試前，請先查一下（請助手按客戶追蹤號查找）。",
     },
     "Nothing was created or changed.": {
         "zh-CN": "没有创建或修改任何内容。",

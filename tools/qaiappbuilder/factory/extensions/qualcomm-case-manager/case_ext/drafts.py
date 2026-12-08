@@ -21,6 +21,7 @@ import contextlib
 import json
 import re
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -246,12 +247,38 @@ def missing(draft: dict[str, Any]) -> list[str]:
     return gaps
 
 
+def default_tracking_number(now: float | None = None) -> str:
+    """``<Case API user name>_<YYYYMMDDHHMMSSfff>`` (local time, ``fff`` = milliseconds), or
+    ``""`` without an account.
+
+    The service needs a customer tracking number (an empty one answers HTTP 500), but most people
+    have no internal issue number to give. This value is unique per millisecond and says who made it
+    and when; the user may replace it with the real number of their own tracking system.
+    """
+    user = config.read_username()
+    if not user:
+        return ""
+    moment = datetime.fromtimestamp(now) if now is not None else datetime.now()
+    stamp = moment.strftime("%Y%m%d%H%M%S") + f"{moment.microsecond // 1000:03d}"
+    return f"{user}_{stamp}"
+
+
 def save(data: dict[str, Any], draft_id: str = "") -> dict[str, Any]:
     if draft_id and "label" not in data:
         # the assistant re-saves a draft without knowing its name: keep the one the user gave
         with contextlib.suppress(CaseError):
             data = {**data, "label": load(draft_id).get("label", "")}
     draft = clean(data)
+    if draft["mode"] == "new" and not draft["fields"].get("CustomerTrackingNumber"):
+        # Never empty: keep the number this draft already had (a re-save by the assistant leaves
+        # it out), else make one. A value the user typed always wins.
+        kept = ""
+        if draft_id:
+            with contextlib.suppress(CaseError):
+                kept = str(load(draft_id).get("fields", {}).get("CustomerTrackingNumber") or "")
+        number = kept or default_tracking_number()
+        if number:
+            draft["fields"]["CustomerTrackingNumber"] = number
     draft["id"] = draft_id or uuid.uuid4().hex
     path = _path(draft["id"])
     path.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")

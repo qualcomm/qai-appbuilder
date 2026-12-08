@@ -6,7 +6,11 @@ details, looks up valid projects and problem areas, and saves a draft. **You** r
 and confirm it in the **Review & submit** dialog; only then is a case created, a comment added or a file
 uploaded. The assistant cannot submit anything.
 
-It is a port of the external `qcom_case_create` skill (API reference: 80-PM935-1 Rev. H).
+The behaviour follows Qualcomm's `qcom_case_create` skill and the Case API document (80-PM935-1 Rev. H), but
+nothing of that skill is shipped or run: the extension has its own skill, `skills/case-create/SKILL.md`, which
+the assistant loads when you ask for a case in your own words. It uses only the extension's tools
+(`case_query`, `case_save_draft`), and you confirm every write in **Review & submit**. A test keeps the values
+the skill mentions (case types, priorities, required and conditional fields, limits) in line with the code.
 
 ## Before you use it
 
@@ -21,17 +25,28 @@ Select the extension. Three buttons appear under the chat box: **Get started**, 
    form, with the same button, is also under **Settings > Extensions > Configure**: it is the app's own
    settings form, so both places always agree.
 3. **Ask**, for example "file a Qualcomm case for the reboot we just analysed". The assistant writes the
-   subject and description from what is already known and saves a draft. It does not ask you for the
-   other fields one by one in the chat.
-4. **Open Review & submit**, open the draft and complete the form: project, problem category (three
-   linked dropdowns), priority, case type, contact e-mail and build ID. Click **Check**, read what will
-   be sent, then **Confirm**. You can also start a draft yourself with **New case draft**.
+   subject and description from what is already known, looks up your projects and problem areas, and
+   asks for what is still missing in **one popup** (project by name, a suggested category, priority, case
+   type, build ID, **customer tracking number**, contact e-mail). Then it saves a draft. Anything you leave
+   unanswered you can complete in the form.
+4. **Open Review & submit** (the button under the chat box, or type `/case`), open the draft and check it.
+   The project box filters as you type. Click **Check**, read what will be sent, then **Confirm**. You can
+   also start a draft yourself with **New case draft**.
+
+The **customer tracking number is required**: the Qualcomm service answers HTTP 500 when it is missing
+(the API document marks it optional). Because most people have no number to give, the extension fills it in when a
+new-case draft is saved: `<Case API user name>_<yyyymmddhhmmssfff>` (local time with milliseconds, for example `svc-account_20261208140509123`).
+The small (i) next to the field says what the number is for and that you can replace it with the real number of your
+own issue-tracking system (for example a Jira ID). A value you typed is never replaced; "New from this template" gets a fresh one. The dialog shows the remaining API calls once the service has reported them (it does so on
+some responses only; until then the line is simply not shown; the base limit is about 500 a day).
 
 ## What it can do
 
 | Ask for | Where | Notes |
 |---|---|---|
-| Projects, valid problem areas, contacts, case list and details | tool `case_query` | read only |
+| Projects, valid problem areas, contacts, case list and details | tool `case_query` | read only; looking up a tracking number reads the whole case list (one call, can be slow) |
+| Look for a case that already uses a tracking number | tool `case_query` (`list_cases` with a tracking number) | on request only; Check does not search; there is no button for it in the dialog |
+| Open the dialog from the chat | `/case` (`/case guide`, `/case settings`, `/case help`) | |
 | Prepare a new-case or existing-case draft (may be incomplete) | tool `case_save_draft` | writes a local file only |
 | Complete a draft: dropdowns for project, category, priority, case type | **Review & submit** dialog | choices come from your account (cached 6 h) |
 | Create a case | **Review & submit** dialog | you confirm |
@@ -46,7 +61,7 @@ Close a case, change its priority or fields, escalate to the TAM, or notify you 
 ## Safety
 
 * `case_query` and `case_save_draft` cannot reach a write. The `write/*` routes are called only by the dialog.
-* **Check** only reads (project, problem-area combination, contact, tracking number, case existence).
+* **Check** only reads (project, problem-area combination, contact, case existence).
   Its token is random, valid for 5 minutes, runs once, and a second click is refused.
 * A write is **never retried automatically**. After a timeout or an error the outcome may be unknown:
   check the case first. Every attempt leaves its own receipt in `<data dir>/extensions-data/qualcomm-case-manager/receipts/`
@@ -116,7 +131,8 @@ posted is not posted again), so you can check and send again.
 **What counts as submitted.** For a new case only one thing counts: a valid case number came back. If the request was
 rejected, timed out or returned no number, the draft stays *Not submitted* and can be checked and sent again. A timeout
 or a 500 can still mean the case was created on the server, so look for it (by subject or customer tracking number)
-before sending again; the extension already refuses a customer tracking number that exists. If a case was created but an
+before sending again: ask the assistant to search by the tracking number (it reads the whole case list once, so it can be
+slow and uses one API call; Check does not do it). If a case was created but an
 attachment failed, the draft is *Submitted* and the failed file is named in the result.
 
 ## Attachments

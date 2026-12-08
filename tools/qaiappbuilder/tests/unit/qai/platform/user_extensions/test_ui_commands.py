@@ -366,3 +366,44 @@ def test_a_button_has_no_arg(make_ext, new_host) -> None:
     decl, handler = host.action_handler("demo-ext", "hello")
     result = asyncio.run(run_action(decl, handler, {}))
     assert result.message == "hi " and result.open_panel == "guide"
+
+
+# ---- tools that open a panel are listed for the chat front end -------------------------------
+
+PANEL_TOOL_CODE = """
+def activate(ctx):
+    ctx.register_tool("demo_echo", lambda call: "ok", description="echo")
+"""
+
+
+def test_the_listing_names_the_tools_that_open_a_panel(make_ext, new_host) -> None:
+    make_ext(
+        "demo-ext",
+        manifest_data=manifest(
+            "demo-ext",
+            entry="main.py",
+            ui=ui(),
+            tools=[
+                {
+                    "name": "demo_echo",
+                    "group": "edit",
+                    "opens_panel": "submit",
+                    "opens_panel_key": "draft_id",
+                },
+                {"name": "demo_other", "group": "read"},
+            ],
+        ),
+        code=PANEL_TOOL_CODE,
+    )
+    host = new_host()
+    host.load_all()
+    (entry,) = host.ui_entries()
+    assert entry["tool_panels"] == [{"tool": "demo_echo", "panel": "submit", "key": "draft_id"}]
+
+
+def test_an_extension_without_such_a_tool_lists_none(make_ext, new_host) -> None:
+    _ext(make_ext, "demo-ext", [cmd()])
+    host = new_host()
+    host.load_all()
+    (entry,) = host.ui_entries()
+    assert entry["tool_panels"] == []
