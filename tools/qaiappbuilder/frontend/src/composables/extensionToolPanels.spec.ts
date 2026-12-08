@@ -61,6 +61,25 @@ describe("resultValue", () => {
   it("reads the value on a `key: value` line", () => {
     expect(resultValue(SAVED, "draft_id")).toBe(ID);
   });
+  // The rule the extension guide (§4.2) documents for the `<key>: <value>` line.
+  it.each([
+    ["Saved.\nnote_id: abc123\nmore", "abc123"], // anywhere in the result, on its own line
+    ["note_id:abc", "abc"], // no space needed after the colon
+    ["note_id:\tabc", "abc"], // a tab is fine
+    ["note_id: abc   ", "abc"], // trailing blanks are ignored
+    ["note_id: abc def", ""], // the value is ONE word: a second word makes the line not match
+    ["  note_id: abc", ""], // must start at column 1
+    ["see note_id: abc", ""], // must start at column 1
+    ["note_id: first\nnote_id: second", "first"], // the first matching line wins
+    ["Saved.\r\nnote_id: abc\r\n", "abc"], // CRLF line ends
+    ["note_id: a-b_c.d", "a-b_c.d"], // - _ . are part of a value
+    ["note_id:", ""], // no value
+    ["note_id_x: abc", ""], // another key that starts the same
+    ["Note_id: abc", ""], // case matters
+  ])("the line rule: %j -> %j", (text, expected) => {
+    expect(resultValue(text, "note_id")).toBe(expected);
+  });
+
   it("is empty when the line is missing or the key is not a plain key", () => {
     expect(resultValue("ERROR: nope", "draft_id")).toBe("");
     expect(resultValue(SAVED, "draft_id) | (x")).toBe("");

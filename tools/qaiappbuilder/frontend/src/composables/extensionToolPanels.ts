@@ -1,3 +1,8 @@
+// ---------------------------------------------------------------------
+// Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: BSD-3-Clause
+// ---------------------------------------------------------------------
+
 /**
  * An extension tool that finished can open one of the extension's panels (`tools[].opens_panel` in
  * its manifest), e.g. Qualcomm Case Manager's "Review & submit" form after the assistant saved a
@@ -33,8 +38,13 @@ const queued = new Map<string, Queued>();
 /** The value on the `<key>: <value>` line of a tool result, or `""`. */
 export function resultValue(output: string, key: string): string {
   if (!/^[a-z][a-z0-9_]*$/.test(key)) return "";
-  const match = new RegExp(`^${key}:[ \\t]*(\\S+)[ \\t]*$`, "m").exec(output);
-  return match?.[1] ?? "";
+  // One fixed pattern for "a line that is `<name>: <one word>`"; the key is compared as plain
+  // text afterwards, so no pattern is ever built from a variable.
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^([a-z][a-z0-9_]*):[ \t]*(\S+)[ \t]*$/.exec(line);
+    if (match !== null && match[1] === key) return match[2] ?? "";
+  }
+  return "";
 }
 
 /**
