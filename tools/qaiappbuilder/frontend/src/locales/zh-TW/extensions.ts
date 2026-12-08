@@ -10,8 +10,11 @@ const extensions = {
   builtin: "內建",
   builtinHint: "隨應用程式提供：可以停用，無法解除安裝。",
   title: "擴充",
-  subtitle: "加入你自己的工具、技能、提示詞和 MCP 伺服器。擴充與應用程式同權限執行：只安裝可信的擴充。",
-  directory: "目錄：",
+  subtitle: "擴充用來為應用程式增加新功能。你可以在這裡安裝、啟用與管理擴充。",
+  guidePrefix: "想自己開發擴充？請參考",
+  guideLink: "擴充開發指南",
+  guideSave: "儲存到…",
+  guideSaved: "指南已儲存。",
   empty: {
     title: "尚未安裝擴充。",
     hint: "加入 .zip 或資料夾，或直接放進上方目錄後按「全部重新載入」。",
