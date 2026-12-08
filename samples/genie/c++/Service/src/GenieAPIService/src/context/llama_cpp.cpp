@@ -2361,6 +2361,19 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                "loading the main model without it" << std::endl;
         draft_free_requested = false;
     }
+    if ((speculative_requested || draft_free_requested) && std::getenv("GGML_HEXAGON_MM_PIPE_MIN_M") == nullptr &&
+        std::any_of(configured_extra_args.begin(), configured_extra_args.end(), [](const std::string &arg)
+        {
+            return arg.rfind("HTP", 0) == 0 || arg.find(",HTP") != std::string::npos;
+        }))
+    {
+#if defined(_WIN32)
+        _putenv_s("GGML_HEXAGON_MM_PIPE_MIN_M", "4");
+#else
+        setenv("GGML_HEXAGON_MM_PIPE_MIN_M", "4", 1);
+#endif
+        My_Log{} << "[Env] GGML_HEXAGON_MM_PIPE_MIN_M=4 set\n";
+    }
     std::vector<std::string> accelerators;
     for (const auto &name: configured_devices)
     {
