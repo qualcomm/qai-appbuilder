@@ -2039,6 +2039,51 @@ def test_async_pagination_cap_is_explicit(world, monkeypatch):
     assert "truncated" in out.message
 
 
+def test_each_poll_logs_status_and_key_names_at_info_and_the_body_only_at_debug(
+    world, monkeypatch, caplog
+):
+    runner = pkg(world, "async_runner")
+    captured = []
+
+    def run(**kw):
+        captured.append(kw["worker_fn"](runner.AsyncJob("j1", "test")))
+        return "j1"
+
+    monkeypatch.setattr(runner, "submit_async_job", run)
+    monkeypatch.setattr(runner._stop, "wait", lambda _t=None: False)  # no real 30 s sleeps
+    answers = iter(
+        [
+            {"status": "InProgress", "internalLink": "https://internal.corp.example/x"},
+            {"status": "Complete", "data": []},
+        ]
+    )
+
+    class Client:
+        def get(self, path, params=None):
+            return next(answers)
+
+    ext_logger = f"qai.user_extension.{NAME}"
+    with caplog.at_level(logging.DEBUG, logger=ext_logger):
+        runner.poll_qsc_async(
+            Client(), lambda: {"id": "r"}, lambda _: "/s", lambda _: "/s", "test", poll_interval=0
+        )
+    assert captured[0].ok
+    lines = [(r.levelno, r.getMessage()) for r in caplog.records]
+    info = [m for lvl, m in lines if lvl == logging.INFO and "poll #" in m]
+    debug = [m for lvl, m in lines if lvl == logging.DEBUG and "body=" in m]
+    assert len(info) == 2
+    assert "status='inprogress'" in info[0] and "status='complete'" in info[1]
+    assert "keys=[internalLink,status]" in info[0]
+    assert all("internal.corp.example" not in line for line in info)  # values stay out of INFO
+    assert len(debug) == 2 and "internal.corp.example" in debug[0]
+
+
+def test_poll_body_log_is_one_bounded_line(world):
+    runner = pkg(world, "async_runner")
+    text = runner._body_for_log({"a": "x\ny\u0000" + "z" * 5000})
+    assert len(text) <= runner._BODY_LOG_MAX and "\n" not in text and "\x00" not in text
+
+
 def test_unknown_image_status_blocks_even_with_not_fixed_row(world, monkeypatch):
     cr = pkg(world, "skills.cr_skills")
     monkeypatch.setattr(

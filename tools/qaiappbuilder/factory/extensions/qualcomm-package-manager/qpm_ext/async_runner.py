@@ -39,6 +39,7 @@ and easy to follow.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -141,6 +142,26 @@ _ASYNC_FALLBACK: dict[str, str] = {
     "knownIssues": "Known issues: read the Release Notes of that version",
     "search": "CR search: look up the CR inclusion status on the QPM web page",
 }
+
+
+_BODY_LOG_MAX = 1500
+
+
+def _top_keys(resp: Any) -> str:
+    """Top-level keys of a poll answer (names only, never values) for the INFO log."""
+    if isinstance(resp, dict):
+        return ",".join(sorted(str(k)[:40] for k in list(resp)[:20]))
+    return type(resp).__name__
+
+
+def _body_for_log(resp: Any) -> str:
+    """One-line, bounded rendering of a poll answer for the DEBUG log."""
+    try:
+        text = json.dumps(resp, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = repr(resp)
+    flat = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(flat.split())[:_BODY_LOG_MAX]
 
 
 def _async_fallback_hint(result_path: str) -> str:
@@ -367,6 +388,20 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
                 break
             status = (status_resp.get("status") or status_resp.get("searchStatus") or "").lower()
             last_status = status
+            # Without this line a job that stays "in progress" is silent in the log until the
+            # deadline. Only the status word and the key NAMES go to INFO; the (bounded) body is
+            # DEBUG-only, since an answer may carry fields we have not seen.
+            log.info(
+                "job %s poll #%d status=%r keys=[%s] elapsed=%.0fs",
+                job.job_id,
+                job.poll_count,
+                status[:40],
+                _top_keys(status_resp),
+                job.elapsed,
+            )
+            log.debug(
+                "job %s poll #%d body=%s", job.job_id, job.poll_count, _body_for_log(status_resp)
+            )
 
             if status in ("complete", "completed"):
                 # Step 3: fetch the result
