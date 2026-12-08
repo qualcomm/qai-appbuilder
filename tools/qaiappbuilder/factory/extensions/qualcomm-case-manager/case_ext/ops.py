@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import config, confirm_gate, drafts
+from . import config, confirm_gate, drafts, log
 from .client import CaseClient
 from .confirm_gate import Result
 from .errors import CaseError
@@ -182,6 +182,66 @@ def _created(draft_id: str) -> dict[str, Any] | None:
     return None
 
 
+REUSE_WINDOW = 30 * 60  # a re-save with the same subject inside this time updates the same draft
+
+
+def find_reusable(subject: str) -> str:
+    """The id of a recent, not yet submitted new-case draft with this subject, or ''.
+
+    The assistant may save twice (before and after asking the user for the missing values)
+    and forget the draft id the first time; this keeps that from leaving two copies.
+    """
+    wanted = " ".join(str(subject or "").split()).casefold()
+    if not wanted:
+        return ""
+    now = time.time()
+    for item in drafts.list_all():  # newest first
+        if now - float(item["updated_at"]) > REUSE_WINDOW:
+            break
+        if item["mode"] != "new" or " ".join(item["title"].split()).casefold() != wanted:
+            continue
+        if draft_status(item["id"])["status"] == "unsubmitted":
+            return str(item["id"])
+    return ""
+
+
+def check_choices(fields: Any) -> None:
+    """Refuse a project id or problem area that is not one of this account's real choices.
+
+    Uses the cached lists (fetched once, 6 h). Without an account nothing can be checked, and
+    the strict check in the dialog still runs later.
+    """
+    if not isinstance(fields, dict):
+        return
+    project = str(fields.get("CustomerProjectId") or "")
+    areas = [str(fields.get(f"ProblemArea{i}") or "") for i in (1, 2, 3)]
+    if not project and not any(areas):
+        return
+    try:
+        options = form_options()
+    except CaseError:
+        return
+    if project and project not in {p["id"] for p in options.get("projects", [])}:
+        raise CaseError(
+            "CustomerProjectId {value} is not a project of this account. Use the id returned "
+            "by case_query projects.",
+            value=project,
+        )
+    node: Any = options.get("problem_areas", {})
+    for level, value in enumerate(areas, start=1):
+        if not value:
+            break
+        children = list(node) if isinstance(node, dict) else list(node or [])
+        if value not in children:
+            raise CaseError(
+                "ProblemArea{level} {value} is not valid here. Use a combination returned by "
+                "case_query problem_areas.",
+                level=level,
+                value=value,
+            )
+        node = node[value] if isinstance(node, dict) else []
+
+
 def draft_status(draft_id: str) -> dict[str, str]:
     """``submitted`` (a case number came back) or ``unsubmitted``; ``case`` is that number."""
     receipt = _created(draft_id)
@@ -279,20 +339,9 @@ def prepare(draft_id: str) -> dict[str, Any]:
     notes: list[str] = []
     if draft["mode"] == "new":
         client.check_routing(draft["fields"])
-        tracking = draft["fields"].get("CustomerTrackingNumber")
-        if tracking:
-            same = [
-                r
-                for r in client.rows("GET", "/cases")
-                if r.get("CustomerTrackingNumber") == tracking
-            ]
-            if same:
-                nums = ", ".join(str(r.get("CaseNumber")) for r in same)
-                raise CaseError(
-                    "A case with this CustomerTrackingNumber already exists: {numbers}.",
-                    numbers=nums,
-                )
-        notes.append("Checked: project, problem area combination, contact, tracking number.")
+        # No duplicate search here: it downloads the whole case list on every check. The assistant
+        # can look a tracking number up on request (case_query list_cases with tracking_number).
+        notes.append("Checked: project, problem area combination, contact.")
     else:
         client.get_case(draft["case_number"])
         if draft.get("comment"):
@@ -329,6 +378,66 @@ def _refuse_if_submitted(draft: dict[str, Any]) -> None:
 # -- execute (only from the confirmed dialog) ----------------------------------------------
 
 
+# Storage drops a file that was not attached within 24 hours (API document 3.2.1.4), so an earlier
+# upload is only resumed while it is younger than this (a little less, to be safe).
+_RESUME_WINDOW = 23 * 3600
+
+# Content-Type of an upload by file extension. The signed URL may fix the type, so a common
+# one is sent instead of always "application/octet-stream"; an unknown extension falls back to it.
+_CONTENT_TYPES = {
+    ".txt": "text/plain",
+    ".log": "text/plain",
+    ".md": "text/markdown",
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".xml": "application/xml",
+    ".html": "text/html",
+    ".zip": "application/zip",
+    ".gz": "application/gzip",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+_DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+
+def content_type_for(path: str | Path) -> str:
+    return _CONTENT_TYPES.get(Path(path).suffix.lower(), _DEFAULT_CONTENT_TYPE)
+
+
+def _age_seconds(path: Path) -> float:
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
+def _stranded_upload(number: str, name: str, size: int) -> tuple[str, Path] | None:
+    """The ``FileKey`` of an earlier attempt that put this file on storage but did not finish.
+
+    Only the last step (attach it to the case) is missing then, so it is retried with the same
+    key instead of sending the file again. The receipt must be for the same case and the same
+    file name and size, whichever draft it came from (a failed update is often rebuilt as a new
+    draft); the newest such receipt wins. Returns ``(FileKey, receipt path)``.
+    """
+    paths = sorted(_receipt_dir().glob("*-upload*-*.json"), key=_age_seconds)
+    for path in paths:
+        r = _read_receipt(path)
+        if (
+            r.get("status") == "needs_reconciliation"
+            and r.get("stage") == "file_uploaded"
+            and r.get("CaseNumber") == number
+            and r.get("file") == name
+            and r.get("size") == size
+            and isinstance(r.get("FileKey"), str)
+            and r["FileKey"]
+            and _age_seconds(path) < _RESUME_WINDOW
+        ):
+            return r["FileKey"], path
+    return None
+
+
 def _upload_all(
     client: CaseClient, draft: dict[str, Any], number: str, lines: list[Any]
 ) -> list[dict[str, Any]]:
@@ -358,18 +467,33 @@ def _upload_all(
             failed.append(att)
             continue
         try:
-            r = client.api("POST", f"/cases/{number}/attachments", {"filename": name})
-            c = r.get("Content")
-            if not isinstance(c, dict) or not isinstance(c.get("FileKey"), str) or not c["FileKey"]:
-                raise CaseError("The upload start did not return a FileKey.", uncertain=True)
-            key = c["FileKey"]
-            receipt.save(stage="upload_url_received", FileKey=key)
-            client.upload_bytes(
-                c.get("PreSignedURL"), Path(att["path"]), "application/octet-stream"
-            )
-            receipt.save(stage="file_uploaded")
+            stranded = _stranded_upload(number, name, int(att["size"]))
+            if stranded is not None:
+                # the file is already on storage: only attach it (never send it a second time)
+                key = stranded[0]
+                receipt.save(stage="file_uploaded", FileKey=key, resumed_from=stranded[1].name)
+                lines.append(Msg("- {name}: already uploaded earlier, finishing the attachment", name=name))
+            else:
+                r = client.api("POST", f"/cases/{number}/attachments", {"filename": name})
+                c = r.get("Content")
+                if (
+                    not isinstance(c, dict)
+                    or not isinstance(c.get("FileKey"), str)
+                    or not c["FileKey"]
+                ):
+                    raise CaseError("The upload start did not return a FileKey.", uncertain=True)
+                key = c["FileKey"]
+                receipt.save(stage="upload_url_received", FileKey=key)
+                client.upload_bytes(c.get("PreSignedURL"), Path(att["path"]), content_type_for(name))
+                receipt.save(stage="file_uploaded")
             client.finalize(number, key)
             receipt.save(status="attachment_completed", stage="completed")
+            if stranded is not None:
+                # the earlier attempt is settled: it must not be picked up again
+                old = _read_receipt(stranded[1])
+                old.update(status="attachment_completed", stage="completed", settled_by=receipt.path.name)
+                with contextlib.suppress(OSError):
+                    stranded[1].write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
             lines.append(Msg("- {name}: attached", name=name))
         except (CaseError, OSError) as exc:
             err = (
@@ -443,7 +567,8 @@ def _execute(draft: dict[str, Any]) -> Result:
                 status="needs_reconciliation" if exc.uncertain else "rejected",
                 error=client.safe(exc.result()),
             )
-            return Result(False, _failure("Creating the case", exc, receipt.path.name))
+            _log_failure("create case", exc, receipt)
+            return Result(False, _failure("Creating the case", exc, str(receipt.path)))
         receipt.save(
             status="created",
             CaseNumber=number,
@@ -480,7 +605,8 @@ def _execute(draft: dict[str, Any]) -> Result:
                     status="needs_reconciliation" if exc.uncertain else "rejected",
                     error=client.safe(exc.result()),
                 )
-                return Result(False, _failure("Adding the comment", exc, receipt.path.name))
+                _log_failure("add comment", exc, receipt)
+                return Result(False, _failure("Adding the comment", exc, str(receipt.path)))
     failed: list[dict[str, Any]] = []
     if draft["attachments"]:
         lines.append(Msg("Attachments:"))
@@ -489,10 +615,26 @@ def _execute(draft: dict[str, Any]) -> Result:
     return Result(not failed, Lines(lines), {"case_number": number, "draft_deleted": deleted})
 
 
+def _log_failure(what: str, exc: CaseError, receipt: Receipt) -> None:
+    """One log line per failed write: the HTTP status and where the receipt is.
+
+    Never the response body or any field of the draft (they may hold customer data).
+    """
+    status = exc.details.get("http_status", "-") if isinstance(exc.details, dict) else "-"
+    log.error(
+        "%s failed: http_status=%s outcome_unknown=%s receipt=%s",
+        what,
+        status,
+        exc.uncertain,
+        receipt.path,
+    )
+
+
 def _failure(what: str, exc: CaseError, receipt_name: str) -> Msg:
     """What failed, why, whether the outcome is known, and what the service itself said."""
     tail = (
-        "The outcome is UNKNOWN: check the case on the server before trying again."
+        "The outcome is UNKNOWN: the case may already exist. Look it up (ask the assistant to "
+        "search by the customer tracking number) before trying again."
         if exc.uncertain
         else "Nothing was created or changed."
     )

@@ -25,8 +25,10 @@ REQUIRED = {
     "CaseType",
     "ContactEmail",
     "AMSSDMSSBuildID",
+    # Rev. H lists this as optional, but a create without it returns HTTP 500 (confirmed in testing).
+    "CustomerTrackingNumber",
 }
-OPTIONAL = {"CustomerTrackingNumber", "FieldTest", "TelAFReleaseID", "TestCase"}
+OPTIONAL = {"FieldTest", "TelAFReleaseID", "TestCase"}
 ALIASES = {"Subject": "subject", "Description": "description", "Priority": "priority"}
 CASE_TYPES = {
     "General Query",
@@ -50,9 +52,9 @@ COMMENT_MAX = 4000
 # for ``priority`` (Rev. H, 3.1.2.2 / 3.1.8.2), written as in its JSON request example
 # (``"4 - Low"``, a plain hyphen) and with the document's own spelling of the top level.
 # The parameter table prints the dash as an en dash, which is typographic; the example is
-# what goes on the wire. The same set the reference skill ``qcom_case_create`` accepts is
-# validated (``PRIORITIES``, which also takes ``1 - Critical``): which top-level spelling the
-# service really wants is unconfirmed, so a draft that carries either one is not rejected.
+# what goes on the wire. Both spellings of the top level are validated (``PRIORITIES`` also
+# takes ``1 - Critical``): which one the service really wants is unconfirmed, so a draft that
+# carries either is not rejected.
 PRIORITY_CHOICES = ("1 - Crititcal", "2 - High", "3 - Medium", "4 - Low", "Escalate To TAM")
 CASE_TYPE_CHOICES = (
     "General Query",
