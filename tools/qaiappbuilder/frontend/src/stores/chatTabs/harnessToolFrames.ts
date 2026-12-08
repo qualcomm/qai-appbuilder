@@ -133,6 +133,7 @@ function parseQuestionItem(obj: Record<string, unknown>): PendingQuestionItem | 
     ...(header !== undefined ? { header } : {}),
     options: parseQuestionOptions(obj["options"]),
     multiple: obj["multiple"] === true,
+    ...(obj["optional"] === true ? { optional: true } : {}),
   };
 }
 

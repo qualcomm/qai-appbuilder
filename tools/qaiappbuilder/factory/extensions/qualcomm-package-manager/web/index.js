@@ -23,16 +23,16 @@ export function activate(api) {
           label: () => tr("查一个 CR 的详情和状态", "Details and status of a CR"),
           ask: () =>
             tr(
-              "我想查一个 CR 的详情和状态。请先问我 CR 编号。",
-              "I want the details and status of a CR. Ask me for the CR number first.",
+              "我想查一个 CR 的详情和状态。请用 question 工具弹窗向我询问 CR 编号。",
+              "I want the details and status of a CR. Use the question tool to ask me for the CR number.",
             ),
         },
         {
           label: () => tr("查一个 ST 的 CR 列表和最新构建、下载链接", "CRs, latest builds and download links of an ST"),
           ask: () =>
             tr(
-              "我想查一个 ST 的 CR 列表、最新构建和下载链接。请先问我 ST 编号。",
-              "I want the CRs, the latest builds and the download links of an ST. Ask me for the ST number first.",
+              "我想查一个 ST 的 CR 列表、最新构建和下载链接。请用 question 工具弹窗向我询问 ST 编号。",
+              "I want the CRs, the latest builds and the download links of an ST. Use the question tool to ask me for the ST number.",
             ),
         },
         {
@@ -47,8 +47,8 @@ export function activate(api) {
           label: () => tr("查找工具、检查许可证", "Find a tool, check a license"),
           ask: () =>
             tr(
-              "我想查找一个工具或检查它的许可证。请先问我工具名。",
-              "I want to find a tool or check its license. Ask me for the tool name first.",
+              "我想查找一个工具或检查它的许可证。请用 question 工具弹窗向我询问工具名。",
+              "I want to find a tool or check its license. Use the question tool to ask me for the tool name.",
             ),
         },
       ],
@@ -60,16 +60,16 @@ export function activate(api) {
           label: () => tr("某个 CR 是否已在某个构建里", "Is a CR already in a build"),
           ask: () =>
             tr(
-              "我想知道某个 CR 是否已经包含在某个构建里。请先问我 CR 编号和构建号。",
-              "I want to know whether a CR is already in a build. Ask me for the CR number and the build first.",
+              "我想知道某个 CR 是否已经包含在某个构建里。请用 question 工具弹窗逐项向我询问 CR 编号和构建号。",
+              "I want to know whether a CR is already in a build. Use the question tool to ask me for the CR number and the build.",
             ),
         },
         {
           label: () => tr("两个构建之间的 CR 差异、某版本的已知问题", "CR differences between two builds, known issues of a version"),
           ask: () =>
             tr(
-              "我想比较两个构建之间的 CR 差异，或查某个版本的已知问题。请先问我要哪一个以及需要的编号。",
-              "I want the CR differences between two builds, or the known issues of a version. Ask me which one and for the numbers you need.",
+              "我想比较两个构建之间的 CR 差异，或查某个版本的已知问题。请用 question 工具弹窗先问我要哪一个（可选项），再询问需要的编号。",
+              "I want the CR differences between two builds, or the known issues of a version. Use the question tool to ask me which one (with options), then for the numbers you need.",
             ),
         },
       ],
@@ -81,16 +81,16 @@ export function activate(api) {
           label: () => tr("把 CR 添加到一个 ST", "Add CRs to an ST"),
           ask: () =>
             tr(
-              "我想把一些 CR 添加到一个 ST。请先告诉我需要提供哪些信息（ST 编号、CR 编号、基线构建），等我回复后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
-              "I want to add CRs to an ST. First tell me what you need (the ST number, the CR numbers, the baseline build). After I answer, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
+              "我想把一些 CR 添加到一个 ST。请用 question 工具弹窗逐项向我询问（ST 编号、CR 编号、基线构建），收齐后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
+              "I want to add CRs to an ST. Use the question tool to ask me for each item (the ST number, the CR numbers, the baseline build). Once I have answered, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
             ),
         },
         {
           label: () => tr("创建一个 Standard Request (SR)", "Create a Standard Request (SR)"),
           ask: () =>
             tr(
-              "我想创建一个 Standard Request。请先告诉我需要提供哪些信息（软件产品、CR 编号、基线构建，备注可选），等我回复后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
-              "I want to create a Standard Request. First tell me what you need (the software product, the CR numbers, the baseline build, optional comments). After I answer, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
+              "我想创建一个 Standard Request。请用 question 工具弹窗逐项向我询问（软件产品、CR 编号、基线构建，备注可选），收齐后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
+              "I want to create a Standard Request. Use the question tool to ask me for each item (the software product, the CR numbers, the baseline build, optional comments). Once I have answered, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
             ),
         },
       ],
@@ -102,8 +102,8 @@ export function activate(api) {
           label: () => tr("检查两个版本之间的 Diff 是否可用，需要时下载", "Is the Diff between two releases ready; download it"),
           ask: () =>
             tr(
-              "我想要两个版本之间的 Diff。请先问我软件产品和两个版本号，先检查 Diff 是否可用，我要求时再下载。",
-              "I want the Diff between two releases. Ask me for the software product and the two release tags, check whether the Diff is ready, and only download it if I ask.",
+              "我想要两个版本之间的 Diff。请用 question 工具弹窗逐项向我询问软件产品和两个版本号，先检查 Diff 是否可用，我要求时再下载。",
+              "I want the Diff between two releases. Use the question tool to ask me for the software product and the two release tags, check whether the Diff is ready, and only download it if I ask.",
             ),
         },
       ],
