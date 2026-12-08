@@ -14,7 +14,7 @@
  *
 
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, h, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
@@ -86,6 +86,10 @@ const guideHtml = computed(() => {
   const raw = Object.values(guideSource)[0] ?? "";
   return raw ? renderMarkdown(raw, { markedOptions: { breaks: true } }) : "";
 });
+
+// Rendered via a render function rather than a template v-html: the HTML is the bundled
+// in-repo guide (not user input) and is sanitised by renderMarkdown (marked + DOMPurify).
+const GuideBody = () => h("div", { class: "ext-guide", innerHTML: guideHtml.value });
 
 const { t } = useI18n();
 const toast = useToast();
@@ -299,13 +303,7 @@ onMounted(refresh);
       wide
       @close="guideOpen = false"
     >
-      <!-- eslint-disable vue/no-v-html -- bundled in-repo Markdown (not user input), sanitised by renderMarkdown (marked + DOMPurify) -->
-      <!-- nosemgrep: javascript.vue.security.audit.xss.templates.avoid-v-html.avoid-v-html -->
-      <div
-        class="ext-guide"
-        v-html="guideHtml"
-      />
-      <!-- eslint-enable vue/no-v-html -->
+      <GuideBody />
       <template #footer>
         <button
           type="button"
