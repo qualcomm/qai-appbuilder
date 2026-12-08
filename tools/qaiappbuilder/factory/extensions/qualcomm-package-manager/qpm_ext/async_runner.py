@@ -40,6 +40,7 @@ and easy to follow.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -164,6 +165,32 @@ def _body_for_log(resp: Any) -> str:
     return " ".join(flat.split())[:_BODY_LOG_MAX]
 
 
+_REASON_LOG_MAX = 200
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _reason_for_log(text: Any) -> str:
+    """A failure message as one short line with URLs removed (they can name internal hosts)."""
+    flat = "".join(ch if ch.isprintable() else " " for ch in str(text or ""))
+    flat = _URL_RE.sub("<url>", flat)
+    return " ".join(flat.split())[:_REASON_LOG_MAX]
+
+
+def _outcome_of(job: AsyncJob, result: Any) -> tuple[str, str]:
+    """``(outcome, reason)`` of a finished job, for the one-line end log."""
+    if job.state == STATE_FAILED:
+        return "error", _reason_for_log(job.error)
+    if getattr(result, "ok", False):
+        return "ok", ""
+    message = _reason_for_log(getattr(result, "message", ""))
+    low = message.lower()
+    if "timed out" in low:
+        return "timeout", message
+    if "stopped because" in low:
+        return "stopped", message
+    return "failed", message
+
+
 def _async_fallback_hint(result_path: str) -> str:
     """Match the fallback advice by a keyword of the result path."""
     for key, hint in _ASYNC_FALLBACK.items():
@@ -276,6 +303,18 @@ def submit_async_job(
                 job.completed_at = time.time()
             result = None
 
+        # The one line that says how the job ended; without it a failed or timed-out job only
+        # shows up as ``ok=False`` on the tool line, with the reason stored nowhere but the chat.
+        outcome, reason = _outcome_of(job, result)
+        log.info(
+            "async job %s ended outcome=%s polls=%d elapsed=%.0fs%s",
+            job.job_id,
+            outcome,
+            job.poll_count,
+            job.elapsed,
+            f" reason={reason!r}" if reason else "",
+        )
+
         if on_done:
             try:
                 on_done(job.job_id, result)
@@ -341,6 +380,9 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
             return SkillResult(
                 ok=False, message=f"The job was submitted but no requestId came back: {submit_resp}"
             )
+
+        # Ties our job id to QSC's own id, so a stuck job can be looked up on the server side.
+        log.info("async job %s accepted requestId=%s", job.job_id, _reason_for_log(request_id)[:64])
 
         # Step 2: poll
         status_path = status_path_fn(request_id)

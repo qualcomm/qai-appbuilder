@@ -2084,6 +2084,98 @@ def test_poll_body_log_is_one_bounded_line(world):
     assert len(text) <= runner._BODY_LOG_MAX and "\n" not in text and "\x00" not in text
 
 
+def _run_job(runner, worker):
+    """Run a real async job to its end and return the ext-logger INFO lines."""
+    job_id = runner.submit_async_job("test job", worker)
+    assert runner.wait_for_job(job_id, timeout=5) is not None
+    # the end line is written by the job thread right after it publishes the result
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and runner.get_job_status(job_id)["state"] not in (
+        "done",
+        "failed",
+    ):
+        time.sleep(0.01)
+    return job_id
+
+
+@pytest.mark.parametrize(
+    "result, expect",
+    [
+        ("ok", "outcome=ok polls=2"),
+        ("timeout", "outcome=timeout"),
+        ("stopped", "outcome=stopped"),
+        ("failed", "outcome=failed"),
+        ("raise", "outcome=error"),
+    ],
+)
+def test_a_finished_job_logs_one_end_line_with_outcome_and_reason(
+    world, caplog, result, expect
+):
+    runner = pkg(world, "async_runner")
+    skill = pkg(world, "skills.st_skills").SkillResult
+    messages = {
+        "timeout": "The async job timed out (waited more than 1800s, polled 3 time(s)).",
+        "stopped": "The job was stopped because the extension was reloaded or disabled.",
+        "failed": "The async job failed: see https://internal.corp.example/x?k=1 for detail",
+    }
+
+    def worker(job):
+        job.poll_count = 2
+        if result == "raise":
+            raise RuntimeError("boom at https://internal.corp.example/y")
+        return skill(ok=result == "ok", message=messages.get(result, "fine"))
+
+    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+        job_id = _run_job(runner, worker)
+        # the end line is logged after the state flips; give the thread a moment
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any(
+            "ended" in r.getMessage() for r in caplog.records
+        ):
+            time.sleep(0.01)
+    ends = [r.getMessage() for r in caplog.records if f"job {job_id} ended" in r.getMessage()]
+    assert len(ends) == 1 and expect in ends[0]
+    if result == "ok":
+        assert "reason=" not in ends[0]
+    else:
+        assert "reason=" in ends[0]
+    assert "internal.corp.example" not in ends[0]  # URLs never reach the log
+
+
+def test_the_end_line_reason_is_one_short_line(world):
+    runner = pkg(world, "async_runner")
+    text = runner._reason_for_log("a\nb\u0000 " + "z" * 5000)
+    assert len(text) <= runner._REASON_LOG_MAX and "\n" not in text and "\x00" not in text
+
+
+def test_the_qsc_request_id_is_logged_once_the_job_is_accepted(world, monkeypatch, caplog):
+    runner = pkg(world, "async_runner")
+    monkeypatch.setattr(runner._stop, "wait", lambda _t=None: False)
+
+    class Client:
+        def get(self, path, params=None):
+            return {"status": "Complete", "data": []}
+
+    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+        job_id = runner.poll_qsc_async(
+            Client(), lambda: {"requestId": "cdf48f06-bd61"}, lambda _: "/s", lambda _: "/s", "t"
+        )
+        assert runner.wait_for_job(job_id, timeout=5) is not None
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert f"async job {job_id} accepted requestId=cdf48f06-bd61" in text
+
+
+def test_the_tool_line_carries_the_duration(world, monkeypatch, caplog):
+    monkeypatch.setattr(
+        pkg(world, "dispatcher"), "dispatch", lambda *a, **kw: SimpleNamespace(ok=True, message="m")
+    )
+    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+        call(world, "qpm_query", intent="get_cr_detail", params={"cr_ids": [1]})
+    lines = [r.getMessage() for r in caplog.records if "tool intent=" in r.getMessage()]
+    assert len(lines) == 1
+    assert "ok=True" in lines[0] and re.search(r"duration_ms=\d+", lines[0])
+
+
 def test_unknown_image_status_blocks_even_with_not_fixed_row(world, monkeypatch):
     cr = pkg(world, "skills.cr_skills")
     monkeypatch.setattr(

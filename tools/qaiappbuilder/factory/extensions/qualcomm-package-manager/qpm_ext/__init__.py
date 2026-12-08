@@ -24,6 +24,7 @@ retried, and is refused if the check is older than the confirm gate's time limit
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -115,10 +116,16 @@ def _run(intent: str, params: dict[str, Any], groups: frozenset[str], conversati
     if dispatcher.resolve_intent(intent) == "search_cr":
         # The tool owns polling, not the model; aliases and explicit false cannot bypass it.
         params["wait"] = True
+    started = time.monotonic()
     result = dispatcher.dispatch(
         intent, allowed_groups=groups, conversation_id=conversation_id, **params
     )
-    log.info("tool intent=%s ok=%s", dispatcher.resolve_intent(intent), bool(result.ok))
+    log.info(
+        "tool intent=%s ok=%s duration_ms=%d",
+        dispatcher.resolve_intent(intent),
+        bool(result.ok),
+        round((time.monotonic() - started) * 1000),
+    )
     return _text(result)
 
 
