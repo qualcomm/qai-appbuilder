@@ -32,6 +32,80 @@ export function activate(api) {
     margin: "8px 0",
   };
 
+  // ---- Quick start (a sibling of Settings under the chat box) ----------------------------
+  // The document list lives in web/qraft-docs.json: [{ "name": ..., "dcn": ... }].
+  const DOCS_URL = new URL("qraft-docs.json", import.meta.url).href;
+  api.panel({
+    id: "guide",
+    title: { en: "Quick start", "zh-CN": "快速上手", "zh-TW": "快速上手" },
+    component: {
+      name: "QualcommSkillQuickStart",
+      setup() {
+        const query = ref("");
+        const allDocs = ref([]);
+        const docsError = ref("");
+        onMounted(async () => {
+          try {
+            const res = await fetch(DOCS_URL, { cache: "no-cache" });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            allDocs.value = (Array.isArray(data) ? data : []).filter(
+              (d) => d && typeof d.name === "string" && typeof d.dcn === "string",
+            );
+          } catch (err) {
+            docsError.value = `${tr("读取文档列表失败：", "Failed to load the document list: ")}${message(err)}`;
+          }
+        });
+        const docs = computed(() => {
+          // Fuzzy: every whitespace-separated term must appear in the name or DCN.
+          const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+          return allDocs.value.filter((d) => {
+            const hay = `${d.name} ${d.dcn}`.toLowerCase();
+            return terms.every((t) => hay.includes(t));
+          });
+        });
+        const link = (label) =>
+          h("a", { href: "https://docs.qualcomm.com", target: "_blank", rel: "noopener noreferrer" }, label);
+        return () =>
+          h("div", { style: { padding: "12px", color: "inherit" } }, [
+            h(
+              "p",
+              isEnglish.value
+                ? [
+                    "Qualcomm Qraft Skills are published as ZIP packages. Search for the document number (DCN) on the ",
+                    link("Qualcomm website"),
+                    ", download the ZIP, then upload it on the Settings page to install.",
+                  ]
+                : [
+                    "Qualcomm Qraft Skill 以 ZIP 包形式发布，可按文档编号（DCN）在",
+                    link("高通网站"),
+                    "搜索并下载，然后在设置页面上传安装",
+                  ],
+            ),
+            h("input", {
+              type: "text",
+              class: "config-input",
+              value: query.value,
+              placeholder: tr("搜索文档名称或 DCN", "Search document name or DCN"),
+              "aria-label": tr("搜索文档", "Search documents"),
+              onInput: (event) => {
+                query.value = event.target.value;
+              },
+              style: { width: "100%", boxSizing: "border-box", margin: "8px 0" },
+            }),
+            docs.value.length
+              ? h(
+                  "ul",
+                  docs.value.map((d) =>
+                    h("li", { key: d.dcn, style: { fontSize: "15px", margin: "6px 0" } }, [`${d.name}: `, h("span", { style: { fontFamily: "inherit" } }, d.dcn)]),
+                  ),
+                )
+              : h("p", docsError.value || tr("没有匹配的文档。", "No matching documents.")),
+          ]);
+      },
+    },
+  });
+
   api.panel({
     title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
     component: {
