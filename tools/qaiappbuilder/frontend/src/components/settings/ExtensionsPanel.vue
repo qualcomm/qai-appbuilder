@@ -299,11 +299,13 @@ onMounted(refresh);
       wide
       @close="guideOpen = false"
     >
-      <!-- eslint-disable-next-line vue/no-v-html -- in-repo Markdown, sanitised by renderMarkdown -->
+      <!-- eslint-disable vue/no-v-html -- bundled in-repo Markdown (not user input), sanitised by renderMarkdown (marked + DOMPurify) -->
+      <!-- nosemgrep: javascript.vue.security.audit.xss.templates.avoid-v-html.avoid-v-html -->
       <div
         class="ext-guide"
         v-html="guideHtml"
       />
+      <!-- eslint-enable vue/no-v-html -->
       <template #footer>
         <button
           type="button"
