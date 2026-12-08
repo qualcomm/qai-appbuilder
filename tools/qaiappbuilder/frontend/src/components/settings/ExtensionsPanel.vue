@@ -31,16 +31,67 @@ import {
   type InstallSummary,
 } from "@/api/extensions";
 import { ApiError } from "@/api/errors";
+import ChannelInfoDialog from "@/components/channels/ChannelInfoDialog.vue";
 import ExtensionSettingsForm from "@/components/settings/ExtensionSettingsForm.vue";
+import { renderMarkdown } from "@/composables/markdown";
 import { useExtensionModes } from "@/composables/useExtensionModes";
 import { useToast } from "@/composables/useToast";
+
+// The guide ships inside the app bundle (installed with the frontend), so it opens offline.
+const guideSource = import.meta.glob<string>("../../help-content/extension-development-guide.*.md", {
+  eager: true,
+  query: "?raw",
+  import: "default",
+});
+const guideOpen = ref(false);
+const GUIDE_FILENAME = "extension-development-guide.md";
+
+/** Save the guide's Markdown where the user chooses (browser save dialog). */
+async function saveGuide(): Promise<void> {
+  const raw = Object.values(guideSource)[0] ?? "";
+  if (!raw) return;
+  const blob = new Blob([raw], { type: "text/markdown;charset=utf-8" });
+  const picker = (window as unknown as {
+    showSaveFilePicker?: (o: unknown) => Promise<{
+      createWritable: () => Promise<{ write: (b: Blob) => Promise<void>; close: () => Promise<void> }>;
+    }>;
+  }).showSaveFilePicker;
+  try {
+    if (picker) {
+      const handle = await picker({
+        suggestedName: GUIDE_FILENAME,
+        types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+    } else {
+      // Browsers without the File System Access API: a normal download.
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = GUIDE_FILENAME;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+    toast.success(t("extensions.guideSaved"));
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") return; // user cancelled
+    toast.error(errText(err));
+  }
+}
+const guideHtml = computed(() => {
+  const raw = Object.values(guideSource)[0] ?? "";
+  return raw ? renderMarkdown(raw, { markedOptions: { breaks: true } }) : "";
+});
 
 const { t } = useI18n();
 const toast = useToast();
 const modes = useExtensionModes();
 
 const extensions = ref<ExtensionStatus[]>([]);
-const directory = ref("");
 const loading = ref(false);
 const busy = ref<string | null>(null);
 const expanded = ref<Set<string>>(new Set());
@@ -63,7 +114,6 @@ async function refresh(): Promise<void> {
   try {
     const r = await listExtensions();
     extensions.value = r.extensions;
-    directory.value = r.directory;
   } catch (err) {
     toast.error(t("extensions.toast.loadFailed", { error: errText(err) }));
   } finally {
@@ -241,6 +291,30 @@ onMounted(refresh);
     class="ext-panel"
     data-testid="extensions-panel"
   >
+    <ChannelInfoDialog
+      :open="guideOpen"
+      icon="📘"
+      :title="t('extensions.guideLink')"
+      subtitle=""
+      wide
+      @close="guideOpen = false"
+    >
+      <!-- eslint-disable-next-line vue/no-v-html -- in-repo Markdown, sanitised by renderMarkdown -->
+      <div
+        class="ext-guide"
+        v-html="guideHtml"
+      />
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          data-testid="ext-guide-save"
+          @click="saveGuide"
+        >
+          {{ t("extensions.guideSave") }}
+        </button>
+      </template>
+    </ChannelInfoDialog>
     <header class="ext-panel__head">
       <div>
         <h3 class="ext-panel__title">
@@ -249,12 +323,13 @@ onMounted(refresh);
         <p class="ext-panel__subtitle">
           {{ t("extensions.subtitle") }}
         </p>
-        <p
-          v-if="directory"
-          class="ext-panel__dir"
-          :title="directory"
-        >
-          {{ t("extensions.directory") }} <code>{{ directory }}</code>
+        <p class="ext-panel__subtitle">
+          {{ t("extensions.guidePrefix") }}
+          <a
+            href="#"
+            data-testid="ext-guide-link"
+            @click.prevent="guideOpen = true"
+          >{{ t("extensions.guideLink") }}</a>
         </p>
       </div>
       <div class="ext-panel__actions">
@@ -621,11 +696,13 @@ onMounted(refresh);
 </template>
 
 <style>
+.ext-guide { line-height: 1.6; overflow-wrap: anywhere; }
+.ext-guide pre { overflow: auto; }
+.ext-guide table { display: block; overflow: auto; }
 .ext-panel { display: flex; flex-direction: column; gap: var(--space-4); }
 .ext-panel__head { display: flex; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 .ext-panel__title { margin: 0; font-size: var(--text-lg); color: var(--text-primary); }
-.ext-panel__subtitle, .ext-panel__muted, .ext-panel__dir { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-secondary); }
-.ext-panel__dir code { font-size: var(--text-xs); }
+.ext-panel__subtitle, .ext-panel__muted { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-secondary); }
 .ext-panel__actions { display: flex; gap: var(--space-2); align-items: flex-start; flex-wrap: wrap; }
 .ext-panel__empty { padding: var(--space-6); text-align: center; border: 1px dashed var(--border); border-radius: var(--radius-md, 8px); }
 .ext-hidden { display: none; }

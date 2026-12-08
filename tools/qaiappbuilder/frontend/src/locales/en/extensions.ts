@@ -10,8 +10,11 @@ const extensions = {
   builtin: "Built-in",
   builtinHint: "Ships with the app: you can disable it, not uninstall it.",
   title: "Extensions",
-  subtitle: "Add your own tools, skills, prompts and MCP servers. Extensions run with the same rights as the app: install only ones you trust.",
-  directory: "Folder:",
+  subtitle: "Extensions add new features to the app. Install, enable and manage them here.",
+  guidePrefix: "Want to build your own? See the",
+  guideLink: "Extension Development Guide",
+  guideSave: "Save to…",
+  guideSaved: "Guide saved.",
   empty: {
     title: "No extensions installed.",
     hint: "Add a .zip or a folder, or put one into the folder above and click Reload all.",

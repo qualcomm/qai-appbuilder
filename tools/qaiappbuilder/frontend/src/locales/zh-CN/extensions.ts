@@ -10,8 +10,11 @@ const extensions = {
   builtin: "内置",
   builtinHint: "随应用提供：可以停用，不能卸载。",
   title: "扩展",
-  subtitle: "添加你自己的工具、技能、提示词和 MCP 服务器。扩展与应用同权限运行：只安装可信的扩展。",
-  directory: "目录：",
+  subtitle: "扩展用来为应用增加新功能。你可以在这里安装、启用和管理扩展。",
+  guidePrefix: "想自己开发扩展？请参考",
+  guideLink: "扩展开发指南",
+  guideSave: "保存到…",
+  guideSaved: "指南已保存。",
   empty: {
     title: "还没有安装扩展。",
     hint: "添加 .zip 或文件夹，或直接放进上面的目录后点「全部重新加载」。",
