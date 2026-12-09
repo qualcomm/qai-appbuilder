@@ -44,6 +44,11 @@ from qai.chat.application._token_estimate_helpers import (
 from qai.chat.application.ports import ContextCompressionPort
 from qai.chat.domain.reference_ledger import strip_read_selector
 
+#: Mirrors ``_single_agent_turn.MID_TURN_USER_META_KEY`` (adapters must not
+#: import the use-case layer). A ``role:user`` wire row carrying it continues
+#: the current turn instead of starting a new one — see :func:`_parse_turns`.
+_MID_TURN_USER_META_KEY: str = "__mid_turn_user__"
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -550,11 +555,20 @@ def _parse_turns(body: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
     Keeping whole turns together guarantees ``assistant{tool_calls}`` and its
     matching ``role=tool`` replies stay in the same unit.
+
+    A ``role=user`` row tagged :data:`_MID_TURN_USER_META_KEY` (a mid-turn
+    user injection or a folded background notice) is NOT a turn boundary: it
+    continues the turn it lands in. Splitting on it made that row the
+    "current turn" and left the turn's real user prompt, plus every tool
+    round before the row, in the older (droppable) turns.
     """
     turns: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     for msg in body:
-        if msg.get("role") == "user":
+        if (
+            msg.get("role") == "user"
+            and not (current and msg.get(_MID_TURN_USER_META_KEY) is True)
+        ):
             if current:
                 turns.append(current)
             current = [msg]
@@ -1346,20 +1360,36 @@ class ThreeLevelContextCompressor(ContextCompressionPort):
         prior_entries = _existing_fold_entries(user_msg)
         rendered: dict[int, list[str]] = {}
 
+        def _is_mid_turn_row(group: list[dict[str, Any]]) -> bool:
+            return (
+                len(group) == 1
+                and group[0].get("role") == "user"
+                and group[0].get(_MID_TURN_USER_META_KEY) is True
+            )
+
         def _candidate(keep: int) -> list[dict[str, Any]]:
             folded = groups[: len(groups) - keep]
             entries = list(prior_entries)
+            # A mid-turn user row (an injection / a sub-agent's result notice)
+            # is information the model must still act on, not a finished tool
+            # call: it is never folded into the progress block (that would
+            # clip it), it stays verbatim, right after the head, in order.
+            carried: list[dict[str, Any]] = []
             for i in range(len(folded)):
+                if _is_mid_turn_row(groups[i]):
+                    carried.append(groups[i][0])
+                    continue
                 if i not in rendered:
                     rendered[i] = _render_fold_entries(groups[i])
                 entries.extend(rendered[i])
+            folds_tools = any(not _is_mid_turn_row(g) for g in folded)
             head = (
                 _with_fold_block(user_msg, _cap_fold_entries(entries))
-                if folded
+                if folds_tools
                 else user_msg
             )
             kept = [m for g in groups[len(groups) - keep:] for m in g]
-            return [head, *kept, *final]
+            return [head, *carried, *kept, *final]
 
         # Newest groups are the most relevant: keep as many as fit, never
         # fewer than one (the model must see the result it is reacting to).

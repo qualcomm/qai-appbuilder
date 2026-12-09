@@ -1,0 +1,199 @@
+# ---------------------------------------------------------------------
+# Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+# SPDX-License-Identifier: BSD-3-Clause
+# ---------------------------------------------------------------------
+
+"""Mid-turn ``role:user`` rows of a live turn: background notices + injections.
+
+A live agentic turn grows two kinds of ``role:user`` rows AFTER its real user
+prompt:
+
+* a **background notice** — the SYSTEM_NOTICE row(s) a finished sub-agent /
+  background job left on the conversation, folded into ONE wire message with
+  the :data:`SYSTEM_NOTICE_WIRE_PREFIX` envelope;
+* a **mid-turn injection** — the text the user typed with the "inject" button.
+
+Neither starts a new user turn, yet both are ``role:user`` on the wire. This
+module owns the three pieces every consumer of those rows needs:
+
+* :func:`fold_pending_notices` — read + batch the pending notices into one
+  wire message WITHOUT acknowledging them (the caller ACKs only after the
+  round's request was built, so a failure leaves them pending);
+* :data:`MID_TURN_USER_META_KEY` + :func:`is_mid_turn_user_row` — the marker
+  that tells the context compressor (and the wire rebuilders) "this
+  ``role:user`` row continues the current turn, it is not a turn boundary";
+* :func:`strip_mid_turn_markers` — removes the marker from a send copy so it
+  never reaches a provider payload.
+
+Pure: no I/O beyond the ``coordinator`` / ``conversations`` objects passed in.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from qai.chat.application.use_cases._single_agent_turn import (
+    MID_TURN_USER_META_KEY,
+)
+from qai.chat.domain.content import MessageRole
+from qai.chat.domain.message import (
+    SYSTEM_NOTICE_META_DEDUP_KEY,
+    SYSTEM_NOTICE_META_SOURCE_ID,
+)
+from qai.platform.logging import get_logger
+
+__all__ = [
+    "MID_TURN_USER_META_KEY",
+    "NoticeFold",
+    "fold_notice_bodies",
+    "fold_pending_notices",
+    "is_mid_turn_user_row",
+    "mark_mid_turn_user_row",
+    "strip_mid_turn_markers",
+]
+
+_log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class NoticeFold:
+    """One batched notice wire message plus the keys it carries.
+
+    ``content`` is the full ``role:user`` content (envelope prefix included);
+    ``keys`` are the coordinator dedup keys folded into it, in transcript
+    order. Nothing is acknowledged by building a fold.
+    """
+
+    content: str
+    keys: tuple[str, ...]
+
+    def wire_message(self) -> dict[str, Any]:
+        """The ``role:user`` wire row for this fold, marked as mid-turn."""
+        return mark_mid_turn_user_row({"role": "user", "content": self.content})
+
+
+def mark_mid_turn_user_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Return ``row`` tagged as a mid-turn ``role:user`` row (mutates + returns)."""
+    row[MID_TURN_USER_META_KEY] = True
+    return row
+
+
+def is_mid_turn_user_row(row: Any) -> bool:
+    """True for a ``role:user`` wire row that continues the current turn."""
+    return (
+        isinstance(row, dict)
+        and row.get("role") == "user"
+        and row.get(MID_TURN_USER_META_KEY) is True
+    )
+
+
+def strip_mid_turn_markers(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy of ``messages`` with the mid-turn marker removed (rows copied only if marked)."""
+    return [
+        {k: v for k, v in m.items() if k != MID_TURN_USER_META_KEY}
+        if isinstance(m, dict) and MID_TURN_USER_META_KEY in m
+        else m
+        for m in messages
+    ]
+
+
+def fold_notice_bodies(bodies: list[tuple[str, str]], *, prefix: str) -> str:
+    """Batch ``(source_id, body)`` pairs into one envelope text.
+
+    One body → that body verbatim. Several → a count header plus one
+    ``── <source> ──`` section per body, so the model can attribute each
+    result by text rather than by row position.
+    """
+    if len(bodies) == 1:
+        batch = bodies[0][1]
+    else:
+        parts: list[str] = [
+            f"{len(bodies)} background tasks have completed."
+            f" Resume your work using the results below."
+        ]
+        for src, body in bodies:
+            parts.append(f"\u2500\u2500 {src} \u2500\u2500\n{body}" if src else body)
+        batch = "\n".join(parts)
+    return f"{prefix}{batch}"
+
+
+async def fold_pending_notices(  # noqa: PLR0911, PLR0912 -- each early exit is a distinct "leave the keys pending" reason.
+    *,
+    coordinator: Any,
+    conversations: Any,
+    tab_id: Any,
+    conversation_id: Any,
+    settle_timeout_ms: int,
+    prefix: str,
+) -> NoticeFold | None:
+    """Fold every pending, readable notice of ``tab_id`` into ONE wire message.
+
+    Returns ``None`` (fold nothing) when there is no coordinator, nothing is
+    pending, a headless drain already owns the keys, the producer's writes did
+    not settle in time, or no pending key has a readable row. Never raises.
+
+    Does NOT acknowledge anything: the caller ACKs ``fold.keys`` once the
+    message really is on a request it built, so a failure in between leaves
+    the keys pending for the coordinator's post-turn headless drain.
+    """
+    if coordinator is None:
+        return None
+    try:
+        snap = coordinator.snapshot(tab_id)
+    except Exception as exc:  # noqa: BLE001 — never break a turn
+        _log.warning(
+            "chat.coord.pending_snapshot_failed",
+            tab_id=str(tab_id),
+            error=type(exc).__name__,
+            error_msg=str(exc),
+        )
+        return None
+    if not snap.has_pending:
+        return None
+    # A headless drain already owns these keys — it rebuilds its own wire from
+    # the live conversation, so folding them here too would double-summarise.
+    if snap.is_headless_running:
+        return None
+    # The rows must be readable before we can fold their text in.
+    settled, _flushed = await coordinator.settle_pending(tab_id, settle_timeout_ms)
+    if not settled:
+        return None
+    wanted = set(snap.pending_keys)
+    try:
+        snapshot_conv = await conversations.find(conversation_id)
+    except Exception as exc:  # noqa: BLE001 — never break a turn
+        _log.warning(
+            "chat.coord.pending_notice_lookup_failed",
+            tab_id=str(tab_id),
+            error=type(exc).__name__,
+            error_msg=str(exc),
+        )
+        return None
+    if snapshot_conv is None:
+        return None
+    keys: list[str] = []
+    bodies: list[tuple[str, str]] = []
+    for m in snapshot_conv.messages:
+        if m.role is not MessageRole.SYSTEM_NOTICE:
+            continue
+        meta = m.meta if isinstance(m.meta, dict) else None
+        if meta is None:
+            continue
+        key = meta.get(SYSTEM_NOTICE_META_DEDUP_KEY)
+        if not isinstance(key, str) or key not in wanted or key in keys:
+            continue
+        text = getattr(getattr(m, "content", None), "text", "") or ""
+        if not text:
+            continue
+        src = meta.get(SYSTEM_NOTICE_META_SOURCE_ID)
+        bodies.append((src if isinstance(src, str) else "", text))
+        keys.append(key)
+    if not bodies:
+        # Pending keys with no readable row (a producer that notified before
+        # persisting): nothing to fold, nothing to ack.
+        return None
+    return NoticeFold(
+        content=fold_notice_bodies(bodies, prefix=prefix),
+        keys=tuple(keys),
+    )

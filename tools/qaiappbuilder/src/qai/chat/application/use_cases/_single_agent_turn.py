@@ -104,7 +104,18 @@ __all__ = [
     "ToolExecutionItem",
     "ToolExecutor",
     "build_send_wire",
+    "MID_TURN_USER_META_KEY",
 ]
+
+#: Wire-dict key marking a ``role:user`` row that CONTINUES the current turn
+#: rather than starting a new one: a mid-turn user injection (the "inject"
+#: button) or a folded background notice. The context compressor and the
+#: wire rebuilders use it to find the turn's REAL user prompt (a plain
+#: "last ``role:user``" scan would land on the injection / notice and hand the
+#: real prompt + every tool round before it to the droppable history).
+#: Internal only: :func:`build_send_wire` strips it, so it never reaches a
+#: provider payload.
+MID_TURN_USER_META_KEY: str = "__mid_turn_user__"
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +143,10 @@ def build_send_wire(
     Shallow per-message copies keep the growing ``wire_messages`` (which
     carries the sentinel + display-only fields for UI parity) untouched.
     """
-    _display_only = ("created_at", "request_id", "usage", "duration_ms")
+    _display_only = (
+        "created_at", "request_id", "usage", "duration_ms",
+        MID_TURN_USER_META_KEY,
+    )
     send: list[dict[str, Any]] = []
     for m in wire_messages:
         if not isinstance(m, dict):
@@ -790,6 +804,8 @@ class SingleAgentTurnKernel:
                     injected_msg: dict[str, Any] = {
                         "role": "user",
                         "content": injected_content,
+                        # Continues the current turn (see the key's doc).
+                        MID_TURN_USER_META_KEY: True,
                     }
                     if assistant_timestamp is not None:
                         injected_msg["created_at"] = assistant_timestamp()
