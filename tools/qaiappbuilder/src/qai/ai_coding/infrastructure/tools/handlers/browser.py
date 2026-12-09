@@ -224,7 +224,28 @@ async def _dispatch_op(  # noqa: C901,PLR0911,PLR0912 - flat op dispatch table
             path=path, full_page=bool(args.get("full_page")), selector=sel
         )
         return _ok(f"screenshot saved to {saved}", tab=tab.name, path=saved)
-    raise ToolError(f"browser run: unknown op {op!r}")
+    raise ToolError(_unknown_op_message(op))
+
+
+#: Valid ``op`` names, in the order the dispatch table above checks them.
+_VALID_OPS = (
+    "observe", "aria_snapshot", "extract", "goto", "click", "fill", "type", "press",
+    "scroll", "scroll_into_view", "select", "upload_file", "drag",
+    "wait_for_selector", "wait_for_url", "wait_for_load_state", "screenshot",
+)
+
+
+def _unknown_op_message(op: str) -> str:
+    """Error text for an unknown ``op``: the valid list, plus where the name lives."""
+    from qai.platform.web_automation.facade import CODE_ONLY_TAB_METHODS
+
+    msg = f"browser run: unknown op {op!r}. Valid ops: {', '.join(_VALID_OPS)}."
+    if op in CODE_ONLY_TAB_METHODS:
+        msg += (
+            f" {op!r} is a helper of the 'tab' object inside 'code' "
+            f"(e.g. code=\"return tab.{op}(...)\"), not an op."
+        )
+    return msg
 
 
 def _require(args: dict[str, Any], key: str, op: str) -> Any:
