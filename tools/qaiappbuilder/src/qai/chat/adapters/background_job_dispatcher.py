@@ -721,6 +721,19 @@ class BackgroundJobDispatcher:
                 error_msg=str(exc),
             )
 
+        # A synchronous ``wait`` can return this very result while the row
+        # above was being written (the first check ran before it did): the
+        # agent already holds the result, so telling it again would feed it
+        # twice.  The row stays (it is the UI card); only the notify is skipped.
+        if dedup_key in self._suppressed:
+            _log.info(
+                "bg_dispatcher.suppressed_by_wait",
+                dedup_key=dedup_key,
+                tab_id=str(tab_id),
+                after_persist=True,
+            )
+            return
+
         # 5. Notify the coordinator — this is the tell-the-agent step.
         await self._coordinator.notify(
             tab_id=tab_id,
