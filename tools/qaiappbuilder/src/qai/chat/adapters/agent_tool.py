@@ -120,6 +120,7 @@ from qai.chat.application.use_cases._single_agent_turn import (
     SingleAgentTurnKernel,
     ToolExecutionItem,
 )
+from qai.chat.application.use_cases._turn_notices import explore_needs_runtime_hint
 from qai.chat.application.use_cases._workspace_context import (
     resolve_workspace_context_files as _resolve_workspace_context_files,
 )
@@ -1024,6 +1025,7 @@ class AgentToolHandler:
 
     async def _spawn_via_bridge(self, request: ToolInvocationRequest) -> str:
         """Admit a background sub-agent; return the handle text for the model."""
+        spawn_request = self._build_spawn_request(request.arguments)
         try:
             handle = await self._bridge.spawn(
                 conv_id=request.conversation_id.value,
@@ -1037,15 +1039,16 @@ class AgentToolHandler:
                 # re-enters ``iter_events`` from ``_execute_tool_call`` — so
                 # there is no sub-agent type to guard against self-spawn.
                 parent_agent_type=None,
-                spawn_request=self._build_spawn_request(request.arguments),
+                spawn_request=spawn_request,
             )
         except SubAgentError as err:
             return err.render_for_llm()
+        hint = explore_needs_runtime_hint(spawn_request.agent_type, spawn_request.prompt)
         return (
             f"[Started sub-agent {handle.subagent_id}. It runs in the "
             f"background; call sub_agent(action=wait, id={handle.subagent_id}) "
             f"to get its result or sub_agent(action=stop, "
-            f"id={handle.subagent_id}) to cancel it.]"
+            f"id={handle.subagent_id}) to cancel it.{hint or ''}]"
         )
 
     @staticmethod

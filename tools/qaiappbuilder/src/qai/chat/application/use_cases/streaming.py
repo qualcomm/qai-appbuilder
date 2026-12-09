@@ -198,6 +198,7 @@ from qai.chat.application.use_cases._turn_notices import (
     fold_pending_notices as _fold_pending_notices_fn,
     MAX_UNSETTLED_REMINDERS as _MAX_UNSETTLED_REMINDERS,
     is_mid_turn_user_row as _is_mid_turn_user_row,
+    explore_needs_runtime_hint as _explore_needs_runtime_hint,
     mark_mid_turn_user_row as _mark_mid_turn_user_row,
     render_unsettled_reminder as _render_unsettled_reminder,
     strip_mid_turn_markers as _strip_mid_turn_markers,
@@ -1026,9 +1027,15 @@ def _agent_tool_schema() -> dict[str, Any]:
                     },
                     "subagent_type": {
                         "description": (
-                            "Optional. 'general' (default) = full tool set, may "
-                            "change files / run commands; 'explore' = strictly "
-                            "READ-ONLY search (read/glob/grep/web_fetch only)."
+                            "Optional. 'general' (default) = the full tool set: "
+                            "read/write/edit, exec, AND browser; may change "
+                            "files and run commands. 'explore' = strictly "
+                            "READ-ONLY search (read/glob/grep/ast_grep/list/"
+                            "web_fetch only): it has NO browser and NO exec, so "
+                            "it can only read code and cannot open a page, run "
+                            "a program or do any hands-on test. Use 'general' "
+                            "whenever the task needs to actually run or open "
+                            "something (e.g. test a web page in a browser)."
                         ),
                         "type": "string",
                         "enum": ["general", "explore"],
@@ -15383,7 +15390,12 @@ class StreamChatUseCase:
                 tc_frame=tc_frame,
                 tool_results=tool_results,
                 seq=seq,
-                text=self._render_spawn_ack(sub_handle),
+                text=self._render_spawn_ack(
+                    sub_handle,
+                    hint=_explore_needs_runtime_hint(
+                        spawn_request.agent_type, spawn_request.prompt,
+                    ),
+                ),
                 ok=True,
             ):
                 yield fr
@@ -15474,8 +15486,14 @@ class StreamChatUseCase:
         return spawn_request, extra
 
     @staticmethod
-    def _render_spawn_ack(sub_handle: SubAgentHandle) -> str:
+    def _render_spawn_ack(
+        sub_handle: SubAgentHandle, *, hint: str | None = None,
+    ) -> str:
         """The tool-result text a successful spawn returns to the parent LLM.
+
+        ``hint`` is an optional extra sentence appended inside the bracket (a
+        soft correction, e.g. an ``explore`` sub-agent given a task that needs
+        a browser); the spawn itself already happened and is not undone.
 
         Deliberately states the three things the model needs to behave well
         with an async handle: the id it can act on, that the work is running
@@ -15489,7 +15507,8 @@ class StreamChatUseCase:
             " Its completion will arrive automatically on a later turn with"
             " no user action required. Continue with your other work; if you"
             " need the result before you can proceed, call"
-            f' sub_agent(action="wait", id="{sub_handle.subagent_id}").]'
+            f' sub_agent(action="wait", id="{sub_handle.subagent_id}").'
+            f"{hint or ''}]"
         )
 
     async def _emit_agent_ack(

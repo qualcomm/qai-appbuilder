@@ -47,6 +47,7 @@ __all__ = [
     "MAX_UNSETTLED_REMINDERS",
     "MID_TURN_USER_META_KEY",
     "NoticeFold",
+    "explore_needs_runtime_hint",
     "fold_notice_bodies",
     "fold_pending_notices",
     "is_mid_turn_user_row",
@@ -253,4 +254,52 @@ def render_unsettled_reminder(subagent_ids: list[str]) -> str:
         f"{how} to get the result, then act on it (fix what it found) and only "
         "then finish. If the user explicitly told you not to wait for it, "
         "say so briefly and finish."
+    )
+
+
+#: Words in a task that ask for something only a sub-agent with ``browser`` /
+#: ``exec`` can do (open a page, run the program). Lower-case; matched as
+#: substrings of the lower-cased task. Deliberately a short, unambiguous list:
+#: this only drives a soft hint, so a miss is harmless and a false hit costs
+#: one sentence.
+_RUNTIME_TASK_WORDS: tuple[str, ...] = (
+    "browser",
+    "浏览器",
+    "headless",
+    "playwright",
+    "puppeteer",
+    "实机",
+    "实际运行",
+    "实际打开",
+    "actually run",
+    "actually open",
+    "run the page",
+    "open the page",
+    "end-to-end",
+    "e2e test",
+)
+
+
+def explore_needs_runtime_hint(agent_type: str, task: str) -> str | None:
+    """A hint when an ``explore`` sub-agent was given a task that needs a runtime.
+
+    ``explore`` is read-only (read/glob/grep/ast_grep/list/web_fetch): it has no
+    ``browser`` and no ``exec``. A model that writes "open it in the browser and
+    test" but picks ``explore`` gets a sub-agent that can only read the source,
+    and burns a full run reporting that it could not do what was asked. Returns
+    the sentence to append to the spawn acknowledgement, or ``None`` when the
+    type / task pair is fine. It never refuses the spawn: a read-only review of
+    a task that merely mentions a browser is a legitimate use.
+    """
+    if agent_type != "explore":
+        return None
+    low = (task or "").lower()
+    if not any(word in low for word in _RUNTIME_TASK_WORDS):
+        return None
+    return (
+        " NOTE: this sub-agent is type 'explore' (read-only: it has NO browser "
+        "and NO exec), but its task asks for something that needs to run the "
+        "page/program. It can only review the source. If you need a real run, "
+        "stop it (sub_agent action=stop) and start a 'general' sub-agent, "
+        "which has browser and exec."
     )
