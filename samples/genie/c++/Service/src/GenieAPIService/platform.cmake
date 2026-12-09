@@ -377,35 +377,12 @@ if (MSVC)
                 BUILD_IN_SOURCE OFF
         )
 
-        ExternalProject_Add(AdrenoOpenCLKernels
-                URL https://softwarecenter.qualcomm.com/api/download/software/tools/Adreno_Kernel_Library_GGML/Windows/0.0.15/adreno-opencl-kernels-0.0.15.zip
-                URL_HASH SHA256=325c89a3bce51abe95f40c6bacece005d5ca9cf6166eb5f17d33592cd13ab795
-                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-                SOURCE_DIR ${CMAKE_BINARY_DIR}/adreno-opencl-kernels-src
-                CONFIGURE_COMMAND ""
-                BUILD_COMMAND ""
-                INSTALL_COMMAND ""
-        )
-        list(APPEND EXTERNAL_BIN ${CMAKE_BINARY_DIR}/adreno-opencl-kernels-src/adreno-opencl-kernels.dll)
-
         # ggml-cpu 后端在 ARM64 上不支持 MSVC(cl.exe),需要 Clang,与 MNN 保持一致的 Ninja + clang-cl 工具链
-        set(KLEIDIAI_SRC_DIR ${CMAKE_BINARY_DIR}/kleidiai-src)
-        ExternalProject_Add(KleidiAISrc
-                GIT_REPOSITORY https://github.com/ARM-software/kleidiai.git
-                GIT_TAG 77bf24e290d30988a5d5792041442af99f60ebf0
-                GIT_SHALLOW OFF
-                SOURCE_DIR ${KLEIDIAI_SRC_DIR}
-                PATCH_COMMAND ${CMAKE_COMMAND} -DKLEIDIAI_SRC_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/kleidiai_windows_clang.cmake
-                CONFIGURE_COMMAND ""
-                BUILD_COMMAND ""
-                INSTALL_COMMAND ""
-        )
-
         set(LLAMACPP_SRC_DIR ${G_EXTERNAL_DIR}/llama.cpp)
         ExternalProject_Add(Libllama.cpp
                 SOURCE_DIR ${LLAMACPP_SRC_DIR}
                 BINARY_DIR ${CMAKE_BINARY_DIR}/llama-cpp-build
-                DEPENDS OpenCLICDLoader KleidiAISrc
+                DEPENDS OpenCLICDLoader
                 PATCH_COMMAND ${CMAKE_COMMAND} -DLLAMACPP_SRC_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/llama_opencl_kqvd48.cmake
                 CMAKE_GENERATOR Ninja
                 CMAKE_ARGS
@@ -423,13 +400,12 @@ if (MSVC)
                 "-DCMAKE_CXX_FLAGS=-march=armv8.7-a -fvectorize -ffp-model=fast -fno-finite-math-only -DNOMINMAX"
                 -DOpenMP_libomp_LIBRARY=${MSVC_CLANG_LIBOMP_LIBRARY}
                 -DGGML_CPU_KLEIDIAI=ON
-                -DFETCHCONTENT_SOURCE_DIR_KLEIDIAI=${KLEIDIAI_SRC_DIR}
                 -DGGML_OPENCL=ON
                 # 预编译 Adreno OpenCL kernel 支持，详见 playbook 3.3.5
                 -DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON
                 # fork README 第7节要求的 Adreno OpenCL 运行时 kernel 支持(与上面预编译 bin kernel 并存)
                 -DGGML_OPENCL_USE_ADRENO_KERNELS=ON
-                -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=OFF
+                -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=ON
                 -DGGML_OPENCL_EMBED_KERNELS=ON
                 -DGGML_OPENCL_TARGET_VERSION=300
                 -DLLAMA_CURL=OFF
@@ -442,6 +418,11 @@ if (MSVC)
                 BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target ggml-base --target ggml --target ggml-cpu --target ggml-opencl --target llama --target llama-common --target mtmd --target llama-completion
                 BUILD_IN_SOURCE OFF
                 INSTALL_COMMAND ""
+        )
+        ExternalProject_Add_Step(Libllama.cpp patch_kleidiai
+                COMMAND ${CMAKE_COMMAND} -DKLEIDIAI_SRC_DIR=<BINARY_DIR>/_deps/kleidiai-src -P ${CMAKE_CURRENT_LIST_DIR}/kleidiai_windows_clang.cmake
+                DEPENDEES configure
+                DEPENDERS build
         )
         list(APPEND EXTERNAL_HEADER_PATH
                 ${LLAMACPP_SRC_DIR}/include
@@ -463,6 +444,7 @@ if (MSVC)
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/ggml-cpu.dll
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/ggml-base.dll
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/ggml-opencl.dll
+                ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/adreno-opencl-kernels.dll
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/mtmd.dll
                 ${CMAKE_BINARY_DIR}/llama-cpp-build/bin/llama-common.dll
                 # llama-completion.exe + llama-completion-impl.dll，详见 playbook 3.3.5
