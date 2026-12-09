@@ -30,8 +30,29 @@ from typing import Any
 from qai.ai_coding.infrastructure.tools.errors import ToolError
 from qai.ai_coding.infrastructure.tools.handlers._shared import _ok
 from qai.platform.logging import get_logger
+from qai.platform.turn_soft_steer_ctx import get_tool_caller
 
 _log = get_logger(__name__)
+
+#: How many characters of a sub-agent's id prefix its tab names.
+_OWNER_PREFIX_LEN = 8
+
+
+def _owner_prefix() -> str:
+    """``"<id>-"`` for a sub-agent's tabs, ``""`` for the main agent.
+
+    The browser (and its tab table) is shared by the whole conversation: the main
+    agent and every sub-agent default to a tab called ``main``, so one closing or
+    re-opening "its" ``main`` pulled the page out from under another that was
+    mid-test. A sub-agent's tab names therefore carry its own id; the main
+    agent's names are left exactly as they were. The id's TAIL is used - ULIDs
+    minted close together share their leading time bits.
+    """
+    caller = get_tool_caller()
+    agent_id = caller[0] if caller else "main"
+    if not agent_id or agent_id == "main":
+        return ""
+    return f"{agent_id[-_OWNER_PREFIX_LEN:]}-"
 
 _VALID_ACTIONS = ("open", "close", "run")
 
@@ -48,7 +69,11 @@ async def tool_browser(
     action = args.get("action")
     if action not in _VALID_ACTIONS:
         raise ToolError("browser: 'action' must be one of open|close|run")
-    name = args.get("name") or "main"
+    # What the model calls the tab, and what the shared browser calls it. They
+    # differ only for a sub-agent, and the model only ever sees its own name.
+    own_name = args.get("name") or "main"
+    prefix = _owner_prefix()
+    name = f"{prefix}{own_name}"
 
     # Import here so a build without Playwright still imports this handler
     # module cleanly (the manager is only ever injected when it is available).
@@ -77,7 +102,7 @@ async def tool_browser(
                 dialogs=args.get("dialogs"),
             )
             _log.info("browser_tool.ok", extra={"action": "open", "tab": name, "url": tab.url()})
-            return _ok(f"browser open ok (tab={name})", tab=name, url=tab.url())
+            return _ok(f"browser open ok (tab={own_name})", tab=own_name, url=tab.url())
 
         if action == "close":
             want_kill = bool(args.get("kill"))
@@ -85,10 +110,12 @@ async def tool_browser(
             # kill only disconnects — the process (which the tool did NOT spawn)
             # keeps running and must be terminated by whatever started it.
             active_kind = getattr(browser_manager, "kind", None)
-            closed = await browser_manager.close(
+            closed = await _close(
+                browser_manager,
                 name=name,
-                all=bool(args.get("all")),
+                all_tabs=bool(args.get("all")),
                 kill=want_kill,
+                prefix=prefix,
             )
             _log.info("browser_tool.ok", extra={"action": "close", "closed": closed})
             msg = f"browser close ok ({closed} tab(s))"
@@ -104,6 +131,7 @@ async def tool_browser(
         # action == "run"
         tab = browser_manager.get(name)
         result = await _dispatch_run(tab, args)
+        _show_own_name(result, prefix, own_name)
         _log.info(
             "browser_tool.ok",
             extra={"action": "run", "tab": name, "op": args.get("op"), "has_code": bool(args.get("code"))},
@@ -114,12 +142,40 @@ async def tool_browser(
         raise
     except BrowserToolError as exc:
         _log.warning("browser_tool.error", extra={"action": action, "tab": name, "op": args.get("op"), "error": str(exc)})
-        raise ToolError(f"browser: {exc}") from exc
+        raise ToolError(f"browser: {_own_names(str(exc), prefix)}") from exc
     except Exception as exc:  # noqa: BLE001 - normalize everything else
         _log.warning("browser_tool.error", extra={"action": action, "tab": name, "op": args.get("op"), "error": repr(exc)})
         if type(exc).__name__ == "TimeoutError":
             raise ToolError(f"browser: operation timed out: {exc}") from exc
         raise ToolError(f"browser: {action} failed: {exc}") from exc
+
+
+async def _close(
+    manager: Any, *, name: str, all_tabs: bool, kill: bool, prefix: str
+) -> int:
+    """Close a tab / all of the caller's tabs.
+
+    A sub-agent never closes the whole browser out from under the others: its
+    ``all`` is limited to its own tabs, and ``kill`` (dispose the browser) is
+    only honoured when nothing else is left open.
+    """
+    if not prefix:
+        return await manager.close(name=name, all=all_tabs, kill=kill)
+    closed = await manager.close(name=name, all=all_tabs, kill=False, prefix=prefix)
+    if kill and not getattr(manager, "_tabs", True):
+        await manager.close(all=True, kill=True)
+    return closed
+
+
+def _own_names(text: str, prefix: str) -> str:
+    """Drop the owner prefix from tab names in an error the model will read."""
+    return text.replace(f"'{prefix}", "'") if prefix else text
+
+
+def _show_own_name(result: Any, prefix: str, own_name: str) -> None:
+    """Report the tab under the name the model gave it (not the prefixed one)."""
+    if prefix and isinstance(result, dict) and result.get("tab") == f"{prefix}{own_name}":
+        result["tab"] = own_name
 
 
 async def _dispatch_run(tab: Any, args: dict[str, Any]) -> dict[str, Any]:
