@@ -140,27 +140,32 @@ Look up in QAIRT docs:
 - If explicit `soc_id` config repeatedly fails (parse/compose/runtime), switch to architecture-based device config (for example `htp_arch`) and validate on target.
 - If explicit `soc_id` settings repeatedly fail (parse/compose/runtime), try removing `soc_id` and using architecture-based device config (for example `htp_arch`) with target-side validation.
 
-General VTCM guidance:
-- Use `vtcm_mb=0` as the default starting setting.
-- `vtcm_mb=0` may still fail on some targets; treat it as a starting point, not a guaranteed-working value.
-- 💡 **Hint — large models (weights > 500 MB)**: VTCM pressure is higher for large models. Even if `vtcm_mb=0` generates and loads successfully, higher values may improve HTP performance by reducing DDR spills. Running the full sweep (`vtcm_mb=0,1,2,3,4,8`) and picking the maximum passing value is especially worthwhile for large models.
-- **Host generation always succeeds for all `vtcm_mb` values** — the host cannot
-  detect whether a given VTCM size is supported by the target SoC at generation
-  time. The failure only surfaces at **runtime on the target device**.
-- If context load fails, sweep a small range and **validate each on the target device**:
-  - `vtcm_mb=0,1,2,3,4,8`
-- If your preferred `vtcm_mb` value fails, choose the **maximum passing `vtcm_mb`** from the sweep results and record both:
-  - preferred value (failed) and error signature
-  - selected fallback value (max passing) used for final deployment
-- **Do NOT stop at the first passing value** — a lower value passing does not mean
-  higher values also fail. Always complete the full sweep and pick the maximum
-  passing value (higher VTCM = more on-chip memory = better HTP performance).
+General VTCM guidance (deployment: find **one** workable value; performance
+sweeps are in [`optimization.md`](optimization.md)):
+- `vtcm_mb=0` = SoC maximum (needs a valid `soc_id`).
+  The maximum depends on the SoC (2–16 MB). Detect it; do not ask the user.
+  Use the SDK SoC table
+  (`qti.aisw.converters.common.backend_info.PyBackendInfo('HTP', '<SOC_NAME>').get_soc_info_subset().vtcmSizeinMB`)
+  or `vtcmSize` from `qnn-context-binary-utility` on a `vtcm_mb=0` binary.
+- Start with `vtcm_mb=0`; validate on the target (load + one inference +
+  accuracy). If it passes, deploy it.
+- Error handling: `0` or a fixed value can still fail at **runtime on the
+  target** (host generation does not check it). Only on a VTCM runtime error,
+  step down: SoC maximum as a number, then half (e.g. `16 -> 8 -> 4 -> 2`);
+  stop at the first passing value. Record tried values, errors, and the
+  selected value.
 - Common runtime indicators of a bad VTCM setting:
   - `Request feature vtcm size with value <N> unsupported`
   - `Failed to register context to device and backend`
   - `Failed to create context from binary with err 0x138d`
 - soc_id setting may be optional. test remove it.
 - search web to get possible solution.
+
+### Compilation-time workspace overflow (Windows and Linux)
+
+Distinguish a target runtime VTCM configuration failure from a context-generator error that reports one operator workspace larger than the target hardware TCM maximum. A VTCM sweep cannot increase that physical maximum; use at most one alternate configuration attempt as a diagnostic, then inspect the failing operator's activation shape. For a convolution or windowed operator, consider an equivalent split along its dominant spatial or time dimension with the required overlap/halo, preserve boundary semantics, and validate ONNX checker, baseline parity, converter dry-run, and target inference. When the same workspace signature recurs across nodes, identify and repair the complete matching set before rebuilding context.
+
+
 
 
 
@@ -210,11 +215,16 @@ Context binary generation requires two config files that specify the target SoC.
 | `soc_id` | ✅ | Target SoC ID from QAIRT table — must be confirmed |
 | `dsp_arch` | ✅ | Target DSP architecture from QAIRT table — must be confirmed |
 | `O` | optional | Optimization level: `1`=fast compile, `3`=best runtime perf |
-| `vtcm_mb` | optional | VTCM budget in MB; `8` is a good default |
+| `vtcm_mb` | optional | VTCM budget in MB; `0` = SoC maximum (recommended). See General VTCM guidance |
 | `perf_profile` | optional | `burst` for latency-focused inference |
 | `rpc_control_latency` | optional | RPC dispatch latency hint in microseconds |
 
-> **Note**: `graph_names` must match the compiled QNN graph name. For AIMET outputs, this is often the library stem (e.g., `{MODEL_NAME}_ptq_q`), not the original ONNX model name.
+> **Note**: `graph_names` must match the compiled QNN graph name, not blindly the
+> library filename. On Linux, `qnn-model-lib-generator` commonly emits
+> `lib<GRAPH_NAME>.so`, so the leading `lib` is not part of the graph name
+> (for example, `libar128_cl256_1_of_1.so` contains graph
+> `ar128_cl256_1_of_1`). For other artifacts, inspect the generated C++/DLC
+> metadata and use the exact embedded name.
 
 ### 2b. Backend extension wrapper JSON
 
@@ -321,9 +331,9 @@ ssh <user>@<host> "cd <workdir> && source <qairt_setup> && python3 qai infer_yol
 Replace `<GRAPH_NAME>` with the graph name used by your converted QNN artifact/context source.
 Add `soc_id` and `dsp_arch` from Step 1 into the `devices` block.
 
-**Baseline — O=1, vtcm=2:**
+**Baseline candidate — O=1, vtcm=0:**
 ```json
-{"graphs":[{"graph_names":["<GRAPH_NAME>"],"vtcm_mb":2,"O":1}],"devices":[{"soc_id":<SOC_ID>,"dsp_arch":"<DSP_ARCH>","cores":[{"perf_profile":"burst","rpc_control_latency":50}]}]}
+{"graphs":[{"graph_names":["<GRAPH_NAME>"],"vtcm_mb":0,"O":1}],"devices":[{"soc_id":<SOC_ID>,"dsp_arch":"<DSP_ARCH>","cores":[{"perf_profile":"burst","rpc_control_latency":50}]}]}
 ```
 
 **Performance — O=3, vtcm=8:**

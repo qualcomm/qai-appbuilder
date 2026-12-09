@@ -64,6 +64,23 @@ REMOTE_DEVICE_INFO = <!-- Optional to configure. Leave empty for local inference
                            c) QAIRT setup script path on the target (user-provided; sets env vars / activates venv / initializes QAIRT)
                       -->
 
+# User choice for a decoder-only LLM (ignored for other models). Default: GENIE.
+#   GENIE       — Genie LLM API, runtime-owned KV (`references/genie_llm_contract.md`)
+#   QNN_CONTEXT — application-managed Prefill/Decode graphs through `python qai`
+#                 (`references/transformer_models_qairt.md`)
+# Fallback: if the Genie route fails (unsupported architecture/config, export or
+# conversion blocker, or a §8a–§8c gate that cannot pass), switch to QNN_CONTEXT,
+# record the failure and evidence in the Issue Log, and tell the user.
+LLM_RUNTIME = GENIE
+
+# Filled during model discovery from the detected topology and LLM_RUNTIME
+# (and the fallback, if taken).
+# One of:
+#   QNN_CONTEXT    — application-managed QNN/SNPE artifact through `python qai`
+#   GENIE_LLM      — Genie decoder LLM API with runtime-owned KV
+#   GENIE_PIPELINE — Genie multimodal pipeline API
+RESOLVED_INFERENCE_RUNTIME = <!-- AUTO: record detected route and evidence -->
+
 # Required when PRECISION is INT8/A16W8/INT4/A8W4 (i.e., not FP32/FP16).
 # Accepted formats:
 #   1) image folder
@@ -174,7 +191,7 @@ TARGET_ARCH   = <!-- derived from CONTEXT_BINARY_GEN and TARGET_DEVICE:
 | Criteria | Flow A — QNN | Flow B — SNPE |
 |---|---|---|
 | Output format | `.bin` + `.cpp` + `.so`/`.dll` | `.dlc` |
-| Inference API | `qai` wrapper (`python qai`) | `qai` wrapper (`python qai`) |
+| Inference API | `python qai` for application-managed QNN; Genie API when the resolved runtime route is `GENIE_LLM` / `GENIE_PIPELINE` | `python qai` for standalone/application-managed DLC; Genie API when a Genie-compatible DLC is selected by the Genie route |
 | Supported runtimes | HTP, CPU, GPU | DSP, CPU, GPU |
 | Context binary | ✅ Supported | ⚙️ Optional |
 | Quantization | FP16, FP32, BF16 (experimental export/input path only), INT8, A16W8 | FP16, FP32, BF16 (experimental source ONNX only), INT8, A16W8  |
@@ -216,7 +233,8 @@ Is PRECISION INT8 / A16W8 / INT4 / A8W4?
 - [ ] Convert `{ONNX_FILE}` using **{FLOW}** flow
 - [ ] (Optional) Quantize model to `{PRECISION}` using **{QUANT_TOOL}** with calibration data
 - [ ] (Required on ARM WIN / Optional on Linux — QNN only) Generate context binary for `{TARGET_DEVICE}`
-- [ ] Implement end-to-end inference pipeline using qai launcher
+- [ ] Discover and record `RESOLVED_INFERENCE_RUNTIME`
+- [ ] Implement end-to-end inference using the selected runtime API
 - [ ] Validate accuracy and performance against baseline
 - [ ] Profile model on target runtime and produce bottleneck + suggestion report
 - [ ] If `REMOTE_DEVICE_INFO` is set, complete remote deployment + target inference + runtime log collection (**required for final acceptance**)
@@ -423,11 +441,45 @@ OPSET         = <!-- e.g. 13 -->
 ## Phase 1: NPU Model Adaptation (Common, when needed)
 
 **Agent**: Model Adaptation Agent  
-**Reference**: `skills/aipc-toolkit/references/pytorch_modification.md`
+**References**:
+- `skills/aipc-toolkit/references/pytorch_modification.md`
+- `skills/aipc-toolkit/references/model-architectures/pytorch_surgery_qairt.md`
+  — NPU-specific PyTorch adaptation before QAIRT/ONNX export, including fixed
+  AR/CL shapes, model splitting, LoRA, attention rewrites, and KV-cache contracts.
 
 > **Scope**: All model-side changes required to make the model NPU-compatible — wrappers, fixed-shape assumptions, operator replacements, KV-cache flattening, `use_cache=False` export paths, etc. This is separate from environment setup (Phase 0) and ONNX export mechanics (Phase 2).
 > For transformer decoder models, this phase prepares explicit prefill/decode wrappers and KV-cache inputs/outputs before the Model Export Agent creates ONNX artifacts.
 > ⚠️ Do not mix NPU model adaptation work into Phase 0 (env checks) or Phase 2 (export mechanics). If adaptation is needed, complete and validate it here before proceeding to Phase 2.
+
+### Transformer Prefill/Decode Contract Gate
+
+For `MODEL_STRUCTURE = transformer_decoder`, record and freeze this contract
+before Phase 2 starts:
+
+```text
+PREFILL_AR               = <!-- fixed value or dynamic rule -->
+DECODE_AR                = <!-- usually 1 -->
+PREFILL_POSITION_RANGE   = <!-- e.g. 0..31 -->
+DECODE_POSITION_RULE     = <!-- e.g. 32, 33, ... -->
+PREFILL_CONV_STATE_SHAPE = <!-- exact shape or N/A -->
+DECODE_CONV_STATE_SHAPE  = <!-- exact shape or N/A -->
+PREFILL_KV_RULE          = <!-- exact length/update rule or N/A -->
+DECODE_KV_RULE           = <!-- sliding/update rule or N/A -->
+STATE_COUNT              = <!-- exact count -->
+STATE_ORDER              = <!-- ordered names or manifest path -->
+STATE_DTYPE              = <!-- dtype -->
+STATE_FINITE_REQUIRED    = YES
+STATE_UPDATE_RULE        = <!-- present -> past handoff -->
+```
+
+For hybrid-cache models, the minimum temporal check is:
+
+```text
+Prefill -> Decode step 1 -> Decode step 2
+```
+
+Phase 2 export must not start until this contract is complete and the PyTorch
+Prefill/Decode validation has passed.
 
 ### Tasks
 
@@ -440,6 +492,11 @@ OPSET         = <!-- e.g. 13 -->
   - For generic models: identify forward-path changes or wrapper needs that preserve semantics
   - For transformer decoder models: identify prefill/decode split, KV-cache shapes, cache type, and fixed-shape decode bring-up target
 
+- [ ] **1.2a** Freeze Transformer Prefill/Decode contract
+  - record AR, position rules, KV-cache rules, state count, state order, dtype, and exact shapes
+  - record the state handoff rule from Prefill to Decode
+  - link the contract record from `plan.md` and the Issue Log
+
 - [ ] **1.3** Implement PyTorch wrapper or adaptation code
   - Do not modify installed package source files
   - Keep model semantics unchanged
@@ -450,9 +507,15 @@ OPSET         = <!-- e.g. 13 -->
   - For transformer decoder models, validate prefill and decode wrappers separately
   - Record validation notes in `PYTORCH_ADAPTATION_NOTES`
 
+- [ ] **1.4a** Validate the frozen Transformer contract in PyTorch
+  - run Prefill
+  - run Decode step 1 using the Prefill state
+  - run Decode step 2 using the updated state
+  - verify state names/order, shapes, dtype, finite values, and update count
+
 - [ ] **1.5** Hand off export-ready model entry point or wrappers to Phase 2
 
-**Exit Criteria**: NPU model adaptation is either marked not needed (`PYTORCH_ADAPTATION_NEEDED = No`) or all model-side changes are validated and the export-ready entry point is handed off to Phase 2. Phase 2 must not start until this exit criteria is met.
+**Exit Criteria**: NPU model adaptation is either marked not needed (`PYTORCH_ADAPTATION_NEEDED = No`) or all model-side changes and the Transformer contract are validated. The export-ready model entry point and contract record must be handed off to Phase 2. Phase 2 must not start until this exit criteria is met.
 
 ---
 
@@ -474,6 +537,13 @@ OPSET         = <!-- e.g. 13 -->
   # Patch in-memory only — never modify library source code
   # patch_model_for_qnn(model) before torch.onnx.export()
   ```
+
+- [ ] **1.2a** Gate post-export ONNX surgery for graph growth
+  - Prefer a PyTorch-level change for high fan-out or semantic rewrites
+  - Record node, initializer, ONNX byte, external-data byte, and rewrite-fan-out metrics before/after each surgery pass
+  - Check for duplicated constants/index tensors and stop unexplained growth
+  - Run a bounded converter/libgen smoke test before scaling the rewrite across layers/components
+  - A response file may fix `Argument list too long`, but is not evidence that graph size or resource use is acceptable
 
 - [ ] **1.3** Export `{MODEL_NAME}` to `{ONNX_FILE}`
   ```python
@@ -499,6 +569,13 @@ OPSET         = <!-- e.g. 13 -->
   - Continue patching until ALL unsupported operators are resolved (unlimited iterations)
   - Record ALL patched operators in `PATCH_OPS` (comma-separated list)
   - Escalate only when: (a) no replacement pattern exists for an operator (B7), or (b) patch would change model semantics (B4)
+
+- [ ] **1.8** Verify Transformer contract at ONNX boundary
+  - Prefill and Decode AR match the frozen contract
+  - position-ID inputs match the contract
+  - KV-cache and recurrent/causal-convolution state names and order match
+  - ONNX inferred shapes and dtypes match the contract
+  - PyTorch/ONNX parity passes for Prefill and two consecutive Decode steps
 
 **Exit Criteria**: `{ONNX_FILE}` passes `onnx.checker` and produces correct outputs.
 
@@ -801,13 +878,13 @@ PY
   ```bash
   # Linux host
   cat > /tmp/soc{SOC_ID}_{DSP_ARCH}.conf << 'CONF'
-  {"graphs":[{"graph_names":["{MODEL_NAME}"],"vtcm_mb":0,"O":3}],"devices":[{"soc_id":{SOC_ID},"dsp_arch":"{DSP_ARCH}","cores":[{"perf_profile":"burst","rpc_control_latency":50}]}]}
+  {"graphs":[{"graph_names":["{MODEL_NAME}"],"vtcm_mb":{VTCM_MB},"O":3}],"devices":[{"soc_id":{SOC_ID},"dsp_arch":"{DSP_ARCH}","cores":[{"perf_profile":"burst","rpc_control_latency":50}]}]}
   CONF
   ```
 
   ```powershell
   # Windows host
-  '{"graphs":[{"graph_names":["{MODEL_NAME}"],"vtcm_mb":0,"O":3}],"devices":[{"soc_id":{SOC_ID},"dsp_arch":"{DSP_ARCH}","cores":[{"perf_profile":"burst","rpc_control_latency":50}]}]}' `
+  '{"graphs":[{"graph_names":["{MODEL_NAME}"],"vtcm_mb":{VTCM_MB},"O":3}],"devices":[{"soc_id":{SOC_ID},"dsp_arch":"{DSP_ARCH}","cores":[{"perf_profile":"burst","rpc_control_latency":50}]}]}' `
     | Set-Content C:\tmp\soc{SOC_ID}_{DSP_ARCH}.conf
   ```
 
@@ -890,11 +967,11 @@ PY
     -o {OUTPUT_DIR} -t windows-x86_64
   ```
 
-- [ ] **QNN-5.6** VTCM sweep — generate, deploy, and validate all values on target device:
+- [ ] **QNN-5.6** VTCM selection — select `{VTCM_MB}` on the target device
+  per `host_context_binary_gen.md` → General VTCM guidance:
 
   > Host generation always succeeds for all `vtcm_mb` values.
-  > Failures only surface at runtime on the target. Always sweep the full range
-  > and select the **maximum passing** value (higher = better HTP performance).
+  > Failures only surface at runtime on the target.
 
   Record results in VTCM sweep log below.
 
@@ -905,23 +982,23 @@ PY
 | <!-- --> | <!-- OK/FAIL --> | <!-- PASS/FAIL --> | <!-- ms --> | <!-- error msg --> |
 
 ```
-VTCM_PREFERRED  = <!-- value that failed, with error -->
-VTCM_SELECTED   = <!-- maximum passing value -->
+VTCM_SELECTED   = <!-- value selected by the workflow -->
 ```
 
-- [ ] **QNN-5.7** Deploy final context binary (maximum passing `vtcm_mb`) to target:
+- [ ] **QNN-5.7** Deploy final context binary (selected `vtcm_mb`) to target:
   ```bash
   scp {OUTPUT_DIR}/lib{MODEL_NAME}.so.bin <user>@<target-host>:<workdir>/
   ```
 
 - [ ] **QNN-5.8 (Linux fallback gate)** If context still fails on Linux, complete and log all applicable troubleshooting attempts before `.so` fallback:
   - confirm `SOC_ID`/`DSP_ARCH` from target identity
-  - sweep `vtcm_mb=0,1,2,3,4,8` (see above)
+  - run the `vtcm_mb` selection on target (see QNN-5.6)
   - test `soc_id`/`dsp_arch` alternatives from QAIRT mapping
   - test `htp_arch` / no-`soc_id` path when applicable
   - attach command + error log evidence in Issue Log
 
-**Exit Criteria**: Context binary generated on host, VTCM sweep completed on target, maximum passing `vtcm_mb` selected and deployed.
+**Exit Criteria**: `vtcm_mb` selected on target (tried values and errors
+recorded), and its context binary deployed.
 
 ---
 
@@ -937,18 +1014,20 @@ Before `QNN-6` / `SNPE-6` and `Phase 7` can be marked ✅ Done, real inference m
 - Run the complete model-specific inference path required to produce user-meaningful outputs.
 - For CV models, this means image/video preprocessing, model execution, and task postprocessing such as class labels, boxes, masks, keypoints, embeddings, or scores.
 - For audio/speech models, this means waveform/feature preprocessing, model execution, and task postprocessing such as transcript, tokens, embeddings, or scores.
-- For text/LLM decoder models, this means prompt tokenization, required prefill/KV-cache handling when applicable, decode for one or more generated tokens, and detokenization to text.
+- For text/LLM decoder models, this means prompt tokenization, Prefill and at least two consecutive Decode steps, and detokenization to text.
+  - For `QNN_CONTEXT`, the application performs the documented explicit-state handoff.
+  - For `GENIE_LLM`, use one `GenieContext` / Dialog and Genie generation API; do not materialize, concatenate, truncate, or re-feed `past_*` / `present_*` tensors in application code. The required evidence and final acceptance gates are `genie_llm_contract.md` §8a–§8c.
 - For multimodal/custom models, this means all required modality preprocessors, model execution, and task-specific decoded outputs.
 - If `REMOTE_DEVICE_INFO` is set, run real inference on the remote target; host-only inference is not final acceptance.
 - Record the selected runtime artifact, input source, model outputs, decoded/task output, and runtime environment.
-- Compare QNN/SNPE outputs against PyTorch or ONNX CPU baseline for the same input — this is mandatory, not optional. Cosine similarity on raw tensors alone is not sufficient; decoded task output must also match (label, box, transcript, generated text, score, etc.).
+- Compare target outputs against the applicable PyTorch or ONNX CPU baseline for the same input — this is mandatory, not optional. Cosine similarity on raw tensors alone is not sufficient; decoded task output must also match (label, box, transcript, generated text, score, etc.). For `GENIE_LLM`, final PASS additionally requires ABI + tensor + task acceptance in `genie_llm_contract.md` §8b–§8c.
 
 Acceptance artifact requirement:
 
 ```text
 real_inference_output.txt or equivalent log must include:
 - input source and preprocessing path
-- selected QNN/SNPE artifact path
+- resolved runtime route and selected artifact path
 - runtime/backend/device
 - raw model outputs or generated token IDs where applicable
 - decoded/task-specific result, such as labels/boxes/masks/transcript/text/scores
@@ -961,15 +1040,26 @@ real_inference_output.txt or equivalent log must include:
 **Agent**: Inference Agent  
 **Reference**: `skills/aipc-toolkit/references/inference.md`
 > **ARM Windows (ARM WIN)**: ⚙️ Optional — `.dll.bin` recommended for fixed-SoC deployment; `.dll` direct path is allowed.  
+
+### Runtime runner gate
+
+- [ ] Inspect the discovered transformer topology. For a decoder-only LLM, use `LLM_RUNTIME` (default `GENIE`). Record `RESOLVED_INFERENCE_RUNTIME` with supporting evidence.
+- [ ] If the Genie route fails, fall back to `QNN_CONTEXT` (application-managed Prefill/Decode), record the failure and evidence in the Issue Log, update `RESOLVED_INFERENCE_RUNTIME`, and tell the user.
+- [ ] If `RESOLVED_INFERENCE_RUNTIME = GENIE_LLM`, read `references/transformer_models_qairt.md` and `references/genie_llm_contract.md` before implementing inference.
+- [ ] `GENIE_LLM` uses the Genie API and §8a–§8c of the Genie contract. It is not permitted to substitute a `qai` / `onnxwrapper` host KV loop.
+- [ ] Otherwise use the application-managed QNNContext path below.
+
 ### Tasks
 
-> ⚠️ **Inference Guardrail**: All inference MUST use `python qai infer_{MODEL_NAME}.py`.
+> ⚠️ **Application-managed QNNContext guardrail**: The following `python qai` tasks apply only when `RESOLVED_INFERENCE_RUNTIME = QNN_CONTEXT`.
 > Never call `qai_appbuilder.QNNContext` directly.
 > **Reason**: QAIRT reorders output tensors at context-binary compile time. The `onnxwrapper`
 > restores ONNX output order via the `.yaml` file. Direct `QNNContext` returns HTP-internal order —
 > outputs will be silently mismatched. Ensure `.yaml` is deployed alongside `.onnx` on the target.
+>
+> ⚠️ **Genie LLM exception**: When `RESOLVED_INFERENCE_RUNTIME = GENIE_LLM`, do not use `onnxwrapper` or QNNContext to implement autoregressive inference. Create one Genie context and use the selected Genie generation API. The corresponding guardrail is runtime-owned KV, not wrapper output reordering.
 
-- [ ] **QNN-6.0** Wrapper preflight (MUST before final acceptance run)
+- [ ] **QNN-6.0** QNNContext wrapper preflight (MUST before final acceptance run; `QNN_CONTEXT` only)
   - confirm current candidate artifacts near `{ONNX_FILE}`
   - clean stale matched context files from prior runs
   - confirm deployed context filename follows ONNX match rule (`{MODEL_NAME}.onnx.so.bin`)
@@ -998,24 +1088,24 @@ real_inference_output.txt or equivalent log must include:
   - Operations: <!-- resize, normalize, channel reorder, etc. -->
   - Output: `numpy.ndarray float32`
 
-- [ ] **QNN-6.2** Run inference via `qai` wrapper
-  ```bash
-  # Ensure QAIRT_SDK_ROOT is set (source {QAIRT_ENV_SETUP} first)
-  
-  # IMPORTANT: Copy context binary to match ONNX naming (Windows)
-  Copy-Item {OUTPUT_DIR}\{MODEL_NAME}.dll.bin .\{MODEL_NAME}.onnx.dll.bin
-  # OR (Linux)
-  cp {OUTPUT_DIR}/lib{MODEL_NAME}.so.bin ./{MODEL_NAME}.onnx.so.bin
-  
-  # Then run inference
-  python qai path/to/onnx_inference.py
-  ```
-  > Ensure wrapper-selected QNN file is the intended deployed artifact (not stale from previous runs).
-  > The `qai` wrapper passes the `.onnx` path but searches for a matching QNN binary in the same directory.  
-  > See `references/inference.md` → Model File Resolution for full search order.  
-  > If I/O names fail, regenerate the model YAML.
-  > Linux `.so` (non-context) is allowed only if QNN-5.7 fallback gate is satisfied and logged.
-  > **Deploy `.yaml` alongside `.onnx` on target** — wrapper output reorder depends on it. Missing `.yaml` causes silent output mismatch.
+- [ ] **QNN-6.2** Run inference using the selected runtime
+  - `QNN_CONTEXT`: run via `qai` wrapper:
+    ```bash
+    # Ensure QAIRT_SDK_ROOT is set (source {QAIRT_ENV_SETUP} first)
+
+    # IMPORTANT: Copy context binary to match ONNX naming (Windows)
+    Copy-Item {OUTPUT_DIR}\{MODEL_NAME}.dll.bin .\{MODEL_NAME}.onnx.dll.bin
+    # OR (Linux)
+    cp {OUTPUT_DIR}/lib{MODEL_NAME}.so.bin ./{MODEL_NAME}.onnx.so.bin
+
+    # Then run inference
+    python qai path/to/onnx_inference.py
+    ```
+    Ensure wrapper-selected QNN file is the intended deployed artifact; deploy
+    the matching `.yaml` alongside `.onnx`.
+  - `GENIE_LLM`: invoke the Genie generation API with one context. Persist the
+    target log and evidence required by `genie_llm_contract.md` §8a; then run
+    its §8b ABI and §8c tensor/task acceptance.
 
 - [ ] **QNN-6.3** Write post-processing pipeline
   - Outputs: `{OUTPUT_NAMES}`
@@ -1035,13 +1125,17 @@ real_inference_output.txt or equivalent log must include:
     | Segmentation | ONNX CPU `session.run()` | Mask pixel agreement ≥ 95% vs baseline |
     | Audio / ASR | ONNX CPU `session.run()` | Transcript / token sequence matches baseline |
     | Embedding | ONNX CPU `session.run()` | Cosine similarity of embedding vector ≥ 0.999 |
-    | LLM / decoder | ONNX CPU greedy decode | Generated token IDs match baseline for ≥ first 10 new tokens; decoded text is semantically coherent |
+    | LLM / decoder (`QNN_CONTEXT`) | ONNX CPU greedy decode | Generated token IDs match baseline for ≥ first 10 new tokens; decoded text is semantically coherent |
+    | LLM / decoder (`GENIE_LLM`) | Framework reference under the recorded evaluation configuration | Meet `genie_llm_contract.md` §8a–§8c; do not substitute a host KV loop |
     | Custom | ONNX CPU `session.run()` | Task-specific metric matches baseline within acceptable tolerance |
 
   - Record: input source, baseline output, QNN output, decoded comparison result, pass/fail
   - collect latency / FPS on target runtime
 
-**Exit Criteria**: `infer_{MODEL_NAME}.py` runs end-to-end, decoded output matches PyTorch/ONNX CPU baseline per the table above, and results are recorded in `real_inference_output.txt`.
+**Exit Criteria**:
+
+- `QNN_CONTEXT`: `infer_{MODEL_NAME}.py` runs end-to-end, decoded output matches the baseline, and results are recorded in `real_inference_output.txt`.
+- `GENIE_LLM`: Genie runs Prefill plus at least two continuous Decode steps in one context; `genie_llm_contract.md` §8a–§8c pass; evidence is recorded in `real_inference_output.txt` or equivalent runtime log and report.
 
 ---
 
@@ -1288,6 +1382,40 @@ DLC_FILE      = <!-- {MODEL_NAME}.dlc  /  {MODEL_NAME}_quantized.dlc (QAIRT)  / 
 - [ ] **6.5** Document results in `REPORT.md`
 - [ ] **6.6** Record completion fields in Config (`END_TIME`, `WORK_TIME`) and final pass/fail status
 - [ ] **6.7** Verify runtime validation execution on configured target (local or remote)
+
+### Final Genie acceptance report block
+
+For `RESOLVED_INFERENCE_RUNTIME=GENIE_LLM`, `REPORT.md` must contain a
+dedicated final acceptance block after all diagnostic attempts:
+
+```markdown
+## Final Genie Acceptance
+
+- Final status: PASS / FAIL / BLOCKED
+- Entrypoint: `qai_appbuilder.GenieContext`
+- Context creations: <count>
+- Generated tokens: <count>
+- Prefill graph: <graph name>
+- Decode graph: <graph name>
+- Runtime-owned KV: PASS / FAIL
+- HTP graph execution: PASS / FAIL
+- Profile captured: PASS / FAIL / unavailable
+- Runtime log: <path>
+- Evidence JSON: <path>
+- Cleanup evidence: <path>
+
+### Diagnostic attempts
+
+| Tool | Status | Evidence | Relation to final result |
+|---|---|---|---|
+| `genie-app` | PASS/FAIL | <path> | diagnostic only |
+| `genie-t2t-run` | PASS/FAIL | <path> | diagnostic only |
+```
+
+The final status in this block is authoritative. Earlier failed or blocked
+diagnostic attempts must be labeled `diagnostic`, `superseded`, or
+`non-authoritative`; they must not remain as an unqualified final acceptance
+statement.
 
 **Exit Criteria**: All accuracy thresholds met. Latency meets project requirements.
 
@@ -1713,6 +1841,22 @@ New ops discovered: {list or "none"}
 - [ ] All produced artifacts for this phase are recorded (path + result)
 - [ ] If patching occurred: `PATCH_*` fields and Operator Iteration History are updated
 - [ ] Status reflects reality (`Open` only if unresolved; otherwise `Resolved`)
+- [ ] Completed phase status matches command exit codes and artifact existence
+- [ ] No completed phase remains `Not Started` or unchecked in its handoff section
+- [ ] Stale Issue Log rows are marked `Resolved`, `Superseded`, or linked to the current corrective result
+- [ ] Acceptance environment snapshot path is recorded and required fields are filled
+- [ ] `plan.md`, `REPORT.md`, and final validation logs agree on the final status
+
+### Plan/Result Reconciliation Record
+
+| Field | Value |
+|---|---|
+| Last reconciliation time | |
+| Latest verified phase | |
+| Final acceptance status | PASS / FAIL / BLOCKED |
+| Evidence report | |
+| Acceptance environment snapshot | |
+| Stale entries reviewed | Yes / No |
 
 ---
 
@@ -1821,8 +1965,10 @@ On Linux targets `python3` must resolve to the QAIRT venv python (i.e. after sou
 | AIPC Skill (main) | `../SKILL.md` |
 | Agent Definitions | `../assets/qai_AGENTS.md` |
 | PyTorch Modification / Adaptation | `../references/pytorch_modification.md` |
+| NPU PyTorch Surgery / Adaptation | `../references/model-architectures/pytorch_surgery_qairt.md` |
 | Model Export Guide | `../references/model_export_validation.md` |
 | Transformer Decoder ONNX Guide | `../references/transformer_models_qairt.md` |
+| Genie LLM Contract | `../references/genie_llm_contract.md` |
 | **Operator Patching** | **`../references/operator_patching.md`** |
 | Quantization Guide (QAIRT) | `../references/model_quantization.md` |
 | Quantization Guide (AIMET) | `../references/model_quantization_aimet.md` |

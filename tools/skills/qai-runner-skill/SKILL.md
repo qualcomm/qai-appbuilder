@@ -115,10 +115,15 @@ Use this skill for Qualcomm QAIRT/QNN/SNPE model bring-up:
 - **Cross-platform shell commands:**
   - Python scripts via `subprocess.run()` — no shell quoting issues
   - **Inference execution policy (MANDATORY):**
-    - Run inference via `scripts/qai` wrapper only.
-    - **MANDATORY**: You MUST use the `onnxwrapper.py` provided within the `aipc-toolkit` skill (`scripts/onnxwrapper.py`).
-    - **PROHIBITED**: NEVER use or fallback to the `onnxwrapper.py` bundled with the QAIRT SDK or `qai_appbuilder` package (e.g., from `site-packages/qai_appbuilder/onnxwrapper.py`). The skill version contains critical patches for AIPC workflows.
-    - Before any final inference run, perform **wrapper artifact preflight**:
+    - First resolve the runtime route in `plan.md` (decoder-only LLM: `LLM_RUNTIME`, default `GENIE`, fall back to `QNN_CONTEXT` if Genie fails).
+    - For `QNN_CONTEXT`, run inference through `scripts/qai` only. You MUST use
+      the `onnxwrapper.py` provided within the `aipc-toolkit` skill
+      (`scripts/onnxwrapper.py`), never the wrapper bundled with QAIRT SDK or
+      `qai_appbuilder`.
+    - For `GENIE_LLM` or `GENIE_PIPELINE`, use the Genie API. Do not use
+      `scripts/qai`, `onnxwrapper.py`, or a QNNContext host loop to implement
+      autoregressive inference; read `references/genie_llm_contract.md`.
+    - For `QNN_CONTEXT`, before any final inference run, perform **wrapper artifact preflight**:
       - print which QNN artifact will be selected for `{ONNX_FILE}`
       - remove or quarantine stale matched artifacts (platform-dependent: `<model>.onnx.dll.bin` on Windows, `<model>.onnx.so.bin` on Linux) before deploying a new one
       - in context-binary mode, prefer ONNX-matching deployment filename: `<model>.onnx.dll.bin` on Windows, `<model>.onnx.so.bin` on Linux
@@ -143,7 +148,7 @@ Use this skill for Qualcomm QAIRT/QNN/SNPE model bring-up:
       See `references/inference.md` §qai-appbuilder-build for full steps and platform notes.
       **Fallback** (build not feasible): use `qnn-net-run` CLI directly
       (see `references/inference.md` §qnn-net-run-fallback). Record in Issue Log.
-    - Do NOT call `snpe-net-run`, `qnn-net-run`, or raw backend CLIs directly for final inference/validation.
+    - Do NOT call `snpe-net-run`, `qnn-net-run`, or raw backend CLIs directly for final inference/validation. This does not replace the required Genie API for `GENIE_LLM` / `GENIE_PIPELINE`.
     - **Linux ARM runtime-libs pinning (MANDATORY for remote acceptance):**
       - Do not rely on implicit wrapper auto-resolution when multiple target toolchain lib folders exist.
       - Explicitly set `QAI_QNN_LIBS_DIR` to the intended runtime directory for deployment and prepend it to `LD_LIBRARY_PATH`.
@@ -274,6 +279,9 @@ Then edit:
    **Approach 1: In-Memory Model Patch (Preferred)**
    - Modify model.forward() or replace module instances
    - Use `references/operator_patching.md` templates
+   - For NPU-specific PyTorch adaptation—fixed AR/CL shapes, decoder splitting,
+     embedding/LUT preparation, LoRA, attention rewrites, or KV-cache contracts—
+     also read `references/model-architectures/pytorch_surgery_qairt.md`
    - Export patched model → `model_patched.onnx`
 
    **Approach 2: Custom Symbolic Handlers (Excellent)**
@@ -316,16 +324,21 @@ Then edit:
   - **If generation fails (Linux)**: → Continue troubleshooting using `references/host_context_binary_gen.md` first.
     - You MUST attempt and record all applicable host-context methods before fallback:
       - confirm target `soc_id`/`dsp_arch` from device identity
-      - run VTCM sweep (`vtcm_mb=0,1,2,3,4,8`)
+      - start with `vtcm_mb=0` (SoC maximum); only on a VTCM runtime error step
+        down (`max -> max/2 -> ...`) until one value loads and runs
+        (deployment needs one workable value; performance sweeps are optimization)
       - test `soc_id`/`dsp_arch` alternatives from QAIRT mapping
       - if needed, test architecture-based config (`htp_arch`) / no-`soc_id` path
     - Only after all above methods fail with logs may you proceed with `.so` directly on Linux.
   - See `references/host_context_binary_gen.md` for full commands and config templates
 
 8. **Inference + validation**
-   - Use `qai` wrapper to run inference script
+   - Resolve the runtime route before choosing the runner.
+   - `QNN_CONTEXT`: use the `qai` wrapper to run the inference script.
+   - `GENIE_LLM` / `GENIE_PIPELINE`: use the Genie API and the applicable Genie
+     contract; do not implement autoregressive inference through the wrapper.
    - Validate accuracy against ONNX baseline.
-   - Perform wrapper preflight before final run:
+   - For `QNN_CONTEXT`, perform wrapper preflight before final run:
      - verify selected artifact path
      - clean stale matched `.bin` files in workdir (including `.onnx.dll.bin` on Windows, `.onnx.so.bin` on Linux)
      - ensure deployed context binary name matches ONNX discovery rule: `<model>.onnx.dll.bin` on Windows, `<model>.onnx.so.bin` on Linux
@@ -345,7 +358,10 @@ Open only what you need:
 |-------|------|
 | Environment setup (Windows) | `references/win_qairt_setup.md` |
 | Export + ONNX validation | `references/model_export_validation.md` |
+| Transformer decoder routing / ONNX contract | `references/transformer_models_qairt.md` |
+| Genie runtime-owned-KV decoder LLM | `references/genie_llm_contract.md` |
 | **Multi-component pipelines** | **`references/model-architectures/multi_component_pipeline.md`** |
+| **NPU adaptation in PyTorch before QAIRT/ONNX export** | **`references/model-architectures/pytorch_surgery_qairt.md`** |
 | **Operator patching** | **`references/operator_patching.md`** |
 | QNN conversion | `references/qnn_conversion.md` |
 | SNPE conversion | `references/snpe_conversion.md` |
@@ -356,6 +372,7 @@ Open only what you need:
 | Inference | `references/inference.md` |
 | Troubleshooting | `references/troubleshooting.md` |
 | Optimization | `references/optimization.md` |
+| Profiling | `references/profiling.md` |
 
 ## Script Index
 
@@ -373,5 +390,5 @@ Open only what you need:
 | `scripts/qai_qairt_devinfo.ps1` | QAIRT SoC and DSP/HTP architecture auto-detection (Windows on Snapdragon) |
 
 
-> ⚠️ **Inference must use `scripts/qai` wrapper** (including remote target runs). Direct `snpe-net-run`/`qnn-net-run` is for diagnostics only, not acceptance validation.
+> ⚠️ **Application-managed inference must use `scripts/qai` wrapper** (including remote target runs). A `GENIE_LLM` / `GENIE_PIPELINE` route instead uses the Genie API and its contract. Direct `snpe-net-run`/`qnn-net-run` is for diagnostics only, not acceptance validation.
 > ⚠️ **Always prefer the wrapper scripts** (`qai_convert_fp.py`, `qai_convert_int.py`, `qai_convert_aimet.py`) over calling `qnn-onnx-converter` or `qnn-model-lib-generator` directly.

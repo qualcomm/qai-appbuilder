@@ -46,6 +46,38 @@ Step 4: Validate
 Step 5: If validation fails, try next-ranked pattern in table
 ```
 
+### Export-Only Framework Operator Patches
+
+Some unsupported operators are introduced by a framework helper only while
+tracing or exporting the model. These patches belong to **Phase 1/2 export
+work**, before `torch.onnx.export()`, rather than to post-export ONNX surgery.
+Examples include packed-sequence checks that emit `aten::diff`, masking helpers
+that emit unsupported BOOL-to-float casts, and exporter-generated dynamic index
+inputs.
+
+Use this flow:
+
+1. Identify the framework helper, emitted operator, framework version, and the
+   fixed-shape/model assumption that makes the helper unnecessary or replaceable.
+2. Patch the helper or wrap the model **in memory** before model construction or
+   export, as required by the framework import order. Do not edit installed
+   package source files.
+3. Keep the patch scoped to the export process and restore any monkey patches in
+   a `finally` block. Record the patch function, scope, version, and assumptions
+   in the export log and `plan.md` patch fields.
+4. Compare the patched eager/PyTorch reference with the intended unpatched
+   behavior on the same fixed inputs. If the original path cannot run, document
+   the semantic argument and use ONNX CPU parity as an additional gate.
+5. Continue with ONNX checker, converter/context generation, and real target
+   validation. An export-only patch is not resolved merely because ONNX export
+   succeeds.
+
+This category is still an operator patch for tracking purposes, but its owner
+and insertion point are the NPU Adaptation/Model Export phases. If the helper
+is semantically required for the deployed workload, changing or disabling it is
+**B4** and requires user approval. If no equivalent export path is known, use
+**B7** rather than forcing an ONNX graph or silently changing the model.
+
 ### Operator Pattern Table (Type-Aware)
 
 *Quick index — full ONNX surgery code, success rates, and error signatures for each row are in the [Error → Action Table](#error--action-table) chapters below.*
@@ -341,6 +373,164 @@ After patching Einsum, verify:
 
 > ⚠️ Einsum patches can silently change numerical behavior if dimensions are misaligned. Always validate **all output channels** (not just top-1).
 
+### High-Rank Elementwise Unary: Controlled Rank Lowering
+
+Some HTP backend kernels have restrictions or less favorable lowering for tensors
+above rank 4. A rank-5 tensor is therefore a useful diagnostic signal when the
+converter or context generator reports an op-validation error, but **there is no
+universal HTP rule that every rank greater than 4 fails or that rank 4 is always
+faster**. Support and performance are operator-, SDK-, shape-, and graph-
+specific. Treat rank 4 as the first candidate to test, not as a guaranteed
+hardware limit.
+
+This pattern is allowed only for a specific failing **elementwise unary** node:
+
+```text
+original tensor
+  -> Reshape to a lower rank (prefer rank 4 when it preserves the proof)
+  -> the same unary operator
+  -> Reshape back to the original shape and tensor name
+```
+
+#### Preconditions
+
+All of the following must be true before applying the pattern:
+
+- The failing node and its exact input/output shapes are identified from the
+  converter or HTP context log; do not rewrite every high-rank node preemptively.
+- The operator is strictly per-element and has no axis, broadcast, reduction,
+  layout, or index semantics. Typical candidates include `Neg`, `Abs`, and
+  `Exp`; each candidate still requires independent validation.
+- Shapes are static for the patched path, the element count and dtype are
+  unchanged, and ONNX reshape order preserves the element-to-element mapping.
+- The lower-rank tensor does not escape the local wrapper. Restore the original
+  shape and original output tensor name before any shape-sensitive consumer.
+- The proposed rank is selected by evidence: try rank 4 first when removing a
+  redundant singleton dimension is sufficient; use rank 3 or lower only when
+  rank 4 is rejected or a measured backend result justifies it.
+
+The rank-4 preference is a performance and compatibility heuristic. Some HTP
+implementations are optimized around rank-4 layouts, while rank greater than 4
+may cause backend validation failures or implicit layout/reformat work. Neither
+effect is guaranteed, so a rank-4 candidate must be compiled and benchmarked on
+the target device. A rank-3 implementation that passes functional validation
+is not automatically faster than rank 4.
+
+#### Do not use this as a whole-subgraph rewrite
+
+Do **not** change arbitrary `Unsqueeze`/`Squeeze` axes and assume that all
+downstream operators remain equivalent. A rank change is visible to every
+consumer and can change the meaning of:
+
+- `Softmax`, `Reduce*`, `Transpose`, and `Concat` axes;
+- `MatMul` batch and matrix dimensions;
+- `Expand`, `Add`, `Mul`, and `Where` broadcast alignment;
+- `Gather`, `Slice`, and `ScatterND` axes or index shapes;
+- `Reshape` target shapes and any shape tensors.
+
+These operators require a separate, operator-specific equivalence proof. They
+must not be included in this unary pattern merely because their tensors contain
+singleton dimensions. In ONNX opset 13 and later, `Squeeze`/`Unsqueeze` axes
+are normally tensor inputs rather than node attributes; update all dependent
+shape/axis inputs only in a separately validated rewrite.
+
+#### Mandatory validation gates
+
+For every rank-lowering patch, record the original and candidate ranks and run:
+
+1. `onnx.checker.check_model()` and shape/type validation;
+2. ONNX CPU parity on the patched node, its immediate consumers, and model
+   outputs (`max_abs`, MAE, cosine, and SNR where applicable);
+3. QNN converter dry-run and actual FP conversion;
+4. HTP context-binary generation with the intended SoC/DSP configuration;
+5. real target HTP inference through the project `qai` wrapper;
+6. multi-step/stateful decoder or task-output validation when the node is inside
+   a recurrent or cache path;
+7. target profiling before accepting a performance claim.
+
+If rank 4 passes compilation but is slower, keep the measured faster candidate
+only when its numerical and runtime validation also passes. If rank 4 fails,
+try rank 3 only for a proven elementwise unary operator. Do not lower rank
+further without a new proof and fresh validation.
+
+---
+
+### Static `Trilu`: Restricted Causal-Mask Replacement
+
+QAIRT/QNN versions may accept an ONNX graph containing `Trilu` during export or
+inspection but fail conversion because no `onnx_trilu` translation is
+registered. This is a conversion blocker, not proof that the triangular
+operation is mathematically unnecessary. Replace `Trilu` only when its complete
+static contract is known and an equivalent supported graph can be proven.
+
+#### Required analysis
+
+For every candidate node, record and verify:
+
+- the last-two-dimension matrix shape of the input;
+- `upper` (lower versus upper triangle);
+- the scalar `k`/`diagonal` input or default value;
+- whether the shape and `k` are static for the deployed graph;
+- whether the input is already structurally zero in the region that `Trilu`
+  would remove.
+
+Do not infer equivalence from the operator name or from a single observed input.
+The triangular mask acts on the last two dimensions, and its effect changes
+with matrix shape, `upper`, and `k`.
+
+#### Allowed replacement patterns
+
+1. **Identity** — allowed only when the exact triangular mask is all ones for
+   the static matrix shape and `upper`/`k`, or when the input is independently
+   proven to be zero in every element that the triangular operation would
+   suppress. A fixed `1x1` lower-triangular `k=0` case is one example; this is
+   not valid for a general multi-token causal matrix.
+2. **Static mask** — create the exact lower or upper triangular mask and apply
+   it with supported operations. The mask shape must broadcast exactly against
+   the input, including batch/head dimensions. Prefer a `Where(mask, data,
+   zero)` form when zeroing arbitrary floating-point data; `Mul(data, mask)` is
+   equivalent only when dtype and finite-value assumptions make `0 * data`
+   identical to the `Trilu` zeroing semantics.
+3. **Export-time equivalent** — when the source wrapper is available, emit a
+   fixed mask or an explicitly unrolled causal/recurrent computation during
+   export instead of producing `Trilu`. The same proof and validation gates
+   still apply.
+
+#### Prohibited automatic rewrites
+
+- Do not replace a multi-token or dynamic `Trilu` with `Identity` merely because
+  the operator is unsupported.
+- Do not ignore a nonzero or dynamic `k`/`diagonal` value.
+- Do not change lower to upper, or vice versa, without proving the mask is the
+  same for the deployed inputs.
+- Do not insert a static mask with guessed broadcasting or reshape dimensions.
+- Do not claim a patch is complete because ONNX checker passes; converter and
+  target runtime semantics are still required.
+
+If the replacement would expose future tokens, remove required causal masking,
+or otherwise change the model result, this is **B4** and execution must stop
+for user approval. If no supported, semantically equivalent replacement can be
+identified for a dynamic or otherwise unproven `Trilu`, this is **B7** and must
+be escalated with the node contract and attempted patterns.
+
+#### Mandatory validation gates
+
+For a static `Trilu` replacement, run all of the following:
+
+1. `onnx.checker.check_model()` and static shape/type validation;
+2. original-versus-patched ONNX CPU comparison on inputs that exercise both
+   retained and suppressed triangle elements, including boundary `k` values;
+3. compare the patched node, immediate consumers, model outputs, and task/token
+   results using `max_abs`, MAE, cosine, and SNR where applicable;
+4. QNN converter dry-run and actual conversion;
+5. HTP context-binary generation with the intended SoC/DSP configuration;
+6. real target inference through the project `qai` wrapper;
+7. multi-token or multi-step validation whenever the graph is used for causal
+   attention, recurrent state, or cache decode.
+
+Only after all gates pass may the replacement be recorded as a resolved
+operator patch. A later unrelated conversion or broadcast failure must remain
+an open issue; it must not be attributed to `Trilu` without node-level evidence.
 ---
 
 ### ScatterND Operator
@@ -486,6 +676,10 @@ Step 2: Is the unsupported op a known PyTorch module?
 └─ NO → Use Approach 3 (ONNX Surgery)
     ├─ Last resort: Direct ONNX graph modification
     ├─ Risk: Topological sort issues, numerical drift
+    ├─ Check transformation lineage before rewriting generated nodes
+    ├─ Reject duplicate semantic rewrites and non-idempotent passes
+    ├─ First measure graph growth and rewrite fan-out
+    ├─ Stop if growth is unexplained or resource-bounded validation fails
     └─ Success rate: Variable (depends on graph complexity)
 ```
 
@@ -499,7 +693,15 @@ Step 2: Is the unsupported op a known PyTorch module?
 - ✅ **Validate after every patch** — numerical comparison vs original (see [Validation](#validation)); a passing dry-run alone is not enough.
 - ✅ **Use supported operators** — build replacements from `MatMul`, `Reshape`, `Transpose`, `Concat`, etc.
 - ✅ **Inspect first, patch second** — run dry-run to identify the exact unsupported ops; don't rewrite the model from scratch.
+- ✅ **Measure ONNX surgery growth** — record nodes, initializers, ONNX bytes, external-data bytes, and rewrite fan-out before and after each pass.
+- ✅ **Record transformation lineage** — identify whether each node was produced by PyTorch export, ONNX surgery, or QAIRT transformation.
+- ✅ **Make rewrites idempotent** — a second run must not rewrite the output of the first run again.
+- ✅ **Reuse constants and indices** — identical Gather index tensors must be shared instead of created once per node.
+- ✅ **Prefer PyTorch-level surgery** for high fan-out or semantic rewrites; it usually preserves sharing and avoids graph multiplication.
+- ✅ **Use a bounded converter/libgen gate** before applying a high fan-out rewrite to every layer or component.
 - ❌ **Don't over-patch** — if dry-run passes, stop. Unnecessary patches introduce numerical drift risk.
+- ❌ **Don't treat a response file as a graph-size fix** — it can solve `Argument list too long`, but not graph memory, compile time, or generated-artifact growth.
+- ❌ **Don't blanket-rewrite QAIRT-generated MHA2SHA nodes** without proving that the converter requires the rewrite.
 - ❌ **Don't read all source code** — you only need to identify and patch the unsupported ops, not understand the full model.
 
 ---
