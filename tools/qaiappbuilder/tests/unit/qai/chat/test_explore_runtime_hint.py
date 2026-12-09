@@ -16,9 +16,13 @@ when an ``explore`` task asks for something that needs to run a page / program.
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 from tests.unit.qai.chat.test_round_open_notice_fold import _Harness
 
+from qai.chat.adapters import sub_agent_tool_handler as _wait_handler
+from qai.chat.adapters.sub_agent_tool_handler import SUB_AGENT_TOOL_SCHEMA
 from qai.chat.application.use_cases._turn_notices import explore_needs_runtime_hint
 from qai.chat.application.use_cases.streaming import (
     AsyncioStreamAbortHandle,
@@ -157,3 +161,38 @@ async def test_spawn_result_the_model_reads_carries_the_hint_for_explore() -> No
 async def test_spawn_result_has_no_hint_for_general_or_a_read_only_task() -> None:
     assert "NOTE" not in await _spawn_result("general", "open it in the browser and test")
     assert "NOTE" not in await _spawn_result("explore", "list the files under src")
+
+
+# -- the agent tool description: when to wait, and re-test via resume -------------
+
+
+def _agent_description() -> str:
+    return _agent_tool_schema()["function"]["description"]
+
+
+def test_description_tells_the_model_to_resume_for_a_retest_and_verify_only_the_change() -> None:
+    text = _agent_description()
+    assert "resume_subagent_id" in text
+    assert "RE-TEST" in text and "ONLY what changed" in text
+    assert "not to repeat checks that already passed" in text
+    props = _agent_tool_schema()["function"]["parameters"]["properties"]
+    assert "re-test" in props["resume_subagent_id"]["description"]
+    assert "what changed" in props["resume_subagent_id"]["description"]
+
+
+def test_description_and_wait_text_agree_on_waiting() -> None:
+    """The agent tool says "wait if you depend on it"; wait says "do not loop"."""
+    agent = _agent_description()
+    assert "timeout_s=120" in agent and "settled=false" in agent
+    assert "do not wait again" in agent
+    wait_doc = SUB_AGENT_TOOL_SCHEMA["function"]["description"]
+    assert "next step depends on the result" in wait_doc
+    # neither tells the model "ONLY wait when blocked with nothing else to do"
+    assert "genuinely blocked" not in agent and "genuinely blocked" not in wait_doc
+    assert "End your turn" not in wait_doc
+
+
+def test_wait_timeout_results_let_the_model_finish_honestly() -> None:
+    src = inspect.getsource(_wait_handler.SubAgentToolHandler)
+    assert src.count("End your turn instead of waiting again") == 0
+    assert src.count("say plainly that") >= 2  # wait + wait_any timeout texts

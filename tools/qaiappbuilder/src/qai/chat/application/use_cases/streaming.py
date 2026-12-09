@@ -197,6 +197,7 @@ from qai.chat.application.use_cases._turn_notices import (
     NoticeFold as _NoticeFold,
     fold_pending_notices as _fold_pending_notices_fn,
     MAX_UNSETTLED_REMINDERS as _MAX_UNSETTLED_REMINDERS,
+    already_waited_subagents as _already_waited_subagents,
     is_mid_turn_user_row as _is_mid_turn_user_row,
     explore_needs_runtime_hint as _explore_needs_runtime_hint,
     mark_mid_turn_user_row as _mark_mid_turn_user_row,
@@ -983,11 +984,20 @@ def _agent_tool_schema() -> dict[str, Any]:
                 "Returns immediately with a handle naming the sub-agent id; "
                 "the sub-agent then works on its own.\n"
                 "Its result is delivered to you AUTOMATICALLY when it "
-                "finishes — you never need to poll for it, and you do not "
-                "have to keep the conversation waiting on it. Use "
-                "sub_agent(action=wait, id=<sid>) ONLY when you are "
-                "genuinely blocked with nothing else to do; otherwise "
-                "finish your turn and the result will reach you.\n"
+                "finishes — you never need to poll for it. If what you do "
+                "next depends on it (a test or review you asked for, whose "
+                "findings you then fix), call sub_agent(action=wait, "
+                "id=<sid>, timeout_s=120) BEFORE you summarise, and act on "
+                "the result. If the wait comes back settled=false it is "
+                "still running: do not wait again, finish and say plainly "
+                "that it is still running and unchecked. If nothing depends "
+                "on it, just carry on and finish.\n"
+                "To RE-TEST after a fix, prefer resume_subagent_id=<the id "
+                "of the earlier tester> over a new sub-agent: it keeps its "
+                "earlier messages and tool outputs, so it does not re-read "
+                "the code. Ask it to verify ONLY what changed and not to "
+                "repeat checks that already passed. Never start a second "
+                "sub-agent for a task one is still running.\n"
                 "If a new user message reaches you BEFORE that result, the "
                 "sub-agent has NOT failed or been cancelled — it is still "
                 "running. Do not re-spawn it and do not tell the user it "
@@ -1020,8 +1030,11 @@ def _agent_tool_schema() -> dict[str, Any]:
                     "resume_subagent_id": {
                         "description": (
                             "Optional. Pass a 'subagent_id' returned earlier to "
-                            "CONTINUE that sub-agent (with its prior context) "
-                            "instead of starting a new one."
+                            "CONTINUE that finished sub-agent (with its prior "
+                            "messages and tool outputs) instead of starting a "
+                            "new one. Use it for a follow-up or a re-test "
+                            "after a fix; the 'prompt' then only needs to say "
+                            "what changed and what to re-check."
                         ),
                         "type": "string",
                     },
@@ -13816,9 +13829,24 @@ class StreamChatUseCase:
             # should be, so closing now would report on work that has not been
             # judged yet. Ask the model to wait for it. Checked BEFORE the
             # notice fold: a still-running sub-agent has no notice yet.
-            _running_sa = _unsettled_subagents(
+            _unsettled_sa = _unsettled_subagents(
                 self._sub_agent_bridge, conv.id.value,
             )
+            # Ones the model ALREADY waited on this turn and that were still
+            # running when the budget ran out: asking for yet another wait would
+            # contradict the ``wait`` result it just read ("end your turn") and
+            # only burn another budget. Those are let through; the turn-end fold
+            # and the post-turn drain deliver them when they finish.
+            _waited_sa = _already_waited_subagents(tool_results, _unsettled_sa)
+            _running_sa = [s for s in _unsettled_sa if s not in _waited_sa]
+            if _unsettled_sa and not _running_sa:
+                _log.info(
+                    "chat.unsettled_subagents.released",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                    round_no=round_no,
+                    subagent_ids=_unsettled_sa,
+                )
             if (
                 _running_sa
                 and _unsettled_reminders < _MAX_UNSETTLED_REMINDERS

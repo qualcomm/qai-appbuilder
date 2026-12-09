@@ -125,13 +125,15 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
             "- **wait** (id, optional timeout_s): block until THIS "
             "  sub-agent finishes and return its result.  Default 30s, "
             "  max 120s.\n"
-            "  Use this ONLY when you are genuinely blocked with nothing "
-            "  else to do.  Results arrive on their own, so waiting is "
-            "  almost never required — and a ``settled=false`` return "
-            "  means only that your budget elapsed, NOT that anything is "
-            "  wrong.  Do NOT re-issue ``wait`` in a loop: end your turn "
-            "  instead and the result will be delivered to you.  Repeated "
-            "  waiting burns whole minutes and gains nothing.\n"
+            "  Use this when your next step depends on the result (a test "
+            "  or review you asked for, whose findings you then fix); not "
+            "  as polling.  Results arrive on their own, and a "
+            "  ``settled=false`` return means only that your budget "
+            "  elapsed, NOT that anything is wrong.  Do NOT re-issue "
+            "  ``wait`` in a loop: you may finish instead, saying plainly "
+            "  that it is still running and unchecked, and the result "
+            "  will be delivered to you.  Repeated waiting burns whole "
+            "  minutes and gains nothing.\n"
             "  IMPORTANT: a successful ``wait`` CONSUMES the delivery — "
             "  you are reading the result synchronously here, so the "
             "  automatic completion notice for this sub-agent is "
@@ -191,8 +193,9 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
                         "(default 30, max 120).  ``settled=false`` "
                         "means only that this budget elapsed — the "
                         "sub-agent is still running and its result "
-                        "still arrives on its own.  End your turn "
-                        "rather than re-issuing the wait."
+                        "still arrives on its own.  Do not re-issue the "
+                        "wait; you may finish, saying plainly that it "
+                        "is still running and unchecked."
                     ),
                 },
                 "max_chars": {
@@ -799,7 +802,9 @@ class SubAgentToolHandler:
                     f" | rounds={session.rounds}"
                     " — the wait budget elapsed; the sub-agent is still"
                     " running and its result will be delivered to you"
-                    " automatically. End your turn instead of waiting again."
+                    " automatically. Do not wait again: you may finish now,"
+                    " but say plainly that it is still running and has not"
+                    " been checked yet."
                 )
             if self._abort_signalled(sa_id):
                 return (
@@ -958,7 +963,9 @@ class SubAgentToolHandler:
                 summary_lines = [
                     f"settled=false — {len(sessions)} sub-agent(s) still "
                     "running; each result will be delivered to you "
-                    "automatically. End your turn instead of waiting again.",
+                    "automatically. Do not wait again: you may finish now, "
+                    "but say plainly that they are still running and have "
+                    "not been checked yet.",
                 ]
                 for s in sessions:
                     summary_lines.append(

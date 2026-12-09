@@ -47,6 +47,7 @@ __all__ = [
     "MAX_UNSETTLED_REMINDERS",
     "MID_TURN_USER_META_KEY",
     "NoticeFold",
+    "already_waited_subagents",
     "explore_needs_runtime_hint",
     "fold_notice_bodies",
     "fold_pending_notices",
@@ -231,6 +232,49 @@ def unsettled_subagents(bridge: Any, conversation_id: str) -> list[str]:
         return []
 
 
+#: A ``wait`` shorter than this is a status poll, not "the model gave it a fair
+#: chance": a timeout on it does not exempt the sub-agent from the reminder.
+_MEANINGFUL_WAIT_S: float = 30.0
+
+
+def already_waited_subagents(
+    tool_results: list[dict[str, Any]], running_ids: list[str],
+) -> set[str]:
+    """Which of ``running_ids`` this turn already waited on and got ``settled=false``.
+
+    Reads the turn's own ``sub_agent`` results: a ``wait`` (budget >= 30s, the
+    default) that ran out of budget names its id in the arguments; a
+    ``wait_any`` that ran out lists the ids still running in its text. A stop
+    notice is not a timeout. Asking the model to wait AGAIN for these would
+    contradict the ``wait`` result it just read ("end your turn instead") and
+    only burn another budget, so the reminder skips them.
+    """
+    waited: set[str] = set()
+    for tr in tool_results:
+        if tr.get("tool_name") != "sub_agent":
+            continue
+        args = tr.get("arguments") if isinstance(tr.get("arguments"), dict) else {}
+        action = str(args.get("action") or "").strip().lower()
+        result = str(tr.get("result") or "")
+        if action not in ("wait", "wait_any"):
+            continue
+        if not result.startswith("settled=false") or "stop was signalled" in result:
+            continue
+        try:
+            budget = float(args.get("timeout_s", 30.0))
+        except (TypeError, ValueError):
+            budget = 30.0
+        if budget < _MEANINGFUL_WAIT_S:
+            continue
+        if action == "wait":
+            sa = args.get("id")
+            if isinstance(sa, str) and sa in running_ids:
+                waited.add(sa)
+        else:
+            waited.update(sa for sa in running_ids if sa in result)
+    return waited
+
+
 def render_unsettled_reminder(subagent_ids: list[str]) -> str:
     """The ``role:user`` text that asks the model to wait before it closes.
 
@@ -241,10 +285,10 @@ def render_unsettled_reminder(subagent_ids: list[str]) -> str:
     first = subagent_ids[0]
     many = len(subagent_ids) > 1
     how = (
-        'sub_agent(action="wait_any") (repeat until none are left) or '
-        f'sub_agent(action="wait", id="{first}")'
+        'sub_agent(action="wait_any", timeout_s=120) (repeat until none are '
+        f'left) or sub_agent(action="wait", id="{first}", timeout_s=120)'
         if many
-        else f'sub_agent(action="wait", id="{first}")'
+        else f'sub_agent(action="wait", id="{first}", timeout_s=120)'
     )
     return (
         f"[System notice] Sub-agent{'s' if many else ''} still running: {ids}. "
@@ -252,8 +296,11 @@ def render_unsettled_reminder(subagent_ids: list[str]) -> str:
         "your answer (a test or review you asked for usually has findings to "
         "act on). Do NOT write the final summary yet: call "
         f"{how} to get the result, then act on it (fix what it found) and only "
-        "then finish. If the user explicitly told you not to wait for it, "
-        "say so briefly and finish."
+        "then finish. If the wait comes back settled=false (it is still running "
+        "after the budget), do not wait again: you may finish, but say plainly "
+        "that it is still running and has not been checked yet, and that its "
+        "result will be handled when it arrives. If the user explicitly told "
+        "you not to wait for it, say so briefly and finish."
     )
 
 

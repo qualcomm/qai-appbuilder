@@ -33,9 +33,11 @@ from tests.unit.qai.chat.test_round_open_notice_fold import (
     _ScriptedLLM,
 )
 
+from qai.chat.application.ports import ToolInvocationResult
 from qai.chat.application.use_cases._single_agent_turn import MID_TURN_USER_META_KEY
 from qai.chat.application.use_cases._turn_notices import (
     MAX_UNSETTLED_REMINDERS,
+    already_waited_subagents,
     render_unsettled_reminder,
     unsettled_subagents,
 )
@@ -105,10 +107,17 @@ async def _run(h: _Harness, llm: Any, bridge: Any) -> Any:
 
 def test_reminder_names_every_running_subagent_and_the_wait_call() -> None:
     one = render_unsettled_reminder(["a1"])
-    assert "a1" in one and 'sub_agent(action="wait", id="a1")' in one
+    assert "a1" in one and 'sub_agent(action="wait", id="a1", timeout_s=120)' in one
     many = render_unsettled_reminder(["a1", "b2"])
     assert "a1" in many and "b2" in many and "wait_any" in many
     assert "Do NOT write the final summary yet" in one
+
+
+def test_reminder_tells_the_model_what_to_do_when_the_wait_times_out() -> None:
+    """No contradiction with the ``wait`` result: it may finish, but honestly."""
+    text = render_unsettled_reminder(["a1"])
+    assert "settled=false" in text and "do not wait again" in text
+    assert "still running" in text and "not been checked yet" in text
 
 
 def test_unsettled_subagents_degrades_to_empty() -> None:
@@ -256,3 +265,136 @@ async def test_user_stop_is_never_turned_into_a_reminder() -> None:
     assert not any(_reminder_rows(w) for w in llm.sent_wires)
     assert len(llm.sent_wires) == 2
     assert bridge.lookups == 0  # the reminder logic was never consulted
+
+
+# -- "already waited and it timed out" ---------------------------------------
+
+
+def _wait_result(
+    sa: str, text: str, *, action: str = "wait", timeout_s: float | None = 120
+) -> dict:
+    args: dict[str, Any] = {"action": action}
+    if action == "wait":
+        args["id"] = sa
+    if timeout_s is not None:
+        args["timeout_s"] = timeout_s
+    return {"tool_name": "sub_agent", "arguments": args, "result": text, "ok": True}
+
+
+_TIMED_OUT = "settled=false | status=running | rounds=4 - the wait budget elapsed; ..."
+
+
+def test_a_timed_out_wait_marks_that_subagent_as_already_waited() -> None:
+    assert already_waited_subagents([_wait_result(_SA, _TIMED_OUT)], [_SA]) == {_SA}
+    # default budget (no timeout_s) is 30s, which still counts
+    assert already_waited_subagents([_wait_result(_SA, _TIMED_OUT, timeout_s=None)], [_SA]) == {_SA}
+
+
+def test_other_results_do_not_count_as_waited() -> None:
+    settled = "settled=true | id=x | status=completed\nResult: ..."
+    stop = "settled=false | status=running | rounds=1 - a stop was signalled for this sub-agent"
+    cases = [
+        [_wait_result(_SA, settled)],  # it finished -> nothing to wait for anyway
+        [_wait_result(_SA, stop)],  # a Stop is not a timeout
+        [_wait_result(_SA, _TIMED_OUT, timeout_s=5)],  # a 5s poll is not a fair wait
+        [_wait_result("other-id", _TIMED_OUT)],  # a different sub-agent
+        [{"tool_name": "read", "arguments": {}, "result": _TIMED_OUT}],  # not sub_agent
+        [_wait_result(_SA, _TIMED_OUT, action="status")],  # status is not a wait
+        [],
+    ]
+    for results in cases:
+        assert already_waited_subagents(results, [_SA]) == set(), results
+
+
+def test_wait_any_timeout_marks_the_ids_it_lists() -> None:
+    text = (
+        "settled=false - 2 sub-agent(s) still running; ...\n"
+        f"  - {_SA}: status=running\n  - b2: status=running"
+    )
+    got = already_waited_subagents([_wait_result("", text, action="wait_any")], [_SA, "b2", "c3"])
+    assert got == {_SA, "b2"}
+
+
+def test_bad_timeout_values_do_not_break_it() -> None:
+    r = _wait_result(_SA, _TIMED_OUT)
+    r["arguments"]["timeout_s"] = "soon"
+    assert already_waited_subagents([r], [_SA]) == {_SA}  # falls back to the 30s default
+    assert (
+        already_waited_subagents(
+            [{"tool_name": "sub_agent", "arguments": None, "result": None}], [_SA]
+        )
+        == set()
+    )
+
+
+class _WaitsThenTimesOutLLM(_AnswersAfterToolsLLM):
+    """Request 1 starts the "sub-agent"; request 2 closes; the reminder makes it
+    call ``wait``; the wait times out; it closes again.
+
+    Request n: 1 = tool call, 2 = closing answer (-> reminder), 3 = the model's
+    ``sub_agent wait`` call, 4 = closing answer again.
+    """
+
+    async def _iter(self, n: int) -> AsyncIterator[StreamFrame]:
+        if self._on_request is not None:
+            await self._on_request(n)
+        usage = {"prompt_tokens": 100, "completion_tokens": 10}
+        if n == 1:
+            yield StreamFrame.chunk(frame_id="c1", sequence=0, text="step 1")
+            yield StreamFrame.tool_call(
+                frame_id="tc-1",
+                sequence=1,
+                tool_name="grep",
+                arguments={"pattern": "p", "path": "f"},
+            )
+            yield StreamFrame.end(frame_id="e1", sequence=2, usage=usage)
+        elif n == 3:
+            yield StreamFrame.tool_call(
+                frame_id="tc-wait",
+                sequence=0,
+                tool_name="sub_agent",
+                arguments={"action": "wait", "id": _SA, "timeout_s": 120},
+            )
+            yield StreamFrame.end(frame_id="e3", sequence=1, usage=usage)
+        else:
+            yield StreamFrame.chunk(frame_id=f"c{n}", sequence=0, text=f"answer {n}")
+            yield StreamFrame.end(frame_id=f"e{n}", sequence=1, usage=usage)
+
+
+class _TimingOutTools:
+    """``sub_agent wait`` runs out of budget; everything else succeeds."""
+
+    async def invoke(self, request: Any) -> Any:
+        if request.tool_name == "sub_agent":
+            return ToolInvocationResult(
+                tool_name="sub_agent",
+                ok=True,
+                result="settled=false | status=running | rounds=3 - the wait budget elapsed; ...",
+            )
+        return ToolInvocationResult(tool_name=request.tool_name, ok=True, result="ok")
+
+    def schemas(self) -> tuple[dict, ...]:
+        return ()
+
+
+@pytest.mark.asyncio
+async def test_after_a_timed_out_wait_the_turn_is_allowed_to_finish() -> None:
+    """THE CONTRADICTION: ``wait`` says "finish", the reminder must not say "wait"."""
+    h = _Harness()
+    await h.setup()
+    bridge = _Bridge([_SA])  # never settles
+    llm = _WaitsThenTimesOutLLM(tool_rounds=1)
+    uc = h.use_case(llm, tools=_TimingOutTools())
+    uc._sub_agent_bridge = bridge
+    await h.run(uc)
+
+    # 1 tool call, 2 closes -> reminder, 3 waits (times out), 4 closes: exactly
+    # THREE requests after the tool call and NO second reminder.
+    assert len(llm.sent_wires) == 4
+    assert len(_reminder_rows(llm.sent_wires[2])) == 1  # request 3 carries the reminder
+    assert len(_reminder_rows(llm.sent_wires[3])) == 1  # request 4 carries the SAME one, no new one
+    # and the model really did read the timed-out wait result
+    assert any(
+        m.get("role") == "tool" and str(m.get("content")).startswith("settled=false")
+        for m in llm.sent_wires[3]
+    )
