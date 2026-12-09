@@ -291,6 +291,10 @@ class SubAgentBridge:
         """The tracked job of ``subagent_id``, or ``None`` if not tracked."""
         return self._jobs.job_of(subagent_id)
 
+    def unsettled_for(self, conv_id: str) -> list[tuple[str, AsyncJob]]:
+        """``(subagent_id, job)`` of ``conv_id``'s sub-agents still queued/running."""
+        return self._jobs.unsettled_for(conv_id)
+
     async def cancel(self, subagent_id: str) -> bool:
         """Stop ONE sub-agent; ``True`` when anything was actually stopped.
 

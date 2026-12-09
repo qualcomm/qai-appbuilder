@@ -196,8 +196,12 @@ from qai.chat.application.task_usage_ledger import TaskUsageLedger
 from qai.chat.application.use_cases._turn_notices import (
     NoticeFold as _NoticeFold,
     fold_pending_notices as _fold_pending_notices_fn,
+    MAX_UNSETTLED_REMINDERS as _MAX_UNSETTLED_REMINDERS,
     is_mid_turn_user_row as _is_mid_turn_user_row,
+    mark_mid_turn_user_row as _mark_mid_turn_user_row,
+    render_unsettled_reminder as _render_unsettled_reminder,
     strip_mid_turn_markers as _strip_mid_turn_markers,
+    unsettled_subagents as _unsettled_subagents,
 )
 from qai.chat.application.use_cases._streaming_subagent_frames import (
     SUBAGENT_FRAME_TYPES as _SUBAGENT_FRAME_TYPES,
@@ -12751,6 +12755,10 @@ class StreamChatUseCase:
         # up after the turn releases the tab).
         _pending_integration_count: int = 0
         _pending_integration_limited: bool = False
+        # How many times THIS turn already asked the model to wait for a
+        # still-running sub-agent instead of closing (bounded, see
+        # ``MAX_UNSETTLED_REMINDERS``).
+        _unsettled_reminders: int = 0
         def _record_integrated_notices(
             round_no: int, keys: tuple[str, ...], *, path: str,
         ) -> None:
@@ -13438,7 +13446,7 @@ class StreamChatUseCase:
             nonlocal _budget_exceeded
             nonlocal _budget_used_at_stop, _budget_max_at_stop
             nonlocal _budget_local_hinted
-            nonlocal _pending_integration_count
+            nonlocal _pending_integration_count, _unsettled_reminders
             # One line per round: what the model asked for and how long the round took. The
             # per-round token bookkeeping below is DEBUG; the totals live in the database and
             # on ``chat.turn.end``.
@@ -13796,6 +13804,38 @@ class StreamChatUseCase:
             # more round with THIS wire, without executing tool calls" — with
             # the folded notices appended, so the model integrates the whole
             # batch into the answer it is already writing.
+            # A sub-agent this conversation started is still queued/running:
+            # its result usually decides what the answer (and the next edit)
+            # should be, so closing now would report on work that has not been
+            # judged yet. Ask the model to wait for it. Checked BEFORE the
+            # notice fold: a still-running sub-agent has no notice yet.
+            _running_sa = _unsettled_subagents(
+                self._sub_agent_bridge, conv.id.value,
+            )
+            if (
+                _running_sa
+                and _unsettled_reminders < _MAX_UNSETTLED_REMINDERS
+                and not handle.is_set()
+            ):
+                _unsettled_reminders += 1
+                _log.info(
+                    "chat.unsettled_subagents.remind",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                    round_no=round_no,
+                    subagent_ids=_running_sa,
+                    attempt=_unsettled_reminders,
+                    limit=_MAX_UNSETTLED_REMINDERS,
+                )
+                _remind_wire = list(wire_messages)
+                if round_text.strip():
+                    _remind_wire.append({"role": "assistant", "content": round_text})
+                _remind_wire.append(
+                    _mark_mid_turn_user_row(
+                        {"role": "user", "content": _render_unsettled_reminder(_running_sa)}
+                    )
+                )
+                return RoundEndDecision(retry=True, retry_wire=_remind_wire)
             _notice_wire = await _integrate_pending_notices(round_no)
             if _notice_wire is not None:
                 return RoundEndDecision(retry=True, retry_wire=_notice_wire)

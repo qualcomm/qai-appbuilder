@@ -116,6 +116,18 @@ class SubAgentJobLedger:
             self._job_ids.pop(subagent_id, None)
         return job
 
+    def unsettled_for(self, conv_id: str) -> list[tuple[str, AsyncJob]]:
+        """``(subagent_id, job)`` of this conversation's not-yet-settled runs.
+
+        ``QUEUED`` and ``RUNNING`` both count: a queued sub-agent has made no
+        progress yet but its result is still owed. Registration order.
+        """
+        out: list[tuple[str, AsyncJob]] = []
+        for job in self._ajm.list_by_owner(conv_id, kind=AsyncJobKind.SUBAGENT):
+            if job.agent_id is not None and not job.is_terminal:
+                out.append((job.agent_id, job))
+        return out
+
     async def cancel(self, subagent_id: str) -> bool:
         """Cancel just this sub-agent's job; ``True`` when it transitioned.
 
