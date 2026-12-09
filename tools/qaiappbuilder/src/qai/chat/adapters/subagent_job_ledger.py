@@ -20,6 +20,7 @@ per-sub-agent lookup (status, cancel) direct.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 from qai.chat.adapters.async_job_manager import AsyncJobKind
@@ -33,11 +34,21 @@ __all__ = ["SubAgentJobLedger"]
 
 _log = get_logger(__name__)
 
+#: How many sub-agents' delivery history the ledger remembers (oldest dropped).
+_HISTORY_MAX = 4096
+
 
 class SubAgentJobLedger:
     """Registers, settles and cancels the jobs tracking sub-agent runs."""
 
-    __slots__ = ("_ajm", "_fingerprints", "_job_ids", "_resume_jobs")
+    __slots__ = (
+        "_ajm",
+        "_delivered",
+        "_fingerprints",
+        "_job_ids",
+        "_latest_run",
+        "_resume_jobs",
+    )
 
     def __init__(self, async_job_manager: AsyncJobManager) -> None:
         self._ajm = async_job_manager
@@ -47,6 +58,15 @@ class SubAgentJobLedger:
         #: subagent_id -> the job of its latest RESUME run (a resumed run reuses
         #: the session's id, so this is what tells its run apart from the first).
         self._resume_jobs: dict[str, str] = {}
+        #: subagent_id -> job id of the run whose result the parent already holds.
+        #: Kept HERE, not only on the job: the job manager drops a finished job
+        #: ~30 s after it completes, and the answer to "was this delivered?" has to
+        #: outlive that - otherwise a ``wait_any`` a minute later hands the same
+        #: result back again. Keyed by run, so a resume (a new run of the same id)
+        #: is not mistaken for the one already delivered.
+        self._delivered: OrderedDict[str, str] = OrderedDict()
+        #: subagent_id -> job id of its latest run (survives the job's eviction).
+        self._latest_run: OrderedDict[str, str] = OrderedDict()
 
     async def register(
         self,
@@ -85,6 +105,10 @@ class SubAgentJobLedger:
                 ),
             ) from exc
         self._job_ids[subagent_id] = job_id
+        self._latest_run[subagent_id] = job_id
+        self._latest_run.move_to_end(subagent_id)
+        while len(self._latest_run) > _HISTORY_MAX:
+            self._latest_run.popitem(last=False)
         if fingerprint is not None:
             self._fingerprints[subagent_id] = fingerprint
         if resumed:
@@ -148,11 +172,24 @@ class SubAgentJobLedger:
                 out.append((job.agent_id, job))
         return out
 
-    def mark_delivered(self, subagent_id: str) -> None:
-        """Record that this sub-agent's result already reached its parent."""
-        job = self.job_of(subagent_id)
-        if job is not None:
-            self._ajm.mark_delivery_suppressed(job.id)
+    def mark_delivered(self, subagent_id: str, job_id: str | None = None) -> None:
+        """Record that this sub-agent's result already reached its parent.
+
+        ``job_id`` names the run that was delivered; by default the latest one.
+        """
+        run = job_id or self._latest_run.get(subagent_id)
+        if run is None:
+            return
+        self._delivered[subagent_id] = run
+        self._delivered.move_to_end(subagent_id)
+        while len(self._delivered) > _HISTORY_MAX:
+            self._delivered.popitem(last=False)
+        self._ajm.mark_delivery_suppressed(run)
+
+    def is_delivered(self, subagent_id: str) -> bool:
+        """Whether the sub-agent's LATEST run has already been handed to its parent."""
+        run = self._latest_run.get(subagent_id)
+        return run is not None and self._delivered.get(subagent_id) == run
 
     def is_running(self, conv_id: str, subagent_id: str) -> bool:
         """Whether ``subagent_id`` has a run that is still queued or running."""

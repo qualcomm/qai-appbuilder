@@ -936,7 +936,10 @@ class SubAgentToolHandler:
 
             def _delivered(s: Any) -> bool:
                 j = delivered_jobs.get(s.id.value)
-                return j is not None and j.delivery_suppressed
+                if j is not None and j.delivery_suppressed:
+                    return True
+                # The job is gone ~30 s after it finishes; the ledger is not.
+                return self._ledger_says_delivered(s.id.value)
 
             def _in_flight(s: Any) -> bool:
                 j = delivered_jobs.get(s.id.value)
@@ -1162,6 +1165,15 @@ class SubAgentToolHandler:
         job = self._job_by_id(job_id)
         return job is not None and not job.is_terminal
 
+    def _ledger_says_delivered(self, sa_id: str) -> bool:
+        is_delivered = getattr(self._bridge, "is_delivered", None)
+        if is_delivered is None:
+            return False
+        try:
+            return bool(is_delivered(sa_id))
+        except Exception:  # noqa: BLE001 - an unknown answer is "not delivered"
+            return False
+
     def _suppress_job_delivery(self, job_id: str | None) -> None:
         """Consume this job's delivery — a synchronous read IS the delivery.
 
@@ -1173,6 +1185,14 @@ class SubAgentToolHandler:
         if job_id is None or self._ajm is None:
             return
         self._ajm.mark_delivery_suppressed(job_id)
+        # Remember it past the job's own eviction (see the ledger).
+        job = self._ajm.get(job_id)
+        mark = getattr(self._bridge, "mark_delivered", None)
+        if job is not None and job.agent_id is not None and mark is not None:
+            try:
+                mark(job.agent_id, job_id)
+            except Exception:  # noqa: BLE001 - never mask the wait result
+                pass
         _log.info(
             "subagent.tool.wait_suppressed_delivery",
             extra={"job_id": job_id},

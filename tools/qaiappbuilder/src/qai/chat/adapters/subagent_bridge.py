@@ -386,9 +386,13 @@ class SubAgentBridge:
         """Notice-key suffix of ``subagent_id``'s current run ("" for a first run)."""
         return self._jobs.run_tag(subagent_id)
 
-    def mark_delivered(self, subagent_id: str) -> None:
+    def mark_delivered(self, subagent_id: str, job_id: str | None = None) -> None:
         """The parent has been handed this sub-agent's result (notice folded in)."""
-        self._jobs.mark_delivered(subagent_id)
+        self._jobs.mark_delivered(subagent_id, job_id)
+
+    def is_delivered(self, subagent_id: str) -> bool:
+        """Whether the parent already holds this sub-agent's latest result."""
+        return self._jobs.is_delivered(subagent_id)
 
     async def cancel(self, subagent_id: str) -> bool:
         """Stop ONE sub-agent; ``True`` when anything was actually stopped.
