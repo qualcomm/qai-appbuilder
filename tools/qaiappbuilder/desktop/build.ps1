@@ -31,6 +31,21 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 # Corporate proxies often block the certificate-revocation lookup that cargo does by default.
 if (-not $env:CARGO_HTTP_CHECK_REVOKE) { $env:CARGO_HTTP_CHECK_REVOKE = 'false' }
 
+# Single version source: <repo>\build_info.json. Sync it into the Tauri shell (semver, e.g. 3.2.1-beta.1) before compiling.
+$biPath = Join-Path $Root 'build_info.json'
+if (Test-Path $biPath) {
+    $ver = ([string](Get-Content $biPath -Raw | ConvertFrom-Json).version).Trim()
+    if ($ver -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { Fail "build_info.json version '$ver' is not semver (x.y.z[-pre])" }
+    $cargoToml = Join-Path $Here 'src-tauri\Cargo.toml'
+    $tauriConf = Join-Path $Here 'src-tauri\tauri.conf.json'
+    $t = Get-Content $cargoToml -Raw
+    $t = [regex]::Replace($t, '(?m)^version = "[^"]*"', "version = `"$ver`"", 1)
+    [IO.File]::WriteAllText($cargoToml, $t)
+    $j = Get-Content $tauriConf -Raw
+    $j = [regex]::Replace($j, '(?m)^(\s*"version":\s*)"[^"]*"', "`$1`"$ver`"", 1)
+    [IO.File]::WriteAllText($tauriConf, $j)
+    Info "desktop version synced from build_info.json: $ver"
+}
 $targets = @{ arm64 = 'aarch64-pc-windows-msvc'; x64 = 'x86_64-pc-windows-msvc' }
 $arches = if ($Arch -eq 'both') { @('arm64', 'x64') } else { @($Arch) }
 
