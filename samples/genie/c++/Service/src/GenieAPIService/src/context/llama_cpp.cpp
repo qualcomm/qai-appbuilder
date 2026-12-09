@@ -700,6 +700,8 @@ public:
         const int effective_prompt_len = is_speculative_
                 ? std::max(0, (int) embd_inp.size() - 1)
                 : (int) embd_inp.size();
+        const int draft_swa = ctx_dft ? llama_model_n_swa(llama_get_model(ctx_dft)) : 0;
+        const int draft_inject_from = draft_swa > 0 ? effective_prompt_len - draft_swa - 256 : 0;
         bool switch_to_speculative = false;
         bool eog_hit = false;
 
@@ -1036,14 +1038,28 @@ public:
                     return false;
                 }
 
-                if (is_speculative_)
+                if (is_speculative_ && (prefill_done || n_past + (int) embd.size() > draft_inject_from))
                 {
                     common_batch batch_chunk(ctx);
                     for (size_t i = 0; i < embd.size(); ++i)
                     {
                         batch_chunk.add(embd[i], (llama_pos) RealPos(n_past + (int) i), {0}, false);
                     }
+                    const bool widen_draft_threads = ctx_dft && !prefill_done &&
+                                                     params_.speculative.draft.cpuparams_batch.n_threads > 0 &&
+                                                     params_.cpuparams_batch.n_threads >
+                                                         params_.speculative.draft.cpuparams_batch.n_threads;
+                    if (widen_draft_threads)
+                    {
+                        llama_set_n_threads(ctx_dft, params_.speculative.draft.cpuparams.n_threads,
+                                            params_.cpuparams_batch.n_threads);
+                    }
                     common_speculative_process(spec_.get(), batch_chunk);
+                    if (widen_draft_threads)
+                    {
+                        llama_set_n_threads(ctx_dft, params_.speculative.draft.cpuparams.n_threads,
+                                            params_.speculative.draft.cpuparams_batch.n_threads);
+                    }
                 }
 
                 n_past += (int) embd.size();
@@ -2807,6 +2823,9 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     }
 
     params.n_predict = -1;
+
+    params.n_outputs_max = std::max<int32_t>(
+        16, (speculative_requested || draft_free_requested) ? std::max(1, params.speculative.draft.n_max) + 1 : 1);
 
     params.special = true;
 
