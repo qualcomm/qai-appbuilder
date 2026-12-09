@@ -2489,15 +2489,66 @@ class InferenceSession:
 # sessions on two HTP devices in one process run one after the other. Each
 # device therefore gets its own worker process (plain subprocess, so the user
 # script is not re-imported without the onnxruntime hot-patch).
+# Pipe protocol: one JSON header line, then the raw bytes of each ndarray.
+# Arrays travel as (dtype, shape, nbytes); no pickle, so a message cannot run code.
 def _md_send(f, obj) -> None:
-    import pickle
-    pickle.dump(obj, f, protocol=pickle.HIGHEST_PROTOCOL)
+    import json
+    arrays = []
+
+    def enc(x):
+        if isinstance(x, (np.ndarray, np.generic)):
+            a = np.asarray(x)
+            if a.dtype.hasobject:
+                raise TypeError("object arrays are not supported")
+            arrays.append(a)
+            return {"nd": [a.dtype.str, list(a.shape), a.nbytes]}
+        if isinstance(x, (list, tuple)):
+            return [enc(v) for v in x]
+        if isinstance(x, dict):
+            return {"map": [[k, enc(v)] for k, v in x.items()]}
+        return x
+
+    f.write(json.dumps(enc(obj)).encode("utf-8") + b"\n")
+    for a in arrays:
+        f.write(a.tobytes(order="C"))
     f.flush()
 
 
 def _md_recv(f):
-    import pickle
-    return pickle.load(f)
+    import json
+    line = f.readline()
+    if not line:
+        raise EOFError
+    specs = []
+
+    def dec(x):
+        if isinstance(x, list):
+            return [dec(v) for v in x]
+        if isinstance(x, dict):
+            if "nd" in x:
+                specs.append(x["nd"])
+                return ("nd", len(specs) - 1)
+            return {k: dec(v) for k, v in x["map"]}
+        return x
+
+    obj = dec(json.loads(line))
+    arrays = []
+    for dt, shape, nbytes in specs:
+        buf = f.read(nbytes)
+        if len(buf) != nbytes:
+            raise EOFError
+        arrays.append(np.frombuffer(buf, np.dtype(dt)).reshape(shape).copy())
+
+    def fill(x):
+        if isinstance(x, tuple) and len(x) == 2 and x[0] == "nd":
+            return arrays[x[1]]
+        if isinstance(x, list):
+            return [fill(v) for v in x]
+        if isinstance(x, dict):
+            return {k: fill(v) for k, v in x.items()}
+        return x
+
+    return fill(obj)
 
 
 def _md_shm_attach(name: str):
