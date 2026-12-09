@@ -141,10 +141,21 @@ def test_a_finished_sub_agent_is_not_a_duplicate() -> None:
     asyncio.run(run())
 
 
-def test_a_resume_is_never_refused() -> None:
+def test_a_resume_of_a_finished_sub_agent_is_not_a_duplicate() -> None:
+    """Resuming a sub-agent that is still running is refused for its own reason
+    (see test_subagent_resume_while_running); once it finished, a resume with the
+    very same task text is a deliberate wake, not a repeat."""
+
     async def run() -> None:
-        b, h, _ = _bridge()
+        b, h, ajm = _bridge()
         first = await _spawn(b)
+        h.release.set()
+        for _ in range(50):
+            job = ajm.get(first.job_id)
+            if job is not None and job.is_terminal:
+                break
+            await asyncio.sleep(0.01)
+        h.release.clear()
         again = await _spawn(b, extra={"resume_session_id": first.subagent_id})
         assert again.subagent_id != first.subagent_id
         h.release.set()

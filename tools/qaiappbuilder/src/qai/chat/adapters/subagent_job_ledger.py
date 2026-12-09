@@ -37,16 +37,23 @@ _log = get_logger(__name__)
 class SubAgentJobLedger:
     """Registers, settles and cancels the jobs tracking sub-agent runs."""
 
-    __slots__ = ("_ajm", "_fingerprints", "_job_ids")
+    __slots__ = ("_ajm", "_fingerprints", "_job_ids", "_resumes")
 
     def __init__(self, async_job_manager: AsyncJobManager) -> None:
         self._ajm = async_job_manager
         self._job_ids: dict[str, str] = {}
         #: subagent_id -> (agent type, normalised task) of what it was asked to do.
         self._fingerprints: dict[str, str] = {}
+        #: handle id of a RESUME run -> the session id it continues.
+        self._resumes: dict[str, str] = {}
 
     async def register(
-        self, *, conv_id: str, subagent_id: str, fingerprint: str | None = None
+        self,
+        *,
+        conv_id: str,
+        subagent_id: str,
+        fingerprint: str | None = None,
+        resumes: str | None = None,
     ) -> str:
         """Open a job for ``subagent_id``; returns its job id.
 
@@ -79,6 +86,8 @@ class SubAgentJobLedger:
         self._job_ids[subagent_id] = job_id
         if fingerprint is not None:
             self._fingerprints[subagent_id] = fingerprint
+        if resumes is not None:
+            self._resumes[subagent_id] = resumes
         return job_id
 
     async def complete(self, job_id: str, result: str | None) -> None:
@@ -121,6 +130,7 @@ class SubAgentJobLedger:
         if job is None:
             self._job_ids.pop(subagent_id, None)
             self._fingerprints.pop(subagent_id, None)
+            self._resumes.pop(subagent_id, None)
         return job
 
     def unsettled_for(self, conv_id: str) -> list[tuple[str, AsyncJob]]:
@@ -140,6 +150,17 @@ class SubAgentJobLedger:
         job = self.job_of(subagent_id)
         if job is not None:
             self._ajm.mark_delivery_suppressed(job.id)
+
+    def unsettled_run_of(self, conv_id: str, session_id: str) -> str | None:
+        """Handle id of a still-queued/running run working on ``session_id``.
+
+        That is the session's own run, or an earlier resume of it that has not
+        finished. ``None`` when the session is idle (safe to resume).
+        """
+        for sa_id, _job in self.unsettled_for(conv_id):
+            if sa_id == session_id or self._resumes.get(sa_id) == session_id:
+                return sa_id
+        return None
 
     def unsettled_duplicate(self, conv_id: str, fingerprint: str) -> str | None:
         """Id of an unsettled sub-agent of ``conv_id`` already doing exactly this task.

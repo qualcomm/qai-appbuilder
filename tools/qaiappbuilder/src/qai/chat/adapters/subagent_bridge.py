@@ -165,9 +165,37 @@ class SubAgentBridge:
         )
         fingerprint = _task_fingerprint(spawn_request)
         # A "wake" (``resume_session_id``) continues an existing sub-agent on
-        # purpose; everything else asking for the SAME task while the first run
-        # is still going is a repeat that only burns tokens.
-        if not (extra and extra.get("resume_session_id")):
+        # purpose, so it is exempt from the repeat check below - but only once
+        # that sub-agent is idle. Anything else asking for the SAME task while
+        # the first run is still going is a repeat that only burns tokens.
+        resume_raw = extra.get("resume_session_id") if extra else None
+        resume_sid = getattr(resume_raw, "value", resume_raw)
+        if resume_sid:
+            # Two runs writing one session race on its version (conflict
+            # errors) and the second one's card has nothing to read. Waking a
+            # sub-agent only makes sense once its current run has finished.
+            busy = self._jobs.unsettled_run_of(conv_id, str(resume_sid))
+            if busy is not None:
+                _log.info(
+                    "subagent.bridge.resume_refused_running",
+                    extra={"conversation_id": conv_id, "subagent_id": str(resume_sid)},
+                )
+                raise SubAgentError(
+                    kind=SubAgentErrorKind.PREFLIGHT,
+                    message=(
+                        f"Not resumed: sub-agent {resume_sid} is still running "
+                        "its current task."
+                    ),
+                    subagent_id=str(resume_sid),
+                    recovery_hint=(
+                        "Resume only works on a sub-agent that has finished. "
+                        f"Call sub_agent(action=\"wait\", id=\"{resume_sid}\") "
+                        "(or wait for its result to arrive), then resume it with "
+                        "your new instructions. To run something in parallel, "
+                        "start a new sub-agent without resume_subagent_id."
+                    ),
+                )
+        if not resume_sid:
             twin = self._jobs.unsettled_duplicate(conv_id, fingerprint)
             if twin is not None:
                 _log.info(
@@ -190,7 +218,10 @@ class SubAgentBridge:
                 )
         subagent_id = self._ids.new_id()
         job_id = await self._jobs.register(
-            conv_id=conv_id, subagent_id=subagent_id, fingerprint=fingerprint
+            conv_id=conv_id,
+            subagent_id=subagent_id,
+            fingerprint=fingerprint,
+            resumes=str(resume_sid) if resume_sid else None,
         )
         # Set by the run once its RUNNING session row is durable (or once the
         # run is past the point where it would have written one) — see
