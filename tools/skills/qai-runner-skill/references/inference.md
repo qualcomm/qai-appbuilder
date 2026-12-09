@@ -10,15 +10,18 @@ For direct `qai_appbuilder` inference (WoS ARM64), use the scripts in `scripts/i
 > |------|-----------|------|
 > | Accuracy/perf comparison (ONNX vs QNN) | `CPUExecutionProvider` ✅ | Only allowed use of `onnxruntime` |
 > | NPU inference | `qai_appbuilder` / `QNNContext` ✅ | Standard inference tool |
+> | Genie runtime-owned-KV decoder LLM | Genie API ✅ | See `genie_llm_contract.md`; not an `onnxruntime` EP or QNNContext host loop |
 > | Running model on NPU via onnxruntime | ❌ **Forbidden** | Always use `qai_appbuilder` / `QNNContext` |
 >
-> **Principle**: `onnxruntime` = CPU baseline comparison ONLY. NPU inference = `qai_appbuilder` / `QNNContext`.
+> **Principle**: `onnxruntime` = CPU baseline comparison ONLY. For an
+> application-managed QNN artifact, NPU inference = `qai_appbuilder` /
+> `QNNContext`; for a Genie decoder LLM, NPU inference = Genie API.
 >
-> 🚨 **ONNX CPU baseline MUST run in a separate process from QNN inference.** `qai_runner.py` hot-swaps `sys.modules["onnxruntime"]` — any later `import onnxruntime` in the same process gets the QNN wrapper. Standard: **Process A** runs ONNX CPU → saves `.npy`; **Process B** (ARM64 + qai_runner) runs QNN → saves `.npy`; **Process C** computes cosine.
+> 🚨 **ONNX CPU baseline MUST run in a separate process from QNN inference.** `qai_runner.py` hot-swaps `sys.modules["onnxruntime"]` — any later `import onnxruntime` in the same process gets the QNN wrapper. Standard debug/accuracy flow: **Process A** runs ONNX CPU → saves auxiliary `.npy` tensors; **Process B** (ARM64 + qai_runner) runs QNN → saves auxiliary `.npy` tensors; **Process C** computes cosine. These files are validation artifacts, not the application's user-facing output.
 >
-> 🚨 **Deeper root cause (not just the module hot-swap):** importing PyTorch and loading a `QNNContext` (directly, or via `qai_runner.py`) in the **same process** risks a crash even without the `sys.modules` swap above — PyTorch's C-level tensor allocator and the QNN HTP runtime's allocator both assume exclusive ownership of the process heap. Symptom: the process exits silently with **no Python traceback**, typically exit code `-1073740940` (`0xC0000005`), during `import torch` (if QNN libs are already loaded) or at the first `Inference()` / `session.run()` call. Treat this as a hard separate-process rule — if you need a PyTorch reference output alongside QNN, run PyTorch in **Process A** (save `.npy`) and QNN in **Process B**, same as the ONNX-baseline pattern above.
+> 🚨 **Deeper root cause (not just the module hot-swap):** importing PyTorch and loading a `QNNContext` (directly, or via `qai_runner.py`) in the **same process** risks a crash even without the `sys.modules` swap above — PyTorch's C-level tensor allocator and the QNN HTP runtime's allocator both assume exclusive ownership of the process heap. Symptom: the process exits silently with **no Python traceback**, typically exit code `-1073740940` (`0xC0000005`), during `import torch` (if QNN libs are already loaded) or at the first `Inference()` / `session.run()` call. Treat this as a hard separate-process rule — if you need a PyTorch reference output alongside QNN, run PyTorch in **Process A** (saving `.npy` only as an auxiliary debug/accuracy artifact) and QNN in **Process B**, same as the ONNX-baseline pattern above.
 
-> 🚨 **PyTorch source I/O contract and picture-output rule (MANDATORY):** Generated inference code MUST match the existing PyTorch source implementation's input and output contract: preprocessing, tensor layout, shape, dtype, value range, output names/order, shape, dtype, and post-processing semantics. Do not invent a new input/output interface or change the source behavior to fit QNN. For normal picture inference, write the source-level result (for example an image, labels, or detections) in the expected format; do **not** generate `.npy` files. `.npy` files are debug/accuracy-comparison artifacts only and may be written only when explicitly needed for debugging or validation, clearly marked as such, and never treated as the user-facing picture output.
+> 🚨 **PyTorch source I/O and output contract (MANDATORY):** Generated inference code MUST preserve the existing PyTorch/ONNX application's input and output contract for **every task**: preprocessing, tensor layout, shape, dtype, value range, output names/order, and post-processing semantics. The PyTorch/ONNX application output is authoritative for the final result type, whether it is an image, text, audio, labels, detections, a structured object, or a tensor. Do not invent a new interface or change the source behavior to fit QNN. `.npy` output MUST be behind an explicit debug/accuracy-validation gate and MUST be clearly labeled as an auxiliary artifact; it must never be emitted as the default application result or redefine the reference output type or semantics. For a picture application specifically, a raw tensor saved as `.npy` is not a picture output and MUST NOT replace the image file or other picture result expected from the PyTorch/ONNX reference.
 
 ## ⚠️ CRITICAL: Wrapper Flavor Deployment
 
@@ -54,7 +57,7 @@ For direct `qai_appbuilder` inference (WoS ARM64), use the scripts in `scripts/i
 - **Linux**: → Do NOT immediately fallback to `.so`.
   - First, you MUST exhaust host-context troubleshooting in `references/host_context_binary_gen.md`:
     - validate correct `soc_id`/`dsp_arch`
-    - sweep `vtcm_mb=0,1,2,3,4,8`
+    - start with `vtcm_mb=0` (SoC max); on a VTCM runtime error step down (`max -> max/2 -> ...`)
     - try applicable `soc_id`/`dsp_arch` candidates and `htp_arch`/no-`soc_id` path when needed
   - Only after all applicable methods fail with recorded logs may you proceed with `.so` library directly.
 - **Alternative**: Try SNPE flow (`.dlc`) if QNN HTP is incompatible
@@ -176,6 +179,10 @@ from qai_appbuilder import QNNContext
 ctx = QNNContext(model_path=..., backend_lib_path=..., system_lib_path=...)
 ctx.Inference([...])
 ```
+
+For the Genie route, the corresponding guardrail is different: use one
+`GenieContext` for Prefill and consecutive Decode steps, and do not expose or
+host-update KV tensors. See `genie_llm_contract.md` §8a.
 
 ### Why: QAIRT may reorder output tensors
 

@@ -1,8 +1,98 @@
-# Transformer Decoder ONNX/QNN Prefill + Decode Porting
+# Autoregressive Transformer Runtime Routing and Porting
 
-Use this reference when modifying model export, ONNX graph patching, QNN/QAIRT conversion, and inference scripts for a PyTorch/HuggingFace transformer decoder model targeting Qualcomm HTP/NPU.
+Use this reference after model discovery identifies an autoregressive
+Transformer topology. It does not apply to CNN, encoder-only, diffusion, or
+other stateless components.
+
+## Runtime Routing
+
+Before adaptation or export, inspect model config, source wrapper behavior, and
+ONNX I/O. Record the detected topology and evidence in `plan.md`. The topology
+is a discovery result; for a decoder-only LLM the runtime is the user's
+`LLM_RUNTIME` choice in `plan.md` (default `GENIE`).
+
+If the Genie route fails (unsupported architecture or config, export or
+conversion blocker, or a §8a–§8c gate that cannot pass), fall back to
+`QNN_CONTEXT` with the Prefill/Decode contract in this document. Record the
+failure and evidence in the Issue Log and tell the user.
+
+| Detected topology | Default route |
+|---|---|
+| Decoder-only LLM with self-attention KV cache, `LLM_RUNTIME=GENIE` (default) | Read `genie_llm_contract.md`; use the Genie LLM ABI and its §8a–§8c final acceptance gates. |
+| Decoder-only LLM with self-attention KV cache, `LLM_RUNTIME=QNN_CONTEXT` or Genie fallback | Use the Prefill/Decode contract in this document and `python qai`. |
+| VLM decoder with verified Genie vision/text pipeline support | Use the Genie VLM pipeline. |
+| Encoder-decoder with cross-attention (Whisper, T5, BART) | Use the Encoder + Cross-KV + Decoder route in this document. |
+| Ambiguous | Stop before stateful export; do not guess an ABI. |
 
 This reference focuses on the ONNX-facing contract and runtime work. For PyTorch/HuggingFace model-side wrapper guidance, see `pytorch_modification.md`.
+
+---
+
+## Prefill/Decode Contract Gate
+
+For every decoder-only or hybrid-cache Transformer, freeze the complete
+Prefill/Decode contract before ONNX export.
+
+The contract must define:
+
+- Prefill AR and Decode AR
+- Prefill and Decode position-ID ranges
+- causal-convolution state shapes
+- full-attention KV-cache shapes and context-boundary semantics
+- state names and ordering
+- state count
+- state dtype and finite-value requirements
+- state handoff and update semantics
+
+The minimum temporal validation sequence is:
+
+```text
+Prefill -> Decode step 1 -> Decode step 2
+```
+
+The Decode graph must consume the exact state shapes emitted by Prefill.
+Metadata-only agreement is not sufficient.
+
+### Contract Record
+
+Record the values in `plan.md` before export:
+
+| Field | Prefill | Decode |
+|---|---|---|
+| AR | `{PREFILL_AR}` | `{DECODE_AR}` |
+| Position IDs | `{PREFILL_POSITION_RANGE}` | `{DECODE_POSITION_RULE}` |
+| Causal-conv state | `{PREFILL_CONV_STATE_SHAPE}` | `{DECODE_CONV_STATE_SHAPE}` |
+| Full-attention KV cache | `{PREFILL_KV_RULE}` | `{DECODE_KV_RULE}` |
+| State count | `{STATE_COUNT}` | `{STATE_COUNT}` |
+| State order | `{STATE_ORDER}` | `{STATE_ORDER}` |
+
+For the Qwen3.5 fixed-shape example:
+
+```text
+Prefill AR             = 32
+Decode AR              = 1
+Prefill conv state     = [1,6144,4]
+Decode conv state      = [1,6144,4]
+Prefill KV length      = 32
+Decode transition      = 32 -> 33 -> sliding update
+Decode positions       = 32, 33, ...
+State count/order      = 48, fixed order
+```
+
+### Contract Validation Gates
+
+Validate the recorded contract at each boundary:
+
+1. PyTorch adaptation: Prefill, Decode step 1, Decode step 2, and state update.
+2. ONNX export: graph inputs, outputs, shapes, dtypes, and state ordering.
+3. Model inspection: ONNX shape inference and generated YAML.
+4. QNN or SNPE conversion: converted external I/O contract.
+5. Runtime preflight: runtime-visible names, shapes, dtype, and output order.
+6. Target inference: actual state handoff and two consecutive Decode updates.
+
+If any boundary differs from the frozen contract, stop the phase and classify
+the issue before continuing. Do not repair a mismatch in the inference runner
+by padding, reshaping, or renaming tensors.
 
 ---
 
@@ -39,16 +129,17 @@ KV cache is a concept — any mechanism that stores K/V to avoid recomputation q
 
 | Class | Used for | seq dimension (CPU/GPU) | On NPU (QNN/HTP) |
 |---|---|---|---|
-| `tuple of tuples` | All models, transformers < 4.36 | grows each step | must use fixed shape + sliding window |
-| `DynamicCache` | Decoder-only (LLaMA, GPT, Qwen) | grows each step | must use fixed shape + sliding window |
-| `EncoderDecoderCache` | Encoder-decoder (Whisper, T5, BART) | sa grows, ca fixed | sa: fixed shape + sliding window; ca: fixed |
+| `tuple of tuples` | All models, transformers < 4.36 | grows each step | Route depends on detected topology. |
+| `DynamicCache` | Decoder-only (LLaMA, GPT, Qwen) | grows each step | Genie delta-KV ABI by default when available. |
+| `EncoderDecoderCache` | Encoder-decoder (Whisper, T5, BART) | sa grows, ca fixed | Encoder + Cross-KV + Decoder contract. |
 | `StaticCache` | Fixed-shape, torch.compile friendly | fixed | compatible — but HuggingFace may not support all models |
 | `SlidingWindowCache` | Sliding-window models (Mistral) | fixed window | compatible concept, but export separately |
 
-> ⚠️ **NPU requires fixed shapes.** `DynamicCache` grows dynamically on CPU/GPU, but QNN/HTP
-> only accepts fixed-shape tensors. When exporting to ONNX for NPU, you must:
-> 1. Choose a fixed `PAST_SEQ` value for the ONNX graph shape
-> 2. Maintain fixed shape at runtime using a **sliding window** on the host side
+> ⚠️ **NPU requires fixed shapes**, but fixed shapes do not make host-side
+> cache truncation semantically valid. For a decoder-only LLM, use the Genie
+> delta-KV ABI by default when available. A host sliding window is valid only
+> when the source model has matching native sliding-window semantics. Otherwise
+> stop at CL or start a fresh bounded Prefill block.
 >
 > The `DynamicCache` / `EncoderDecoderCache` objects are only used **inside** the wrapper's
 > `forward()` to satisfy HuggingFace's API — they are reconstructed from fixed-shape flat
@@ -132,7 +223,7 @@ This requires three steps:
 | **Flatten** | Cache object → flat tensor list | ONNX tracer cannot trace Python objects |
 | **Reconstruct** | Flat tensors → cache object inside forward() | HuggingFace decoder expects cache object |
 
-**Fixed shape + sliding window** — how NPU maintains fixed shape across steps:
+**Direct-ABI fallback: fixed shape + host sliding window**
 
 ```
 ONNX graph (fixed):
@@ -145,8 +236,9 @@ Host-side sliding window (after each step):
 Result: ONNX graph always sees fixed [PAST_SEQ] input, never grows
 ```
 
-The ONNX graph shape is always fixed. The sliding window runs on the **host CPU**
-between decode steps — it is not part of the ONNX graph.
+The ONNX graph shape is always fixed. This host-side update is a direct-ABI
+fallback, not the default decoder-only LLM path. It is valid only after
+temporal parity proves that its window semantics match the source model.
 
 > ⚠️ **Always left-pad when building the initial window.** Place the prompt tokens at the **right end** of the fixed-length window and fill the left with pad tokens. Do not right-pad (prompt at the left).
 > - **Right-pad** → prompt tokens are at positions `[0 … prompt_len-1]`; as the window slides right, they are the first to be dropped → model loses its prompt anchor → output degrades into repetition or incoherence within a few steps.
@@ -281,11 +373,13 @@ torch.onnx.export(
 
 Export a transformer model into fixed-contract graph families for QNN/HTP deployment.
 
-**Decoder-only models** (LLaMA, GPT, Qwen, etc.) — 2 graphs:
+**Decoder-only LLMs** (LLaMA, GPT, Qwen, etc.) — default Genie route:
 ```text
-1. Prefill graph: prompt -> initial KV cache
-2. Decode graph: current token + past KV cache -> logits + present KV cache
+1. ar<N>_cl<CL>_1_of_1: prompt -> logits + delta KV
+2. ar1_cl<CL>_1_of_1: token + fixed history -> logits + delta KV
 ```
+Genie owns cache insertion. Tensor naming, key/value layout, mask, RoPE, graph
+configuration, and per-layer encoding are defined in `genie_llm_contract.md`.
 
 **Encoder-decoder models** (Whisper, T5, BART, etc.) — 2 graphs (recommended):
 ```text
@@ -305,7 +399,22 @@ past_seq = fixed small value, for example 32
 
 Decode-only is not a complete serving pipeline, but it is a practical first milestone for validating model execution on QNN/HTP.
 
-> 💡 **Hint — simplest first bring-up for decoder-only LLMs**: If the model supports it, export with `use_cache=False` and a single fixed input `input_ids [1, SEQ_LEN]`. This eliminates all KV-cache I/O complexity and is the fastest path to a working QNN artifact. Use a sliding window on the host side to maintain context across decode steps (see left-pad rule above). Upgrade to a full KV-cache export only after this baseline is validated on the target.
+> 💡 **Limited bring-up mode**: a decoder-only LLM may first use
+> `use_cache=False` and a fixed `input_ids [1, SEQ_LEN]` as a QNN/HTP
+> execution smoke test. This only proves that the fixed-seq graph runs; it
+> does not prove the full decoder deployment, KV-cache handoff, PPL, or
+> long-sequence generation.
+>
+> If the user goal is a real decoder deployment, autoregressive generation,
+> PPL, long-sequence tests, or AIPC completion, continue and export:
+>
+> ```text
+> Prefill: prompt -> present KV
+> Decode: token + past KV -> logits + present KV
+> ```
+>
+> In that case the cache-free graph must be marked
+> `BRINGUP_PASS / DECODER_INCOMPLETE`, never final `PASS`.
 
 ---
 
@@ -391,6 +500,66 @@ use_cache=False
 
 That full-forward path is useful as a baseline and resembles a prefill-style forward, but it is not a decode graph because it does not expose `past_key_values` and `present_key_values`.
 
+### RoPE position contract and HTP cos/sin separation
+
+Before export, inspect the actual rotary module and the eager reference rather
+than assuming a single-axis text RoPE contract. Record the number of position
+axes, tensor rank, layout, dtype, and the broadcast shapes at the rotary
+MatMul. For multi-axis RoPE (mRoPE), the exported `position_ids` must match
+the model contract, for example `[axes, batch, seq]`; the value of `axes` is
+model-specific and must not be guessed from a single-axis decoder.
+
+For an HTP graph, move cosine/sine generation out of the runtime arithmetic.
+Do not leave dynamic `Cos`/`Sin` calculation on the decode path when a fixed
+position or bounded position range is known. Prefer one of these equivalent
+export contracts:
+
+```text
+precomputed cos/sin table (FP32 source)
+  -> Gather by integer position_ids
+  -> cast to the rotary computation dtype
+  -> existing RoPE q/k rotation
+```
+
+or:
+
+```text
+explicit cos and sin inputs/table outputs
+  -> existing RoPE q/k rotation
+```
+
+"Separate cos/sin" means separating the trigonometric generation from the
+rotation arithmetic; it does not require a separate deployed model if table
+initializers plus `Gather` are sufficient. Preserve the original position
+index semantics and validate the table-based graph against the dynamic eager
+reference for every exported axis and position.
+
+Required gates for this rewrite are ONNX CPU parity, converter dry-run and
+conversion, HTP context generation, and real target inference. Check that the
+HTP graph no longer contains an unintended dynamic trigonometric path, and
+compare the rotated q/k tensors as well as final logits. If the position shape
+or table contract changes model semantics, stop under B4 instead of applying
+the rewrite.
+
+### Fixed-position decode length and RoPE/artifact coverage
+
+This section applies only when the implementation uses position-specialized
+decode graphs or a separate context for each cache/position range. It is a
+runtime and artifact rule, not a second RoPE algorithm. Before deployment,
+verify:
+
+```text
+prefill token count + required decode steps <= maximum covered position
+```
+
+The maximum covered position must be true for both the exported cos/sin table
+and the deployed decode contexts. Select the context for the current cache
+length/position; do not reuse the final available context or reset the
+position when generation continues. If coverage is insufficient, re-export
+the table and regenerate every affected library/context. Do not apply this
+rule to a reusable sliding-window graph unless its position and table contract
+has been explicitly defined and validated.
+
 ---
 
 ## ONNX Export Requirements
@@ -475,13 +644,85 @@ read logits
 read present_key_values
 ```
 
-For fixed-cache decode, update cache with sliding window/truncation:
+For the direct-ABI fallback only, update cache with a sliding window/truncation:
 
 ```python
 next_past = present[:, :, -past_seq:, :]
 ```
 
-This is needed when `present_seq = past_seq + decode_seq` but the next decode graph still expects `past_seq`.
+This is valid only for a source model with matching native sliding-window
+semantics. It is not valid for a non-sliding decoder-only LLM merely because
+the next graph expects a fixed history length.
+
+### Cache ABI naming and multi-step validation
+
+Treat cache names, order, shapes, and dtypes as part of the decoder ABI. Use
+distinct base names for decode inputs and outputs, such as `past_*` for inputs
+and `present_*` for outputs. Do not rely on exporter or converter-generated
+suffixes such as `.1` to distinguish an input from an output; name
+normalization can make that contract ambiguous at runtime.
+
+After conversion or context generation, inspect the actual runtime I/O
+manifest and verify every cache tensor against the wrapper contract. Confirm
+the name mapping, order, fixed shape, dtype, and the sliding-window update
+before comparing numeric accuracy. Then run at least two consecutive decode
+steps using the returned `present_*` tensors as the next step's `past_*`
+inputs. A single successful decode step does not validate cache state routing.
+
+### Decoder acceptance boundary
+
+Final decoder `PASS` is forbidden unless all of the following are true:
+
+```text
+prefill graph exists
+decode graph exists
+past_* and present_* cache ABI is explicit
+Prefill -> Decode 1 -> Decode 2 uses real returned state
+runtime I/O manifest matches the frozen contract
+```
+
+If the graph is cache-free, the maximum allowed result is:
+
+```text
+cache-free fixed-seq bring-up PASS
+stateful decoder deployment INCOMPLETE
+```
+
+A decoder smoke test that supplies zero or constant past-state tensors, or that
+executes only one temporal decode step, is a graph-execution check and is not
+end-to-end generation acceptance. For final decoder acceptance, run prefill
+once, route every returned state into the decode inputs, and execute at least
+two sequential decode steps; retain a loopable runtime path for the configured
+generation length. When the decoder is partitioned across multiple contexts,
+report model-depth shard iteration separately from temporal decode-step
+iteration.
+
+If step 1 matches but a later step diverges, compare the previous-step
+`present_*` output and next-step `past_*` input pair first. A mismatch there is
+a cache ABI or host update defect, not evidence of an HTP precision problem.
+
+### Artifact freshness and archived decoder versions
+
+Keep exactly one active artifact set beside the ONNX file that the `qai`
+launcher will resolve. Move superseded ONNX, model libraries, context binaries,
+and manifests to an archive directory outside that lookup path, for example:
+
+```text
+decoder_run/
+  active/                 # only the selected ONNX + matching runtime artifacts
+  archive/<run_id>/       # older artifacts and their evidence
+```
+
+Do not use file existence alone to skip a rebuild. For each active set, record
+the source ONNX hash, exporter/patch configuration hash, cache I/O manifest,
+and context generation configuration including the target SoC/DSP. If any
+export contract, patch, shape, dtype, or context configuration changes, create
+a new run directory and regenerate every affected library and context.
+
+Before remote inference, remove or quarantine stale auto-matched files, verify
+the active artifact hashes against the manifest, and record the exact selected
+path. Archived files are for rollback and diagnosis only; they must not remain
+in the active directory or on the deployed lookup path.
 
 > 💡 **Hint — remote target inference scripts**: Remote target devices often have only `numpy` and `onnx` installed — `transformers` (and `AutoTokenizer`) is typically absent. Write inference scripts that do not import `transformers` at runtime on the target. Recommended approach: tokenize the prompt on the host, hardcode the resulting token ID list in the inference script, and decode output token IDs back to text on the host after collecting results.
 
@@ -757,7 +998,9 @@ present_key_values.0.key -> present_key_values_0_key
 4. Handle layout mutation for cache tensors if QNN reports a different shape.
 5. Select the output named `logits`, not blindly `outputs[0]`.
 6. Save or reuse all `present_key_values` outputs.
-7. Update cache by sliding window/truncation for the next decode step.
+7. Apply the selected contract's cache update rule. Do not host-truncate a
+   non-sliding decoder-only LLM; Genie graphs return delta KV for runtime-owned
+   cache insertion.
 
 QNN may mutate output order. `outputs[0]` may be a present KV tensor rather than logits.
 
@@ -786,9 +1029,13 @@ Check output shape, nonzero count, cosine similarity, MAE, and max_abs_diff.
 ```text
 Run prefill once.
 Use prefill present KV as decode past KV.
-Run one or more decode steps.
+Run Decode step 1, then feed its returned state into Decode step 2.
 Verify logits remain close to ONNX Runtime or PyTorch reference.
 ```
+
+For a Genie runtime-owned-KV route, do not materialize or re-feed KV in the
+application solely to perform this check. Use one Genie context and retain the
+runtime evidence required by `genie_llm_contract.md` §8a.
 
 At minimum report:
 
@@ -810,6 +1057,22 @@ Wrapper selects intended artifact.
 QNN logits are nonzero.
 Cosine similarity should be high enough for FP16, commonly >= 0.99 and preferably >= 0.999 for simple bring-up.
 ```
+
+For a decoder-only LLM using the Genie route, the checks above are diagnostic
+validation, not final deployment acceptance. Final `PASS` requires the
+artifact-aware ABI, tensor, and task gates in `genie_llm_contract.md` §8b–§8c:
+
+```text
+A. ABI:    final runtime artifact names, shapes, layouts, dtypes, quantization
+B. Tensor: full logits, per-row behavior, last valid-row argmax, KV delta
+C. Task:   representative generation and teacher-forced evaluation
+```
+
+For task evaluation, choose a held-out corpus appropriate to the model language
+and deployment domain. Record corpus/domain, tokenizer, valid-token count, CL,
+and stride/window policy. Report finite evaluations as `segment PPL`; do not
+call them corpus PPL. WikiText-2 and a 128-token segment are optional examples,
+not universal requirements.
 
 ---
 
@@ -992,6 +1255,18 @@ For pure transcription / translation use cases, the 2-graph pipeline is preferre
 - [ ] Sliding window applied to `sa_kv` only — never to `ca_kv`
 
 ---
+
+## Open-Ended Boundary and Runtime ABI Checks
+
+For fixed-AR Prefill/Decode graphs, inspect causal-convolution, KV-cache, and
+last-token Slice nodes for open-ended bounds such as `INT64_MAX`. Follow
+`references/openend_onnx.md` for the common QNN/SNPE export, conversion, and
+pre-inference checks.
+
+The ONNX/YAML shape is an expected external contract, not proof of target
+runtime behavior. After conversion and context generation, compare the
+runtime-visible shapes and output ordering before logits comparison. For
+hybrid-cache models, require Prefill followed by two consecutive Decode steps.
 
 ## Final Instruction
 

@@ -59,7 +59,15 @@ Generalization upgrades:
 Env:
 - QAI_QNN_RUNTIME=HTP|CPU|GPU
 - QAI_QNN_PERF_PROFILE=BURST|OFF
+- QAI_QNN_DEVICE_ID=<int>      (HTP device / NSP index, default 0; per session:
+                               SessionOptions.set_qnn_device_id)
+- QAI_QNN_DEVICE_IDS=0,1       (MultiDeviceSession default device list)
 - QAI_QNN_LIBS_DIR=<path>
+
+Multi-NSP (optional, off by default): sessions use HTP device 0 unless a device
+is selected. For several independent inputs (tiles, frames), use
+`MultiDeviceSession(model_path, [0, 1]).run_many(None, feeds)`; it runs one
+worker process per device (qai_appbuilder holds the GIL during inference).
  
 IO config (optional):
 - QAI_IO_CONFIG=<path to yaml>
@@ -72,6 +80,7 @@ Auto-generation controls:
 from __future__ import annotations
  
 import os
+import sys
 import time
 import logging
 import platform
@@ -101,6 +110,7 @@ from qai_appbuilder import QNNConfig, QNNContext, Runtime, LogLevel, ProfilingLe
 # We use keyword arguments throughout so the call is self-documenting and order-independent.
 import inspect as _inspect
 _QNN_CONFIG_HAS_LIBS_DIR = "libs_dir" in _inspect.signature(QNNConfig.Config).parameters
+_QNN_CONTEXT_HAS_DEVICE_ID = "deviceID" in _inspect.signature(QNNContext.__init__).parameters
 
 # -------------------- Windows ARM HTP Auto-detection --------------------
 if platform.system().lower() == "windows":
@@ -1113,7 +1123,7 @@ class QNNModelWrapper(QNNContext):
     a conservative IO config from QNNContext IO specs and (optionally) caches it.
     """
 
-    def __init__(self, model_name: str, model_path: str, runtime_tag: str = ""):
+    def __init__(self, model_name: str, model_path: str, runtime_tag: str = "", device_id: int = 0):
         resolved, candidates = self._find_qnn_model_file(
             model_path, runtime_tag=runtime_tag, return_candidates=True
         )
@@ -1123,7 +1133,13 @@ class QNNModelWrapper(QNNContext):
 
         logger.info(f"[QNN] Model candidates (runtime={runtime_tag}): {candidates}")
 
-        super().__init__(model_name, resolved)
+        if device_id:
+            if not _QNN_CONTEXT_HAS_DEVICE_ID:
+                raise RuntimeError("This qai_appbuilder QNNContext has no deviceID argument; cannot select HTP device.")
+            logger.info(f"[QNN] HTP device_id: {device_id}")
+            super().__init__(model_name, resolved, deviceID=device_id)
+        else:
+            super().__init__(model_name, resolved)
         self.model_file_path = resolved
         self.io_config: Dict[str, Any] = {}
         self._expected_input_shapes: Optional[List[Any]] = None
@@ -1962,6 +1978,7 @@ class SessionOptions:
         self.qnn_runtime = Runtime.HTP
         self.qnn_libs_dir = ""
         self.qnn_profiling_level = ProfilingLevel.OFF
+        self.qnn_device_id = int(_env("QAI_QNN_DEVICE_ID", "0") or 0)
 
         rt = _env("QAI_QNN_RUNTIME", "")
         if rt:
@@ -2014,6 +2031,10 @@ class SessionOptions:
     def set_qnn_libs_dir(self, path: str):
         self.qnn_libs_dir = path
         _ensure_path_contains(self.qnn_libs_dir)
+
+    def set_qnn_device_id(self, device_id: int):
+        """Select the HTP device (NSP) for sessions created with these options."""
+        self.qnn_device_id = int(device_id)
 
     def enable_qnn_profiling(self, enable: bool = True):
         self.qnn_profiling_level = ProfilingLevel.BASIC if enable else ProfilingLevel.OFF
@@ -2080,7 +2101,10 @@ class InferenceSession:
         else:
             runtime_tag = "HTP"
         model_name = os.path.splitext(os.path.basename(model_path))[0]
-        self._model = QNNModelWrapper(model_name, model_path, runtime_tag=runtime_tag)
+        self._model = QNNModelWrapper(
+            model_name, model_path, runtime_tag=runtime_tag,
+            device_id=getattr(sess_options, "qnn_device_id", 0),
+        )
         self._input_names = self._model.getInputName()
         self._output_names = self._model.getOutputName()
 
@@ -2373,8 +2397,11 @@ class InferenceSession:
                 print(f"Profile output saved to: {output_dir}")
                 raise e
 
+        # The session already holds BURST from __init__; only vote per call if
+        # that resident hold failed.
         use_perf_profile = (
             self._perf_profile == "BURST" and self.sess_options.qnn_runtime == Runtime.HTP
+            and not self._perf_active
         )
         if use_perf_profile:
             PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST)
@@ -2455,6 +2482,172 @@ class InferenceSession:
             self._perf_active = False
         if hasattr(self, "_model"):
             del self._model
+
+
+# -------------------- MultiDeviceSession --------------------
+# qai_appbuilder holds the Python GIL during QNNContext inference, so two
+# sessions on two HTP devices in one process run one after the other. Each
+# device therefore gets its own worker process (plain subprocess, so the user
+# script is not re-imported without the onnxruntime hot-patch).
+def _md_send(f, obj) -> None:
+    import pickle
+    pickle.dump(obj, f, protocol=pickle.HIGHEST_PROTOCOL)
+    f.flush()
+
+
+def _md_recv(f):
+    import pickle
+    return pickle.load(f)
+
+
+def _md_shm_attach(name: str):
+    from multiprocessing import shared_memory
+    shm = shared_memory.SharedMemory(name=name)
+    if os.name != "nt":
+        try:  # the worker owns and unlinks the block, not this process
+            from multiprocessing import resource_tracker
+            resource_tracker.unregister(shm._name, "shared_memory")
+        except Exception:
+            pass
+    return shm
+
+
+def _md_worker_main() -> None:
+    from multiprocessing import shared_memory
+    proto_in = os.fdopen(os.dup(0), "rb")
+    proto_out = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)  # wrapper/runtime prints must not corrupt the protocol pipe
+    sess = None
+    shm = None  # outputs go back through shared memory, metadata through the pipe
+    while True:
+        try:
+            op, payload = _md_recv(proto_in)
+        except EOFError:
+            break
+        try:
+            if op == "init":
+                model_path, device_id = payload
+                so = SessionOptions()
+                so.set_qnn_device_id(device_id)
+                sess = InferenceSession(model_path, sess_options=so)
+                _md_send(proto_out, ("ok", None))
+            elif op == "run":
+                output_names, feed = payload
+                outs = [np.ascontiguousarray(o) for o in sess.run(output_names, feed)]
+                total = sum(o.nbytes for o in outs)
+                if shm is None or shm.size < total:
+                    if shm is not None:
+                        shm.close()
+                        shm.unlink()
+                    shm = shared_memory.SharedMemory(create=True, size=max(total, 1))
+                meta, off = [], 0
+                for o in outs:
+                    np.ndarray(o.shape, o.dtype, buffer=shm.buf, offset=off)[...] = o
+                    meta.append((off, o.shape, o.dtype.str))
+                    off += o.nbytes
+                _md_send(proto_out, ("shm", (shm.name, meta)))
+            else:
+                break
+        except Exception as e:  # report to the parent, keep the worker alive
+            _md_send(proto_out, ("err", f"{type(e).__name__}: {e}"))
+    del sess
+    if shm is not None:
+        shm.close()
+        shm.unlink()
+
+
+class MultiDeviceSession:
+    """One InferenceSession per HTP device (NSP), each in its own process.
+
+    run() serves one request on the next device; run_many() spreads a list of
+    independent input feeds (tiles, frames, batch items) over all devices and
+    returns the outputs in input order.
+    """
+
+    def __init__(self, model_path: str, device_ids: Optional[List[int]] = None):
+        import threading
+        if device_ids is None:
+            device_ids = [int(d) for d in _env("QAI_QNN_DEVICE_IDS", "0").split(",") if d.strip()]
+        self.device_ids = list(device_ids)
+        self._lock = threading.Lock()
+        self._next = 0
+        self._workers = []
+        code = ("import sys; sys.path.insert(0, %r); import onnxwrapper; onnxwrapper._md_worker_main()"
+                % os.path.dirname(os.path.abspath(__file__)))
+        for d in self.device_ids:
+            p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            _md_send(p.stdin, ("init", (os.path.abspath(model_path), d)))
+            self._workers.append({"proc": p, "device": d, "lock": threading.Lock()})
+        for w in self._workers:
+            st, msg = _md_recv(w["proc"].stdout)
+            if st != "ok":
+                self.close()
+                raise RuntimeError(f"[QNN] device {w['device']} session failed: {msg}")
+        logger.info(f"[QNN] MultiDeviceSession on devices {self.device_ids}")
+
+    def _call(self, w, output_names, feed):
+        with w["lock"]:
+            _md_send(w["proc"].stdin, ("run", (output_names, feed)))
+            st, res = _md_recv(w["proc"].stdout)
+            if st == "shm":
+                name, meta = res
+                if w.get("shm_name") != name:
+                    if w.get("shm") is not None:
+                        w["shm"].close()
+                    w["shm"], w["shm_name"] = _md_shm_attach(name), name
+                buf = w["shm"].buf
+                return [np.ndarray(shape, np.dtype(dt), buffer=buf, offset=off).copy()
+                        for off, shape, dt in meta]
+        raise RuntimeError(f"[QNN] device {w['device']}: {res}")
+
+    def run(self, output_names: Optional[List[str]], input_feed: Dict[str, np.ndarray]) -> List[np.ndarray]:
+        with self._lock:
+            w = self._workers[self._next % len(self._workers)]
+            self._next += 1
+        return self._call(w, output_names, input_feed)
+
+    def run_many(self, output_names: Optional[List[str]], feeds: List[Dict[str, np.ndarray]]) -> List[List[np.ndarray]]:
+        import threading
+        results: List[Any] = [None] * len(feeds)
+        errors: List[BaseException] = []
+        idx = iter(range(len(feeds)))
+        idx_lock = threading.Lock()
+
+        def loop(w):
+            while not errors:
+                with idx_lock:
+                    i = next(idx, None)
+                if i is None:
+                    return
+                try:
+                    results[i] = self._call(w, output_names, feeds[i])
+                except BaseException as e:
+                    errors.append(e)
+
+        threads = [threading.Thread(target=loop, args=(w,)) for w in self._workers]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if errors:
+            raise errors[0]
+        return results
+
+    def close(self) -> None:
+        for w in getattr(self, "_workers", []):
+            if w.get("shm") is not None:
+                w["shm"].close()
+                w["shm"] = None
+            p = w["proc"]
+            try:
+                p.stdin.close()
+                p.wait(timeout=30)
+            except Exception:
+                p.kill()
+        self._workers = []
+
+    def __del__(self):
+        self.close()
 
 
 # -------------------- module-level helpers --------------------

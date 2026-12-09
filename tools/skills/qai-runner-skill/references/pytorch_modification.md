@@ -12,6 +12,51 @@ transformer_models_qairt.md
 
 ---
 
+## PyTorch Surgery First Decision Gate
+
+Use PyTorch-level adaptation before ONNX surgery when the issue changes model
+semantics or temporal state:
+
+| Problem category | Required first action |
+|---|---|
+| KV cache or cache handoff | PyTorch wrapper/adaptation |
+| Causal `Slice` or sequence crop | PyTorch adaptation |
+| Position IDs or token position | PyTorch adaptation |
+| State length or recurrent/conv state update | PyTorch adaptation |
+| Attention/GQA/SHA decomposition | PyTorch adaptation |
+| Converter metadata only | ONNX patch may be considered |
+| Static shape representation only | ONNX patch may be considered |
+
+Do not use ONNX surgery to hide a cache, position, or state-length contract
+problem. Validate those changes in PyTorch first with Prefill followed by the
+required Decode steps.
+
+An ONNX patch is allowed only when the issue is limited to converter metadata or
+a static shape representation, does not change model semantics, and the
+PyTorch-level alternative was considered and rejected with a recorded reason.
+
+### Transformation Lineage
+
+Record the ordered graph transformations before applying a new pass:
+
+```text
+transformation_name
+input_graph / output_graph
+producer = PyTorch / ONNX surgery / QAIRT
+target_node_pattern
+semantic_purpose
+nodes_added / initializers_added / model_bytes_delta
+```
+
+Check whether an earlier pass already implemented the same semantic change.
+Do not stack PyTorch explicit SHA, QAIRT MHA2SHA, and a blanket generated-node
+rewrite without proving that each pass has a distinct purpose.
+
+If a rewrite is not idempotent, creates one new initializer per rewritten node,
+or cannot share identical index tensors, stop and review it before scaling.
+
+---
+
 ## Workflow
 
 Use this workflow when adapting a PyTorch/HuggingFace transformer decoder for HTP/NPU-friendly prefill and decode execution.
