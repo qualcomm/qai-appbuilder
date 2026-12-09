@@ -383,6 +383,18 @@ def _is_meaningful_stream_frame(frame: StreamFrame) -> bool:
     return _shared_is_meaningful_stream_frame(frame)
 
 
+def _is_result_varying_wait(name: str, payload: dict[str, Any]) -> bool:
+    """Whether this is ``sub_agent(wait_any)``, which answers with a different sub-agent each time."""
+    if name != "sub_agent":
+        return False
+    args = payload.get("arguments")
+    if args is None:
+        args = payload.get("args")
+    if not isinstance(args, dict):
+        return False
+    return str(args.get("action") or "").strip().lower() == "wait_any"
+
+
 def _tool_calls_signature(frames: "list[StreamFrame]") -> str:
     """Stable signature of a round's pending tool calls (name + args).
 
@@ -390,6 +402,14 @@ def _tool_calls_signature(frames: "list[StreamFrame]") -> str:
     calls. Used by the no-progress circuit breaker to detect a stuck loop.
     Order-independent (sorted) so a reordered-but-identical batch still
     matches; returns ``""`` for an empty batch (never counted as a repeat).
+
+    ``sub_agent(action=wait_any)`` is the one call that is NOT "the same call
+    again" when its arguments repeat: it carries no id, so collecting three
+    sub-agents is three byte-identical calls that each return a DIFFERENT
+    result. The signature only sees the arguments, so such a batch is left out
+    (an empty signature) - otherwise the third result is cut off and the turn
+    ended as "stuck" while it was making progress. A ``wait`` on ONE id is not
+    exempt: asking again for the same sub-agent that has not settled IS a loop.
     """
     parts: list[str] = []
     for fr in frames:
@@ -397,6 +417,8 @@ def _tool_calls_signature(frames: "list[StreamFrame]") -> str:
         if not isinstance(payload, dict):
             continue
         name = payload.get("tool_name") or ""
+        if _is_result_varying_wait(name, payload):
+            return ""
         # Model-emitted TOOL_CALL frames carry args under ``arguments``;
         # internally re-emitted call frames may use ``args``. Accept either so
         # the signature reflects the real call arguments (a wrong key here
