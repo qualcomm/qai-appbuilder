@@ -12799,7 +12799,7 @@ class StreamChatUseCase:
                 # later ``wait_any`` never hands the same result back again.
                 _parts = _key.split(":")
                 if (
-                    len(_parts) == 3
+                    len(_parts) >= 3
                     and _parts[0] == "subagent"
                     and self._sub_agent_bridge is not None
                 ):

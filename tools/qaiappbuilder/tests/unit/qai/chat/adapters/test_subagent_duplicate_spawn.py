@@ -157,7 +157,7 @@ def test_a_resume_of_a_finished_sub_agent_is_not_a_duplicate() -> None:
             await asyncio.sleep(0.01)
         h.release.clear()
         again = await _spawn(b, extra={"resume_session_id": first.subagent_id})
-        assert again.subagent_id != first.subagent_id
+        assert again.subagent_id == first.subagent_id
         h.release.set()
         await asyncio.sleep(0.05)
 

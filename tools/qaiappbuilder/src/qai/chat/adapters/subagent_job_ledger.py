@@ -37,15 +37,16 @@ _log = get_logger(__name__)
 class SubAgentJobLedger:
     """Registers, settles and cancels the jobs tracking sub-agent runs."""
 
-    __slots__ = ("_ajm", "_fingerprints", "_job_ids", "_resumes")
+    __slots__ = ("_ajm", "_fingerprints", "_job_ids", "_resume_jobs")
 
     def __init__(self, async_job_manager: AsyncJobManager) -> None:
         self._ajm = async_job_manager
         self._job_ids: dict[str, str] = {}
         #: subagent_id -> (agent type, normalised task) of what it was asked to do.
         self._fingerprints: dict[str, str] = {}
-        #: handle id of a RESUME run -> the session id it continues.
-        self._resumes: dict[str, str] = {}
+        #: subagent_id -> the job of its latest RESUME run (a resumed run reuses
+        #: the session's id, so this is what tells its run apart from the first).
+        self._resume_jobs: dict[str, str] = {}
 
     async def register(
         self,
@@ -53,7 +54,7 @@ class SubAgentJobLedger:
         conv_id: str,
         subagent_id: str,
         fingerprint: str | None = None,
-        resumes: str | None = None,
+        resumed: bool = False,
     ) -> str:
         """Open a job for ``subagent_id``; returns its job id.
 
@@ -86,8 +87,10 @@ class SubAgentJobLedger:
         self._job_ids[subagent_id] = job_id
         if fingerprint is not None:
             self._fingerprints[subagent_id] = fingerprint
-        if resumes is not None:
-            self._resumes[subagent_id] = resumes
+        if resumed:
+            self._resume_jobs[subagent_id] = job_id
+        else:
+            self._resume_jobs.pop(subagent_id, None)
         return job_id
 
     async def complete(self, job_id: str, result: str | None) -> None:
@@ -130,7 +133,7 @@ class SubAgentJobLedger:
         if job is None:
             self._job_ids.pop(subagent_id, None)
             self._fingerprints.pop(subagent_id, None)
-            self._resumes.pop(subagent_id, None)
+            self._resume_jobs.pop(subagent_id, None)
         return job
 
     def unsettled_for(self, conv_id: str) -> list[tuple[str, AsyncJob]]:
@@ -151,16 +154,23 @@ class SubAgentJobLedger:
         if job is not None:
             self._ajm.mark_delivery_suppressed(job.id)
 
-    def unsettled_run_of(self, conv_id: str, session_id: str) -> str | None:
-        """Handle id of a still-queued/running run working on ``session_id``.
+    def is_running(self, conv_id: str, subagent_id: str) -> bool:
+        """Whether ``subagent_id`` has a run that is still queued or running."""
+        return any(sa_id == subagent_id for sa_id, _ in self.unsettled_for(conv_id))
 
-        That is the session's own run, or an earlier resume of it that has not
-        finished. ``None`` when the session is idle (safe to resume).
+    def run_tag(self, subagent_id: str) -> str:
+        """Suffix that tells this sub-agent's CURRENT run's notice key apart.
+
+        A resumed run reuses the session's id, so ``subagent:<id>:done`` would
+        be the first run's key again - already persisted, already delivered -
+        and the resumed run's completion would be taken for a repeat and
+        dropped. Only resumed runs carry a tag; a first run keeps the plain
+        key, so everything already stored stays valid.
         """
-        for sa_id, _job in self.unsettled_for(conv_id):
-            if sa_id == session_id or self._resumes.get(sa_id) == session_id:
-                return sa_id
-        return None
+        job = self.job_of(subagent_id)
+        if job is not None and self._resume_jobs.get(subagent_id) == job.id:
+            return f":{job.id[:12]}"
+        return ""
 
     def unsettled_duplicate(self, conv_id: str, fingerprint: str) -> str | None:
         """Id of an unsettled sub-agent of ``conv_id`` already doing exactly this task.

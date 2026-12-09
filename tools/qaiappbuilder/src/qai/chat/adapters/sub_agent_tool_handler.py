@@ -782,7 +782,7 @@ class SubAgentToolHandler:
                 return (
                     f"[sub_agent error] no sub-agent found with id '{sa_id}'."
                 )
-            if session.status in _TERMINAL:
+            if session.status in _TERMINAL and not self._run_in_flight(job_id):
                 final = _extract_final_text(session)
                 # Wait snapshot IS the delivery — mark this run's
                 # terminal dedup_key so the dispatcher's own
@@ -938,13 +938,19 @@ class SubAgentToolHandler:
                 j = delivered_jobs.get(s.id.value)
                 return j is not None and j.delivery_suppressed
 
+            def _in_flight(s: Any) -> bool:
+                j = delivered_jobs.get(s.id.value)
+                return j is not None and not j.is_terminal
+
+            # A resumed sub-agent's row keeps the PREVIOUS run's terminal status
+            # until its first round is saved: its job says it is running.
             terminal = [
                 s for s in sessions
-                if s.status in _TERMINAL and not _delivered(s)
+                if s.status in _TERMINAL and not _delivered(s) and not _in_flight(s)
             ]
             sessions = tuple(
                 s for s in sessions
-                if not (s.status in _TERMINAL and _delivered(s))
+                if not (s.status in _TERMINAL and _delivered(s) and not _in_flight(s))
             )
             if not terminal and not sessions:
                 return (
@@ -1067,8 +1073,15 @@ class SubAgentToolHandler:
         mark = getattr(dispatcher, "mark_delivered", None)
         if mark is None:
             return
+        tag = ""
+        run_tag = getattr(self._bridge, "run_tag", None)
+        if run_tag is not None:
+            try:
+                tag = run_tag(sa_id) or ""
+            except Exception:  # noqa: BLE001 - an untagged key is the old behaviour
+                tag = ""
         try:
-            mark(f"subagent:{sa_id}:{status_value}")
+            mark(f"subagent:{sa_id}:{status_value}{tag}")
         except Exception:  # noqa: BLE001 — never mask tool result
             pass
 
@@ -1141,6 +1154,13 @@ class SubAgentToolHandler:
         if job.status is AsyncJobStatus.RUNNING:
             return " · job=running"
         return ""
+
+    def _run_in_flight(self, job_id: str | None) -> bool:
+        """Whether ``job_id`` is tracked and has not settled yet."""
+        if job_id is None:
+            return False
+        job = self._job_by_id(job_id)
+        return job is not None and not job.is_terminal
 
     def _suppress_job_delivery(self, job_id: str | None) -> None:
         """Consume this job's delivery — a synchronous read IS the delivery.

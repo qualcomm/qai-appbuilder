@@ -1827,6 +1827,12 @@ def build_chat_services(container: Container) -> ChatServices:
     _max_recursion_depth_reader = _build_max_recursion_depth_reader(
         container, chat_settings
     )
+    async def _subagent_session_exists(session_id: str) -> bool:
+        """Whether a persisted sub-agent session has this id (a resume's handle)."""
+        from qai.chat.domain.ids import SubAgentSessionId as _SaId
+
+        return await subagent_sessions.find_status(_SaId.of(session_id)) is not None
+
     sub_agent_bridge = SubAgentBridge(
         async_job_manager=async_job_manager,
         agent_tool_handler_factory=_resolve_agent_handler,
@@ -1834,6 +1840,7 @@ def build_chat_services(container: Container) -> ChatServices:
         ids=ids,
         chat_settings=chat_settings,
         max_depth_reader=_max_recursion_depth_reader,
+        session_exists=_subagent_session_exists,
     )
 
     # Mailbox for notices addressed to a SUB-agent (a background process it
@@ -2832,6 +2839,7 @@ def build_chat_services(container: Container) -> ChatServices:
         ids=ids,
         conv_resolver=_dispatch_resolve_conv,
         default_model_provider=_dispatcher_default_model_provider,
+        subagent_run_tag=sub_agent_bridge.run_tag,
         # Batch 5 (N.27): mirror every background bash job into the async-job
         # ledger.  The dispatcher is the right home: it already observes the
         # manager's running + terminal transitions AND owns the tab→conv

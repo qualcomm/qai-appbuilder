@@ -96,7 +96,9 @@ def test_resuming_after_it_finished_works() -> None:
         first = await _spawn(b, "implement the game")
         await _settle(b, h)
         again = await _spawn(b, "fix the timer", resume=first.subagent_id)
-        assert again.subagent_id != first.subagent_id
+        # same sub-agent: the handle IS the session id; only the run (job) is new
+        assert again.subagent_id == first.subagent_id
+        assert again.job_id != first.job_id
         await _settle(b, h)
 
     asyncio.run(run())
@@ -125,8 +127,8 @@ def test_resuming_one_session_is_not_blocked_by_another_running() -> None:
         h.release.set()
         await asyncio.gather(*list(b._tasks))  # noqa: SLF001
         h.release.clear()
-        busy_again = await _spawn(b, "second look", resume=done.subagent_id)
-        assert busy_again.subagent_id not in (busy.subagent_id, done.subagent_id)
+        again = await _spawn(b, "second look", resume=done.subagent_id)
+        assert again.subagent_id == done.subagent_id != busy.subagent_id
         await _settle(b, h)
 
     asyncio.run(run())
