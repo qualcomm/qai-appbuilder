@@ -37,13 +37,17 @@ _log = get_logger(__name__)
 class SubAgentJobLedger:
     """Registers, settles and cancels the jobs tracking sub-agent runs."""
 
-    __slots__ = ("_ajm", "_job_ids")
+    __slots__ = ("_ajm", "_fingerprints", "_job_ids")
 
     def __init__(self, async_job_manager: AsyncJobManager) -> None:
         self._ajm = async_job_manager
         self._job_ids: dict[str, str] = {}
+        #: subagent_id -> (agent type, normalised task) of what it was asked to do.
+        self._fingerprints: dict[str, str] = {}
 
-    async def register(self, *, conv_id: str, subagent_id: str) -> str:
+    async def register(
+        self, *, conv_id: str, subagent_id: str, fingerprint: str | None = None
+    ) -> str:
         """Open a job for ``subagent_id``; returns its job id.
 
         ``owner_id`` is the CONVERSATION, not the tab: a conversation outlives
@@ -73,6 +77,8 @@ class SubAgentJobLedger:
                 ),
             ) from exc
         self._job_ids[subagent_id] = job_id
+        if fingerprint is not None:
+            self._fingerprints[subagent_id] = fingerprint
         return job_id
 
     async def complete(self, job_id: str, result: str | None) -> None:
@@ -114,6 +120,7 @@ class SubAgentJobLedger:
         job = self._ajm.get(job_id)
         if job is None:
             self._job_ids.pop(subagent_id, None)
+            self._fingerprints.pop(subagent_id, None)
         return job
 
     def unsettled_for(self, conv_id: str) -> list[tuple[str, AsyncJob]]:
@@ -127,6 +134,17 @@ class SubAgentJobLedger:
             if job.agent_id is not None and not job.is_terminal:
                 out.append((job.agent_id, job))
         return out
+
+    def unsettled_duplicate(self, conv_id: str, fingerprint: str) -> str | None:
+        """Id of an unsettled sub-agent of ``conv_id`` already doing exactly this task.
+
+        ``None`` when there is none. Only still-queued/running runs count: a
+        finished one is a legitimate thing to run again (a re-test after a fix).
+        """
+        for sa_id, _job in self.unsettled_for(conv_id):
+            if self._fingerprints.get(sa_id) == fingerprint:
+                return sa_id
+        return None
 
     async def cancel(self, subagent_id: str) -> bool:
         """Cancel just this sub-agent's job; ``True`` when it transitioned.

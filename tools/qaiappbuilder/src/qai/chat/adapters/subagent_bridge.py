@@ -68,6 +68,12 @@ _log = get_logger(__name__)
 SPAWN_PERSIST_TIMEOUT_SECONDS: float = 10.0
 
 
+def _task_fingerprint(spawn_request: SubAgentSpawnRequest) -> str:
+    """What a spawn is asked to do: agent type + the task with whitespace collapsed."""
+    task = " ".join((spawn_request.prompt or "").split())
+    return f"{spawn_request.agent_type}\x00{task}"
+
+
 def _log_run_failed(run: SubAgentRun, error: SubAgentError, *, traceback: bool = False) -> None:
     """Log a run failure. ``traceback=True`` only from inside the ``except`` block."""
     _log.warning(
@@ -157,9 +163,34 @@ class SubAgentBridge:
             parent_agent_type=parent_agent_type,
             spawn_request=spawn_request,
         )
+        fingerprint = _task_fingerprint(spawn_request)
+        # A "wake" (``resume_session_id``) continues an existing sub-agent on
+        # purpose; everything else asking for the SAME task while the first run
+        # is still going is a repeat that only burns tokens.
+        if not (extra and extra.get("resume_session_id")):
+            twin = self._jobs.unsettled_duplicate(conv_id, fingerprint)
+            if twin is not None:
+                _log.info(
+                    "subagent.bridge.duplicate_spawn_refused",
+                    extra={"conversation_id": conv_id, "existing_subagent_id": twin},
+                )
+                raise SubAgentError(
+                    kind=SubAgentErrorKind.PREFLIGHT,
+                    message=(
+                        f"Not started: sub-agent {twin} is already running "
+                        "this exact task."
+                    ),
+                    subagent_id=twin,
+                    recovery_hint=(
+                        f"Its result will be delivered to you automatically; to "
+                        f"get it now call sub_agent(action=\"wait\", id=\"{twin}\"). "
+                        "Do not start it again. If you really need a second, "
+                        "different run, change the task description."
+                    ),
+                )
         subagent_id = self._ids.new_id()
         job_id = await self._jobs.register(
-            conv_id=conv_id, subagent_id=subagent_id
+            conv_id=conv_id, subagent_id=subagent_id, fingerprint=fingerprint
         )
         # Set by the run once its RUNNING session row is durable (or once the
         # run is past the point where it would have written one) — see
