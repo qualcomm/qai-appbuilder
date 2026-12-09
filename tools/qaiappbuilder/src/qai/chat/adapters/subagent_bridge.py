@@ -326,6 +326,10 @@ class SubAgentBridge:
         """``(subagent_id, job)`` of ``conv_id``'s sub-agents still queued/running."""
         return self._jobs.unsettled_for(conv_id)
 
+    def mark_delivered(self, subagent_id: str) -> None:
+        """The parent has been handed this sub-agent's result (notice folded in)."""
+        self._jobs.mark_delivered(subagent_id)
+
     async def cancel(self, subagent_id: str) -> bool:
         """Stop ONE sub-agent; ``True`` when anything was actually stopped.
 

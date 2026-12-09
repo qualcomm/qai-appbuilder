@@ -929,7 +929,28 @@ class SubAgentToolHandler:
             # Find a terminal sub-agent; if several terminal, prefer the
             # MOST RECENTLY updated so a "reap the latest" call gets the
             # freshest result.
-            terminal = [s for s in sessions if s.status in _TERMINAL]
+            # Skip ones whose result already reached the caller (folded into
+            # a request, or returned by an earlier wait): handing it back
+            # again starves the ones still running.
+            delivered_jobs = self._jobs_by_agent(conversation_id)
+
+            def _delivered(s: Any) -> bool:
+                j = delivered_jobs.get(s.id.value)
+                return j is not None and j.delivery_suppressed
+
+            terminal = [
+                s for s in sessions
+                if s.status in _TERMINAL and not _delivered(s)
+            ]
+            sessions = tuple(
+                s for s in sessions
+                if not (s.status in _TERMINAL and _delivered(s))
+            )
+            if not terminal and not sessions:
+                return (
+                    "settled=false - every sub-agent of this conversation has "
+                    "already delivered its result; nothing is left to wait for."
+                )
             if terminal:
                 pick = max(terminal, key=lambda s: s.updated_at)
                 # The poll carried no transcript; load the one we deliver.

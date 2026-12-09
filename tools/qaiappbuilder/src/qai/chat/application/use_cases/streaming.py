@@ -12795,6 +12795,16 @@ class StreamChatUseCase:
                 return
             for _key in keys:
                 coord.ack(tab_id=tab.id, dedup_key=_key)
+                # The model now holds this sub-agent's result: record it so a
+                # later ``wait_any`` never hands the same result back again.
+                _parts = _key.split(":")
+                if (
+                    len(_parts) == 3
+                    and _parts[0] == "subagent"
+                    and self._sub_agent_bridge is not None
+                ):
+                    with contextlib.suppress(Exception):
+                        self._sub_agent_bridge.mark_delivered(_parts[1])
             # §N.53 — remember WHICH notices this turn digested, so the
             # finalised assistant message can carry them in
             # ``meta["integrated_notice_ids"]`` and the UI can show the

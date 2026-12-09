@@ -135,6 +135,12 @@ class SubAgentJobLedger:
                 out.append((job.agent_id, job))
         return out
 
+    def mark_delivered(self, subagent_id: str) -> None:
+        """Record that this sub-agent's result already reached its parent."""
+        job = self.job_of(subagent_id)
+        if job is not None:
+            self._ajm.mark_delivery_suppressed(job.id)
+
     def unsettled_duplicate(self, conv_id: str, fingerprint: str) -> str | None:
         """Id of an unsettled sub-agent of ``conv_id`` already doing exactly this task.
 
