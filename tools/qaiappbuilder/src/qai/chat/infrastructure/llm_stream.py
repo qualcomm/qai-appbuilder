@@ -2780,7 +2780,17 @@ class HttpOpenAICompatibleLLMStream:
         # arrays once the agentic loop wires them in.
         custom_messages = extra.pop("messages", None)
         if isinstance(custom_messages, list) and custom_messages:
-            messages = [m for m in custom_messages if isinstance(m, dict)]
+            # ``__``-prefixed keys are internal wire bookkeeping (e.g. the
+            # mid-turn ``role:user`` marker the agent loop tags injections /
+            # folded notices with); the loop strips them already, this keeps
+            # any caller from leaking one into the provider body.
+            messages = [
+                {k: v for k, v in m.items() if not k.startswith("__")}
+                if any(k.startswith("__") for k in m)
+                else m
+                for m in custom_messages
+                if isinstance(m, dict)
+            ]
 
         # Prepend the system prompt unless the assembled list already
         # opens with a system message (don't double-inject when the

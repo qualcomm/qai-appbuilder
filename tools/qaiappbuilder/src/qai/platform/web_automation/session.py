@@ -194,9 +194,18 @@ class BrowserSessionManager:
         return self._kind
 
     async def close(
-        self, *, name: str | None = None, all: bool = False, kill: bool = False
+        self,
+        *,
+        name: str | None = None,
+        all: bool = False,
+        kill: bool = False,
+        prefix: str | None = None,
     ) -> int:
-        """Close one tab / all tabs.
+        """Close one tab / all tabs (or, with ``prefix``, all of ONE owner's tabs).
+
+        ``all`` with a ``prefix`` closes only the tabs whose name starts with it:
+        a sub-agent's tabs carry its id as a prefix, so "close all my tabs" must
+        not take the main agent's (or a sibling's) pages with it.
 
         Closing a page is fast; tearing the whole browser + Playwright driver
         down is NOT (on Windows the driver-pipe handshake can hang — bounded by
@@ -207,7 +216,13 @@ class BrowserSessionManager:
         connected browser that just disconnects (never terminates it).
         """
         async with self._lock:
-            if all:
+            if all and prefix:
+                owned = [n for n in self._tabs if n.startswith(prefix)]
+                count = len(owned)
+                for tab_name in owned:
+                    record = self._tabs.pop(tab_name)
+                    await _safe_close_page(record.handle.page)
+            elif all:
                 count = len(self._tabs)
                 for record in list(self._tabs.values()):
                     await _safe_close_page(record.handle.page)

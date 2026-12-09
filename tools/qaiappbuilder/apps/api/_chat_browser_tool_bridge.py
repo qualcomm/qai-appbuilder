@@ -70,8 +70,17 @@ def register_browser_tool_into_chat(
         # would produce a divergent code for the identical failure.
         from qai.ai_coding.infrastructure.tools.errors import ToolError
 
+        # Tell the tool WHO is calling. The browser (and its tab table) is shared
+        # by the whole conversation, so a sub-agent's tabs are named after the
+        # sub-agent; without this the tool cannot tell a sub-agent from the main
+        # agent and every agent's default tab is the same ``main``. (Every other
+        # tool gets this from ``_wrap_ai_coding_handler``; this bridge registers
+        # ``browser`` on its own, so it must do it itself.)
+        from qai.platform.turn_soft_steer_ctx import set_tool_caller
+
         try:
-            result = await tool_browser(args, browser_manager=browser_manager)
+            with set_tool_caller(request.agent_id, request.conversation_id.value):
+                result = await tool_browser(args, browser_manager=browser_manager)
         except ToolError as exc:
             return ToolInvocationResult(
                 tool_name=request.tool_name,

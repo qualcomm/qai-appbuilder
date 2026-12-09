@@ -20,6 +20,7 @@ per-sub-agent lookup (status, cancel) direct.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 from qai.chat.adapters.async_job_manager import AsyncJobKind
@@ -33,17 +34,48 @@ __all__ = ["SubAgentJobLedger"]
 
 _log = get_logger(__name__)
 
+#: How many sub-agents' delivery history the ledger remembers (oldest dropped).
+_HISTORY_MAX = 4096
+
 
 class SubAgentJobLedger:
     """Registers, settles and cancels the jobs tracking sub-agent runs."""
 
-    __slots__ = ("_ajm", "_job_ids")
+    __slots__ = (
+        "_ajm",
+        "_delivered",
+        "_fingerprints",
+        "_job_ids",
+        "_latest_run",
+        "_resume_jobs",
+    )
 
     def __init__(self, async_job_manager: AsyncJobManager) -> None:
         self._ajm = async_job_manager
         self._job_ids: dict[str, str] = {}
+        #: subagent_id -> (agent type, normalised task) of what it was asked to do.
+        self._fingerprints: dict[str, str] = {}
+        #: subagent_id -> the job of its latest RESUME run (a resumed run reuses
+        #: the session's id, so this is what tells its run apart from the first).
+        self._resume_jobs: dict[str, str] = {}
+        #: subagent_id -> job id of the run whose result the parent already holds.
+        #: Kept HERE, not only on the job: the job manager drops a finished job
+        #: ~30 s after it completes, and the answer to "was this delivered?" has to
+        #: outlive that - otherwise a ``wait_any`` a minute later hands the same
+        #: result back again. Keyed by run, so a resume (a new run of the same id)
+        #: is not mistaken for the one already delivered.
+        self._delivered: OrderedDict[str, str] = OrderedDict()
+        #: subagent_id -> job id of its latest run (survives the job's eviction).
+        self._latest_run: OrderedDict[str, str] = OrderedDict()
 
-    async def register(self, *, conv_id: str, subagent_id: str) -> str:
+    async def register(
+        self,
+        *,
+        conv_id: str,
+        subagent_id: str,
+        fingerprint: str | None = None,
+        resumed: bool = False,
+    ) -> str:
         """Open a job for ``subagent_id``; returns its job id.
 
         ``owner_id`` is the CONVERSATION, not the tab: a conversation outlives
@@ -73,6 +105,16 @@ class SubAgentJobLedger:
                 ),
             ) from exc
         self._job_ids[subagent_id] = job_id
+        self._latest_run[subagent_id] = job_id
+        self._latest_run.move_to_end(subagent_id)
+        while len(self._latest_run) > _HISTORY_MAX:
+            self._latest_run.popitem(last=False)
+        if fingerprint is not None:
+            self._fingerprints[subagent_id] = fingerprint
+        if resumed:
+            self._resume_jobs[subagent_id] = job_id
+        else:
+            self._resume_jobs.pop(subagent_id, None)
         return job_id
 
     async def complete(self, job_id: str, result: str | None) -> None:
@@ -114,7 +156,69 @@ class SubAgentJobLedger:
         job = self._ajm.get(job_id)
         if job is None:
             self._job_ids.pop(subagent_id, None)
+            self._fingerprints.pop(subagent_id, None)
+            self._resume_jobs.pop(subagent_id, None)
         return job
+
+    def unsettled_for(self, conv_id: str) -> list[tuple[str, AsyncJob]]:
+        """``(subagent_id, job)`` of this conversation's not-yet-settled runs.
+
+        ``QUEUED`` and ``RUNNING`` both count: a queued sub-agent has made no
+        progress yet but its result is still owed. Registration order.
+        """
+        out: list[tuple[str, AsyncJob]] = []
+        for job in self._ajm.list_by_owner(conv_id, kind=AsyncJobKind.SUBAGENT):
+            if job.agent_id is not None and not job.is_terminal:
+                out.append((job.agent_id, job))
+        return out
+
+    def mark_delivered(self, subagent_id: str, job_id: str | None = None) -> None:
+        """Record that this sub-agent's result already reached its parent.
+
+        ``job_id`` names the run that was delivered; by default the latest one.
+        """
+        run = job_id or self._latest_run.get(subagent_id)
+        if run is None:
+            return
+        self._delivered[subagent_id] = run
+        self._delivered.move_to_end(subagent_id)
+        while len(self._delivered) > _HISTORY_MAX:
+            self._delivered.popitem(last=False)
+        self._ajm.mark_delivery_suppressed(run)
+
+    def is_delivered(self, subagent_id: str) -> bool:
+        """Whether the sub-agent's LATEST run has already been handed to its parent."""
+        run = self._latest_run.get(subagent_id)
+        return run is not None and self._delivered.get(subagent_id) == run
+
+    def is_running(self, conv_id: str, subagent_id: str) -> bool:
+        """Whether ``subagent_id`` has a run that is still queued or running."""
+        return any(sa_id == subagent_id for sa_id, _ in self.unsettled_for(conv_id))
+
+    def run_tag(self, subagent_id: str) -> str:
+        """Suffix that tells this sub-agent's CURRENT run's notice key apart.
+
+        A resumed run reuses the session's id, so ``subagent:<id>:done`` would
+        be the first run's key again - already persisted, already delivered -
+        and the resumed run's completion would be taken for a repeat and
+        dropped. Only resumed runs carry a tag; a first run keeps the plain
+        key, so everything already stored stays valid.
+        """
+        job = self.job_of(subagent_id)
+        if job is not None and self._resume_jobs.get(subagent_id) == job.id:
+            return f":{job.id[:12]}"
+        return ""
+
+    def unsettled_duplicate(self, conv_id: str, fingerprint: str) -> str | None:
+        """Id of an unsettled sub-agent of ``conv_id`` already doing exactly this task.
+
+        ``None`` when there is none. Only still-queued/running runs count: a
+        finished one is a legitimate thing to run again (a re-test after a fix).
+        """
+        for sa_id, _job in self.unsettled_for(conv_id):
+            if self._fingerprints.get(sa_id) == fingerprint:
+                return sa_id
+        return None
 
     async def cancel(self, subagent_id: str) -> bool:
         """Cancel just this sub-agent's job; ``True`` when it transitioned.

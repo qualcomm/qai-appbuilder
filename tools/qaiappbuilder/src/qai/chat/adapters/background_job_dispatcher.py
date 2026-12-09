@@ -179,6 +179,7 @@ class BackgroundJobDispatcher:
         "_dispatched_bgp",
         "_ids",
         "_started",
+        "_subagent_run_tag",
         "_subscriptions",
         "_suppressed",
         "_tab_resolver",
@@ -204,8 +205,13 @@ class BackgroundJobDispatcher:
         tab_sessions: Any = None,
         agent_notice_inbox: Any = None,
         task_ledger: Any = None,
+        subagent_run_tag: Any = None,
     ) -> None:
         self._bus = bus
+        #: ``subagent_id -> key suffix`` of its current run. A resumed sub-agent
+        #: reuses its session id; without the suffix its completion would carry
+        #: the first run's (already delivered) key and be dropped as a repeat.
+        self._subagent_run_tag = subagent_run_tag
         # Per-user-task ledger: lets a process's completion follow-up be booked
         # to the task that started it. ``None`` (unit stubs) -> not attributed.
         self._task_ledger = task_ledger
@@ -288,7 +294,13 @@ class BackgroundJobDispatcher:
     async def _on_subagent_terminated(self, envelope: EventEnvelope) -> None:
         ev = envelope.event
         assert isinstance(ev, SubAgentSessionTerminated)
-        dedup_key = f"subagent:{ev.subagent_id}:{ev.status}"
+        tag = ""
+        if self._subagent_run_tag is not None:
+            try:
+                tag = self._subagent_run_tag(ev.subagent_id) or ""
+            except Exception:  # noqa: BLE001 - an untagged key is the old behaviour
+                tag = ""
+        dedup_key = f"subagent:{ev.subagent_id}:{ev.status}{tag}"
         summary = _format_subagent_summary(ev)
         await self._dispatch(
             tab_id=ev.parent_tab_id,
@@ -720,6 +732,19 @@ class BackgroundJobDispatcher:
                 error=type(exc).__name__,
                 error_msg=str(exc),
             )
+
+        # A synchronous ``wait`` can return this very result while the row
+        # above was being written (the first check ran before it did): the
+        # agent already holds the result, so telling it again would feed it
+        # twice.  The row stays (it is the UI card); only the notify is skipped.
+        if dedup_key in self._suppressed:
+            _log.info(
+                "bg_dispatcher.suppressed_by_wait",
+                dedup_key=dedup_key,
+                tab_id=str(tab_id),
+                after_persist=True,
+            )
+            return
 
         # 5. Notify the coordinator — this is the tell-the-agent step.
         await self._coordinator.notify(
