@@ -2362,6 +2362,8 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
                 }
                 else {
                     QNN_ERROR("Can't handle unknown data type: %d", m_outputDataType);
+                    discardOutputs();
+                    return StatusCode::FAILURE;
                 }
 
                 if (shareMemory) {

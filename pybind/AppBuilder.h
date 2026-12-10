@@ -416,6 +416,17 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
 
     //QNN_INF("inference::inference output vector length: %d\n", outputBuffers.size());
 
+    // Ensure every pooled buffer in outputBuffers is released if an exception is thrown before
+    // its py::capsule takes ownership (once wrapped in a capsule, the slot is nulled out).
+    struct PooledOutputsGuard {
+        std::vector<uint8_t*>& bufs;
+        ~PooledOutputsGuard() {
+            for (uint8_t* p : bufs) {
+                if (p) QNN_OutputPoolRelease(p);
+            }
+        }
+    } pooledGuard{outputBuffers};
+
     // dtype list like: ['float16', 'float16', ...]
     std::vector<std::string> outDtypes = g_LibAppBuilder.getOutputDataType(model_name, graphIndex);
     // output shapes for robust element count & float/native dtype inference
@@ -448,11 +459,13 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
 
         // https://github.com/pybind/pybind11/issues/1042#issuecomment-325941022
         // Avoid memory copy for saving time. 'py::capsule' for freeing the memory.
-        py::capsule free_data(outputBuffers[i], [](void* f) {QNN_OutputPoolRelease(f);});
+        uint8_t* rawBuf = outputBuffers[i];
+        py::capsule free_data(rawBuf, [](void* f) {QNN_OutputPoolRelease(f);});
+        outputBuffers[i] = nullptr;  // ownership transferred to free_data capsule
         py::array result(dt,
                         { static_cast<py::ssize_t>(elemCount) },
                         { static_cast<py::ssize_t>(dt.itemsize()) },
-                        outputBuffers[i],
+                        rawBuf,
                         free_data);
 
         // If user requests float output, cast to float32 before returning.

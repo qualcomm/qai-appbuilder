@@ -20,6 +20,7 @@
 #include <utility>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <algorithm>
 #include <vector>
@@ -725,8 +726,9 @@ void QNN_DBG(const char* fmt, ...) {
 /// Output buffer pool (see LibAppBuilder.hpp).
 ///
 /// Only blocks handed out by QNN_OutputPoolAlloc() are tracked ('live'); anything else passed to
-/// QNN_OutputPoolRelease() is a plain malloc block and is simply free()'d. Pool blocks are plain
-/// malloc memory, so a consumer that free()'s them instead of releasing them stays correct.
+/// QNN_OutputPoolRelease() is a plain malloc block and is simply free()'d. Callers that obtain
+/// buffers from QNN_OutputPoolAlloc() / ModelInferencePooled() MUST release them via
+/// QNN_OutputPoolRelease() (not direct free()) so 'm_live' stays consistent.
 /////////////////////////////////////////////////////////////////////////////
 namespace {
 class OutputBufferPool {
@@ -750,7 +752,7 @@ public:
             if (it != m_idle.end() && it->first - cap <= cap / 4) {
                 void* p = it->second;
                 m_idleBytes -= it->first;
-                m_live.emplace(p, it->first);
+                m_live[p] = it->first;
                 m_idle.erase(it);
                 return p;
             }
@@ -801,10 +803,16 @@ private:
     OutputBufferPool() {
         size_t mb = 256;
         if (const char* env = getenv("QAI_APPBUILDER_OUTPUT_POOL_MB")) {
-            char* end = nullptr;
-            const unsigned long long v = strtoull(env, &end, 10);
-            if (end != env) {
-                mb = static_cast<size_t>(v);
+            while (*env == ' ' || *env == '\t') {
+                ++env;
+            }
+            if (*env != '-' && *env != '\0') {
+                char* end = nullptr;
+                errno = 0;
+                const unsigned long long v = strtoull(env, &end, 10);
+                if (end != env && errno != ERANGE) {
+                    mb = (v > kMaxPoolMB) ? kMaxPoolMB : static_cast<size_t>(v);
+                }
             }
         }
         m_maxIdleBytes = mb * 1024ull * 1024ull;
@@ -812,6 +820,7 @@ private:
 
     static constexpr size_t kMinPooledBytes = 256 * 1024;
     static constexpr size_t kGranularity    = 64 * 1024;
+    static constexpr unsigned long long kMaxPoolMB = 64ull * 1024ull;  // 64 GB cap against overflow
 
     std::mutex                           m_mutex;
     std::unordered_map<void*, size_t>    m_live;   // pool blocks currently owned by callers

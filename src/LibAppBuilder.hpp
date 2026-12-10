@@ -35,13 +35,13 @@ extern "C" LIBAPPBUILDER_API void QNN_DBG(const char* fmt, ...);
 /// Large output buffers returned by inference are malloc'd, filled and later free()'d by the
 /// consumer. For tens-of-MB outputs the OS page-fault / decommit cost of that cycle is a
 /// significant part of the post-execute time, so blocks can be recycled instead:
-///   - Buffers obtained through ModelInferencePooled() MUST be returned with
-///     QNN_OutputPoolRelease() (NOT free()) to be recycled. Calling free() on them is still
-///     memory-safe (the pool just loses track of the block), so legacy consumers keep working.
+///   - Buffers obtained through ModelInferencePooled() / QNN_OutputPoolAlloc() MUST be returned
+///     with QNN_OutputPoolRelease() (NEVER direct free(), which would leave a stale address in
+///     the live-block table and risk ABA reuse if the allocator recycles that address).
 ///   - QNN_OutputPoolRelease() also accepts plain malloc'd pointers (it simply frees them).
-///   - Pool size is limited by env QAI_APPBUILDER_OUTPUT_POOL_MB (default 256, 0 = disabled);
-///     only blocks >= 256KB are pooled. Idle blocks are released by QNN_OutputPoolTrim() and
-///     whenever a model is destroyed.
+///   - Pool size is limited by env QAI_APPBUILDER_OUTPUT_POOL_MB (default 256, 0 = disabled,
+///     clamped to 65536 MB); only blocks >= 256KB are pooled. Idle blocks are released by
+///     QNN_OutputPoolTrim() and whenever a model is destroyed.
 /////////////////////////////////////////////////////////////////////////////
 extern "C" LIBAPPBUILDER_API void* QNN_OutputPoolAlloc(size_t size);
 extern "C" LIBAPPBUILDER_API void  QNN_OutputPoolRelease(void* ptr);
