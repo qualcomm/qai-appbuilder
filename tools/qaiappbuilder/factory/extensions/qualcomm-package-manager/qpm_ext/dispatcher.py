@@ -57,7 +57,7 @@ groups defined below; ``dispatch`` enforces it when ``allowed_groups`` is given.
 
 from __future__ import annotations
 
-from . import confirm_gate as cg, ledger as _ledger
+from . import confirm_gate as cg, ledger as _ledger, log
 from .config import read_user_id
 from .skills.cr_skills import (
     check_async_job,
@@ -228,7 +228,12 @@ def _handle_search_cr(kwargs: dict) -> SkillResult:
         return _missing("build_id", "search_cr")
     cr_ids = _cr_id_list(raw)
     wait = str(kwargs.get("wait", "false")).lower() == "true"
-    return search_cr_in_build(cr_ids=cr_ids, build_id=build_id, wait=wait)
+    return search_cr_in_build(
+        cr_ids=cr_ids,
+        build_id=build_id,
+        wait=wait,
+        item_type=kwargs.get("item_type") or "auto",
+    )
 
 
 def _handle_check_released(kwargs: dict) -> SkillResult:
@@ -413,6 +418,7 @@ def _handle_prepare_add_cr(kwargs: dict) -> SkillResult:
         st_id=int(sr_id),
         cr_ids=cr_ids,
         base_build=kwargs.get("base_build") or kwargs.get("baseline"),
+        item_type=kwargs.get("item_type") or "auto",
         conversation_id=str(kwargs.get("conversation_id") or ""),
     )
 
@@ -457,6 +463,7 @@ def _handle_prepare_create_sr(kwargs: dict) -> SkillResult:
         comments=kwargs.get("comments", "") or "",
         software_product_family=kwargs.get("family") or kwargs.get("software_product_family"),
         base_build=kwargs.get("base_build") or kwargs.get("baseline"),
+        item_type=kwargs.get("item_type") or "auto",
         conversation_id=str(kwargs.get("conversation_id") or ""),
     )
 
@@ -479,10 +486,32 @@ def _handle_get_st(kwargs: dict) -> SkillResult:
     return get_st(st_id=st_id)
 
 
+def _as_int(value, default: int) -> int:
+    """An int from a model-supplied value; the default when it is empty or not a number."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_str_dict(value, name: str) -> tuple[dict, str]:
+    """A filter object from a model-supplied value; (dict, "") or ({}, error text)."""
+    if value in (None, "", {}):
+        return {}, ""
+    if isinstance(value, dict):
+        return dict(value), ""
+    return {}, (
+        f"`{name}` must be an object such as {{\"softwareProduct\": \"X.LA.1.0\"}}, "
+        f"not {type(value).__name__} {str(value)[:40]!r}."
+    )
+
+
 def _handle_list_sts(kwargs: dict) -> SkillResult:
     """List STs. Optional: filters / contains (dicts), sp, subject, max_items, sort, page."""
-    filters = dict(kwargs.get("filters") or {})
-    contains = dict(kwargs.get("contains") or {})
+    filters, bad = _as_str_dict(kwargs.get("filters"), "filters")
+    contains, bad2 = _as_str_dict(kwargs.get("contains"), "contains")
+    if bad or bad2:
+        return _err(bad or bad2)
     if kwargs.get("sp"):
         filters["softwareProduct"] = kwargs["sp"]
     if kwargs.get("subject"):
@@ -490,9 +519,9 @@ def _handle_list_sts(kwargs: dict) -> SkillResult:
     return list_sts(
         filters=filters,
         contains=contains,
-        max_items=int(kwargs.get("max_items", 20)),
+        max_items=_as_int(kwargs.get("max_items"), 20),
         sort=kwargs.get("sort") or "requestedDate,desc",
-        page_number=int(kwargs.get("page", 0)),
+        page_number=_as_int(kwargs.get("page"), 0),
     )
 
 
@@ -779,6 +808,10 @@ def dispatch(
     try:
         return handler(kwargs)
     except Exception as e:
+        log.warning(
+            "intent %s raised %s: %s (argument names: %s)",
+            resolved, type(e).__name__, e, sorted(kwargs),
+        )
         return SkillResult(
             ok=False,
             message=f"Internal error while handling `{intent}`: {e}",
