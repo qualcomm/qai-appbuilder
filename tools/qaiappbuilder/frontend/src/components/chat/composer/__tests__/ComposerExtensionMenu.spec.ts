@@ -490,6 +490,27 @@ describe("ComposerExtensionMenu", () => {
       expect(document.querySelector('[data-testid="body-guide"]')).toBe(body);
     });
 
+    it("clicking the open panel's button again tucks it away, like the minimise button", async () => {
+      const w = await mountWithPanels();
+      request("guide");
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
+      const body = document.querySelector('[data-testid="body-guide"]');
+      const overlay = document.querySelector('[data-testid="ext-panel"]')!.parentElement as HTMLElement;
+      expect(overlay.style.display).not.toBe("none");
+      await w.find('[data-panel-id="guide"]').trigger("click"); // second click: tuck away
+      await flushPromises();
+      expect(overlay.style.display).toBe("none");
+      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body); // content kept
+      await w.find('[data-panel-id="guide"]').trigger("click"); // third click: back
+      await flushPromises();
+      expect(overlay.style.display).not.toBe("none");
+      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body);
+      // the header's minimise button gives the same result as the second click
+      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
+      await flushPromises();
+      expect(overlay.style.display).toBe("none");
+    });
+
     it("closing (X) after minimising really closes it", async () => {
       await mountWithPanels();
       request("guide");

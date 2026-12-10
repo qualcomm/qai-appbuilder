@@ -96,7 +96,14 @@ const panelParams = ref<Record<string, string>>({});
 const minimized = ref(false);
 /** Bumped when a new request arrives, so the panel is built again on the draft it names. */
 const panelKey = ref(0);
+/** The toolbar button: opens the panel; while it is open, a click tucks it away, and a click on a
+ *  tucked panel brings it back. The minimise button in the panel header does the same as the
+ *  second click. */
 function showPanel(id: string): void {
+  if (openPanelId.value === id) {
+    minimized.value = !minimized.value;
+    return;
+  }
   minimized.value = false;
   openPanelId.value = id;
 }
@@ -532,9 +539,16 @@ async function run(a: ExtensionUiAction): Promise<void> {
   width: min(520px, 94vw); max-height: 76vh; overflow-y: auto;
   padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3);
 }
+/* The title bar stays at the top of the window while the body scrolls, so the minimise and close
+   buttons are always in reach. It cancels the window's padding to sit flush with its edge, and
+   needs a solid background so the text scrolling under it does not show through. */
 .ext-panel-header {
   display: flex; align-items: center; gap: var(--space-2); margin-bottom: 0;
   padding-bottom: var(--space-3); border-bottom: 1px solid var(--border);
+  position: sticky; top: calc(-1 * var(--space-4)); z-index: 2;
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  background: var(--bg-secondary);
 }
 .ext-panel-close {
   margin-left: auto; background: none; border: none; cursor: pointer;
