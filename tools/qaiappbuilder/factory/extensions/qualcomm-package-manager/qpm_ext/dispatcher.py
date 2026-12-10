@@ -4,6 +4,7 @@
 # ---------------------------------------------------------------------
 
 # ruff: noqa: BLE001, PLR2004 - ported runtime: HTTP status codes and small limits read better inline; a skill turns any failure into an ok=False result
+
 """
 dispatcher.py - intent -> skill routing
 =======================================
@@ -70,6 +71,7 @@ from .skills.cr_skills import (
 )
 from .skills.diff_download import release_diff_download
 from .skills.sr_skills import get_my_srs, get_sr_cr_status
+from .skills.st_request_skills import get_st, list_sts, prepare_create_st, prepare_update_st
 from .skills.st_skills import (
     SkillResult,
     get_cr_details,
@@ -469,6 +471,68 @@ def _handle_confirm_create_sr(kwargs: dict) -> SkillResult:
     )
 
 
+def _handle_get_st(kwargs: dict) -> SkillResult:
+    """Details of one ST. Required: st_id."""
+    st_id = kwargs.get("st_id")
+    if not st_id:
+        return _missing("st_id", "get_st")
+    return get_st(st_id=st_id)
+
+
+def _handle_list_sts(kwargs: dict) -> SkillResult:
+    """List STs. Optional: filters / contains (dicts), sp, subject, max_items, sort, page."""
+    filters = dict(kwargs.get("filters") or {})
+    contains = dict(kwargs.get("contains") or {})
+    if kwargs.get("sp"):
+        filters["softwareProduct"] = kwargs["sp"]
+    if kwargs.get("subject"):
+        contains["subject"] = kwargs["subject"]
+    return list_sts(
+        filters=filters,
+        contains=contains,
+        max_items=int(kwargs.get("max_items", 20)),
+        sort=kwargs.get("sort") or "requestedDate,desc",
+        page_number=int(kwargs.get("page", 0)),
+    )
+
+
+def _handle_prepare_create_st(kwargs: dict) -> SkillResult:
+    """Create an ST (stage one). Needs softwareProduct+tag, or a base_build."""
+    raw = kwargs.get("cr_ids")
+    cr_ids = _cr_id_list(raw) if raw else None
+    if kwargs.get("dry_run"):
+        return _dry_run_result("prepare_create_st", f"Would create an ST with CRs {cr_ids or []}.")
+    return prepare_create_st(
+        software_product=kwargs.get("sp") or kwargs.get("software_product"),
+        base_build=kwargs.get("base_build"),
+        base_build_tag=kwargs.get("base_build_tag"),
+        base_build_spf=kwargs.get("base_build_spf"),
+        base_build_spf_tag=kwargs.get("base_build_spf_tag"),
+        subject=kwargs.get("subject"),
+        customer_case_id=kwargs.get("customer_case_id"),
+        cr_ids=cr_ids,
+        conversation_id=str(kwargs.get("conversation_id") or ""),
+    )
+
+
+def _handle_prepare_update_st(kwargs: dict) -> SkillResult:
+    """Change an ST's subject (stage one). Required: st_id, subject."""
+    st_id = kwargs.get("st_id")
+    if not st_id:
+        return _missing("st_id", "prepare_update_st")
+    if not kwargs.get("subject"):
+        return _missing("subject", "prepare_update_st")
+    if kwargs.get("dry_run"):
+        return _dry_run_result(
+            "prepare_update_st", f"Would set the subject of ST {st_id} to: {kwargs['subject']}"
+        )
+    return prepare_update_st(
+        st_id=st_id,
+        subject=str(kwargs["subject"]),
+        conversation_id=str(kwargs.get("conversation_id") or ""),
+    )
+
+
 def _handle_cancel_op(kwargs: dict) -> SkillResult:
     """Drop a pending write. Required: confirm_token."""
     token = kwargs.get("confirm_token") or kwargs.get("token")
@@ -549,6 +613,11 @@ _HANDLERS: dict[str, callable] = {
     "prepare_create_sr": _handle_prepare_create_sr,
     "confirm_create_sr": _handle_confirm_create_sr,
     "cancel_op": _handle_cancel_op,
+    # ST records
+    "get_st": _handle_get_st,
+    "list_sts": _handle_list_sts,
+    "prepare_create_st": _handle_prepare_create_st,
+    "prepare_update_st": _handle_prepare_update_st,
     # Ledger
     "ledger_summary": _handle_ledger_summary,
     "ledger_query": _handle_ledger_query,
@@ -578,6 +647,10 @@ _ALIASES: dict[str, str] = {
     "add_cr": "prepare_add_cr",
     "create_sr": "prepare_create_sr",
     "cancel": "cancel_op",
+    "st_detail": "get_st",
+    "st_list": "list_sts",
+    "create_st": "prepare_create_st",
+    "update_st": "prepare_update_st",
     "ledger": "ledger_summary",
     "judgment_history": "ledger_query",
     "cr_history": "ledger_query",
@@ -605,6 +678,8 @@ READ_INTENTS: frozenset[str] = frozenset(
         "get_download_link",
         "list_my_srs",
         "get_sr_crs",
+        "get_st",
+        "list_sts",
         "find_tool",
         "check_license",
         "search_cr",
@@ -619,7 +694,9 @@ READ_INTENTS: frozenset[str] = frozenset(
     }
 )
 DOWNLOAD_INTENTS: frozenset[str] = frozenset({"release_diff_download"})
-PREPARE_INTENTS: frozenset[str] = frozenset({"prepare_add_cr", "prepare_create_sr"})
+PREPARE_INTENTS: frozenset[str] = frozenset(
+    {"prepare_add_cr", "prepare_create_sr", "prepare_create_st", "prepare_update_st"}
+)
 CONFIRM_INTENTS: frozenset[str] = frozenset({"confirm_add_cr", "confirm_create_sr", "cancel_op"})
 
 

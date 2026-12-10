@@ -97,7 +97,7 @@ export function activate(api) {
               ? h(
                   "ul",
                   docs.value.map((d) =>
-                    h("li", { key: d.dcn, style: { fontSize: "15px", margin: "6px 0" } }, [`${d.name}: `, h("span", { style: { fontFamily: "inherit" } }, d.dcn)]),
+                    h("li", { key: d.dcn, style: { fontSize: "15px", margin: "6px 0" } }, [h("span", { style: { fontFamily: "inherit" } }, d.dcn), `: ${d.name}`]),
                   ),
                 )
               : h("p", docsError.value || tr("没有匹配的文档。", "No matching documents.")),

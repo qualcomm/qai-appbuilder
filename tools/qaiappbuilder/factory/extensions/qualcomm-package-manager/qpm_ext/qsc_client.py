@@ -4,6 +4,7 @@
 # ---------------------------------------------------------------------
 
 # ruff: noqa: BLE001, PLR0912, PLR0915, PLR2004, PLW0603, S310 - ported runtime: HTTP status codes and small limits read better inline; a process-wide client singleton; a skill turns any failure into an ok=False result; net.open_url only opens https:// URLs; one branch per outcome; ported linear flow
+
 """
 qsc_client.py - HTTP client for the QSC Public API
 ================================================
@@ -459,6 +460,10 @@ class QSCClient:
     ) -> Any:
         """Read-only POSTs may retry; writes must explicitly use retry=False."""
         return self._request("POST", path, params=params, body=body or {}, retry=retry)
+
+    def patch(self, path: str, body: dict | None = None, *, retry: bool = True) -> Any:
+        """PATCH; writes must explicitly use retry=False."""
+        return self._request("PATCH", path, body=body or {}, retry=retry)
 
     # -- paging ----------------------------------------------------------------
 

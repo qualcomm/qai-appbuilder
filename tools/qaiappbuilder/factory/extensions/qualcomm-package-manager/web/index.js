@@ -36,6 +36,14 @@ export function activate(api) {
             ),
         },
         {
+          label: () => tr("查一个 ST 的详情（主题、基线构建、负责人），或列出 ST", "Details of an ST (subject, base build, owners), or list STs"),
+          ask: () =>
+            tr(
+              "我想查一个 ST 的详情，或按软件产品、主题列出 ST。请用 question 工具弹窗先问我要哪一个（可选项），再询问 ST 编号，或软件产品和主题关键字（可选）。",
+              "I want the details of an ST, or a list of STs filtered by software product or subject. Use the question tool to ask me which one (with options), then for the ST number, or the software product and subject keyword (optional).",
+            ),
+        },
+        {
           label: () => tr("我的 Standard Request 和每个 CR 的交付状态", "My Standard Requests and the delivery status of their CRs"),
           ask: () =>
             tr(
@@ -91,6 +99,22 @@ export function activate(api) {
             tr(
               "我想创建一个 Standard Request。请用 question 工具弹窗逐项向我询问（软件产品、CR 编号、基线构建，备注可选），收齐后用 qpm_check_write 检查；检查不通过就告诉我原因，通过后把摘要给我，我明确回复确认后再提交。",
               "I want to create a Standard Request. Use the question tool to ask me for each item (the software product, the CR numbers, the baseline build, optional comments). Once I have answered, run qpm_check_write; if it fails tell me why, and if it passes show me the summary and submit only after I clearly confirm.",
+            ),
+        },
+        {
+          label: () => tr("创建一个 ST", "Create an ST"),
+          ask: () =>
+            tr(
+              "我想创建一个 ST。这是 ST（Service Task / Service Request），不是 Standard Request。请不要先问我问题，立即用 qpm_draft_st（kind=create_st）保存表单（我已说的值先填上，其余留空）。它会打开“申请 CR 交付”弹窗，我在弹窗里补全、检查并确认。",
+              "I want to create an ST. This is an ST (Service Task / Service Request), not a Standard Request. Do not ask me questions first: call qpm_draft_st (kind=create_st) at once with whatever I have said and leave the rest empty. It opens the Request CR delivery window, where I complete, check and confirm.",
+            ),
+        },
+        {
+          label: () => tr("修改一个 ST 的主题", "Change the subject of an ST"),
+          ask: () =>
+            tr(
+              "我想修改一个 ST 的主题。请不要先问我问题，立即用 qpm_draft_st（kind=update_st）保存表单（我已说的值先填上）。它会打开“申请 CR 交付”弹窗，我在弹窗里检查并确认。",
+              "I want to change the subject of an ST. Do not ask me questions first: call qpm_draft_st (kind=update_st) at once with whatever I have said. It opens the Request CR delivery window, where I check and confirm.",
             ),
         },
       ],
@@ -253,8 +277,8 @@ export function activate(api) {
               "div",
               { style: muted },
               tr(
-                "它不能创建 CR，也不能发布版本。要把 CR 加到 Service Task 或创建 Standard Request，请点输入框下面的“申请 CR 交付”，在弹窗里填写、检查并确认；助手自己不能提交。",
-                "It cannot create a CR or publish a release. To add CRs to a Service Task or create a Standard Request, click \"Request CR delivery\" under the chat box and fill in, check and confirm there; the assistant cannot submit anything itself.",
+                "它不能创建 CR，也不能发布版本。要把 CR 加到 Service Task、创建 Standard Request，或创建 / 修改 ST，请点输入框下面的“申请 CR 交付”，在弹窗里填写、检查并确认；助手自己不能提交。",
+                "It cannot create a CR or publish a release. To add CRs to a Service Task, create a Standard Request, or create / update an ST, click \"Request CR delivery\" under the chat box and fill in, check and confirm there; the assistant cannot submit anything itself.",
               ),
             ),
           ]);
@@ -270,16 +294,24 @@ export function activate(api) {
   const KINDS = [
     { id: "add_cr", label: () => tr("添加 CR 到 ST", "Add CRs to ST") },
     { id: "create_sr", label: () => tr("创建 SR", "Create SR") },
+    { id: "create_st", label: () => tr("创建 ST", "Create ST") },
+    { id: "update_st", label: () => tr("修改 ST", "Update ST") },
   ];
+  const ST_KINDS = ["create_st", "update_st"];
 
   api.panel({
     id: "submit",
     title: { en: "Request CR delivery", "zh-CN": "申请 CR 交付", "zh-TW": "申請 CR 交付" },
     component: {
       name: "QpmSubmitSr",
-      setup() {
+      // `form_id`: set when the assistant just saved an ST form and the host opened this panel for it.
+      props: { form_id: { type: String, default: "" } },
+      setup(props) {
         const kind = ref("add_cr");
-        const form = reactive({ st_id: "", sp: "", family: "", cr_ids: "", base_build: "", comments: "" });
+        const form = reactive({
+          st_id: "", sp: "", family: "", cr_ids: "", base_build: "", comments: "",
+          base_build_tag: "", base_build_spf: "", base_build_spf_tag: "", subject: "", customer_case_id: "",
+        });
         const busy = ref(false);
         const error = ref("");
         const checked = ref(null); // the answer of write/prepare while there is something to confirm
@@ -294,16 +326,34 @@ export function activate(api) {
           } catch {
             keySet.value = null;
           }
+          // The assistant saved an ST form: fill the dialog with it. The user still has to check and confirm.
+          if (props.form_id) {
+            try {
+              const r = await api.fetch(`forms/${encodeURIComponent(props.form_id)}`);
+              const saved = (r && r.form) || {};
+              if (ST_KINDS.includes(saved.kind)) kind.value = saved.kind;
+              for (const key of Object.keys(form)) if (saved[key] != null) form[key] = String(saved[key]);
+            } catch (err) {
+              error.value = message(err);
+            }
+          }
         });
 
-        const payload = () => ({
-          kind: kind.value,
-          base_build: form.base_build,
-          cr_ids: form.cr_ids,
-          ...(kind.value === "add_cr"
-            ? { st_id: form.st_id }
-            : { sp: form.sp, family: form.family, comments: form.comments }),
-        });
+        const payload = () => {
+          if (kind.value === "create_st") {
+            const { st_id, family, comments, base_build, ...st } = form; // eslint-disable-line no-unused-vars
+            return { kind: kind.value, base_build, ...st };
+          }
+          if (kind.value === "update_st") return { kind: kind.value, st_id: form.st_id, subject: form.subject };
+          return {
+            kind: kind.value,
+            base_build: form.base_build,
+            cr_ids: form.cr_ids,
+            ...(kind.value === "add_cr"
+              ? { st_id: form.st_id }
+              : { sp: form.sp, family: form.family, comments: form.comments }),
+          };
+        };
 
         // Anything the user edits invalidates the result of the check.
         async function discard() {
@@ -418,13 +468,13 @@ export function activate(api) {
         // always in reach (the dialog scrolls, not this bar).
         const actionBar = {
           position: "sticky",
-          bottom: "calc(-1 * var(--space-4))",
+          bottom: 0,
           zIndex: 1,
           display: "flex",
           flexWrap: "wrap",
           gap: "var(--space-2)",
           justifyContent: "flex-end",
-          margin: "0 calc(-1 * var(--space-4))",
+          margin: "0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4))",
           padding: "var(--space-3) var(--space-4)",
           background: "var(--bg-secondary)",
           borderTop: "1px solid var(--border)",
@@ -432,7 +482,27 @@ export function activate(api) {
         const column = { display: "flex", flexDirection: "column", gap: "var(--space-3)" };
         // The fields of one tab. `shown` false = laid out but invisible (see formView).
         const fieldsFor = (id, shown) =>
-          h(
+          id === "create_st"
+            ? h("div", { key: id, style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" }, "aria-hidden": shown ? undefined : "true", "data-testid": `qpm-form-${id}` }, [
+                h("div", { style: { display: "flex", gap: "var(--space-2)" } }, [
+                  field("sp", tr("软件产品", "Software product"), "", { shown }),
+                  field("base_build", tr("基线构建", "Base build"), tr("或填下面的 tag", "Or give a tag below"), { shown }),
+                ]),
+                h("div", { style: { display: "flex", gap: "var(--space-2)" } }, [
+                  field("base_build_tag", tr("构建 tag", "Base build tag"), "", { shown }),
+                  field("base_build_spf_tag", tr("SPF tag", "Base SPF tag"), "", { shown }),
+                ]),
+                field("base_build_spf", tr("SPF（可选）", "Base SPF (optional)"), "", { shown }),
+                field("subject", tr("主题（可选）", "Subject (optional)"), "", { shown }),
+                field("customer_case_id", tr("客户 Case ID（可选）", "Customer case ID (optional)"), "", { shown }),
+                field("cr_ids", tr("CR 编号（可选）", "CR numbers (optional)"), tr("用逗号、空格或换行分隔，最多 30 个", "Separated by commas, spaces or new lines, at most 30"), { multiline: true, shown }),
+              ])
+            : id === "update_st"
+              ? h("div", { key: id, style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" }, "aria-hidden": shown ? undefined : "true", "data-testid": `qpm-form-${id}` }, [
+                  field("st_id", tr("ST 编号", "ST number"), "", { shown }),
+                  field("subject", tr("新主题", "New subject"), "", { shown }),
+                ])
+              : h(
             "div",
             {
               key: id,
@@ -526,7 +596,8 @@ export function activate(api) {
             h("div", { style: actionBar, "data-testid": "qpm-sr-actions" }, [
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
-                : null,
+                : // Before a check nothing is pending: Cancel just closes the window.
+                  h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-close", onClick: () => api.closePanel() }, tr("取消", "Cancel")),
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-confirm", onClick: confirm }, tr("确认提交到 QSC", "Confirm and submit to QSC"))
                 : h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
