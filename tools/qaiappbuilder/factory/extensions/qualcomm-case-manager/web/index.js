@@ -507,9 +507,9 @@ export function activate(api) {
         const btn = (cls, text, onClick, testid, disabled) =>
           h("button", { type: "button", class: cls, style: btnStyle, disabled: Boolean(disabled) || busy.value, "data-testid": testid, onClick }, text);
         const actionBar = {
-          position: "sticky", bottom: "calc(-1 * var(--space-4))", zIndex: 1, display: "flex",
+          position: "sticky", bottom: 0, zIndex: 1, display: "flex",
           flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "flex-end",
-          margin: "0 calc(-1 * var(--space-4))", padding: "var(--space-3) var(--space-4)",
+          margin: "0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4))", padding: "var(--space-3) var(--space-4)",
           background: "var(--bg-secondary)", borderTop: "1px solid var(--border)",
         };
         const col = { display: "flex", flexDirection: "column", gap: "var(--space-1)", minWidth: 0 };
@@ -928,7 +928,9 @@ export function activate(api) {
                 ]),
               ])
             : null,
-          h("div", { style: { display: "flex", flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "flex-end" } }, [
+          // Pinned to the bottom edge of the window (like the form's bar), so a long list of drafts
+          // scrolls above it instead of pushing these buttons out of view.
+          h("div", { style: actionBar, "data-testid": "case-list-actions" }, [
             btn(cancelBtn, tr("补充已有 case", "Add to an existing case"), () => newDraft("existing"), "case-new-existing"),
             btn(cancelBtn, tr("新建 case 草稿", "New case draft"), () => newDraft("new"), "case-new"),
             h("button", { type: "button", class: okBtn, style: btnStyle, "data-testid": "case-ask-draft", disabled: credsSet.value === false || busy.value, onClick: askForDraft },
