@@ -177,6 +177,16 @@ static bool HtpAvailable()
 #endif
 }
 
+static void ApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices)
+{
+#ifdef USE_GGUF
+    LlamaCppApplyHtpSpeculativeEnvDefaults(model_json, devices);
+#else
+    (void) model_json;
+    (void) devices;
+#endif
+}
+
 static llama_placement::Inputs BuildPlacementInputs(const std::string &primary, bool has_draft,
                                                     uint64_t need_bytes, bool npu_slot_free)
 {
@@ -739,6 +749,7 @@ struct ModelManager::ModeVerifier
                 return nullptr;
             }
             config_->set_devices(devices);
+            ApplyHtpSpeculativeEnvDefaults(j, devices);
             const std::string primary = devices.front();
             if (primary == "npu" && !HtpAvailable())
             {
@@ -2743,6 +2754,10 @@ std::vector<std::string> ModelManager::ResolveTentativeFamilies(const std::strin
                 << "[ResolveTentativeFamilies] invalid devices config, evict nothing: " << devices_error
                 << std::endl;
         return {};
+    }
+    if (cfg_parsed)
+    {
+        ApplyHtpSpeculativeEnvDefaults(cfg, devices);
     }
     const std::string primary = devices.front();
     if (primary == "npu" && !HtpAvailable())

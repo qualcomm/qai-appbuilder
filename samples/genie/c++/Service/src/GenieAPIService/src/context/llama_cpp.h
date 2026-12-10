@@ -23,6 +23,8 @@ bool LlamaCppHasHtpDevice();
 
 void EnsureGgmlBackendsLoaded();
 
+void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices);
+
 class LLAMACppBuilder : public ContextBase
 {
 public:

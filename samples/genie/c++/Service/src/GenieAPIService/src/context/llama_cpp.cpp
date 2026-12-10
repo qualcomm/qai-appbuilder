@@ -55,8 +55,33 @@ static std::atomic<int> g_degenerate_repeat_guard_max_period{128};
 static std::atomic<int> g_degenerate_repeat_guard_min_span_bytes{256};
 static std::mutex g_llama_backend_mutex;
 static std::atomic<int> g_llama_backend_refs{0};
+static std::atomic<bool> g_ggml_backends_loaded{false};
 
 #if defined(_WIN32)
+static std::atomic<bool> g_disable_omp_spin{false};
+
+static void DisableOpenMpSpinWait()
+{
+    thread_local bool done = false;
+    if (done)
+    {
+        return;
+    }
+    done = true;
+    for (const wchar_t *name : {L"libomp140.aarch64.dll", L"libomp140.x86_64.dll", L"libiomp5md.dll"})
+    {
+        if (HMODULE omp = GetModuleHandleW(name))
+        {
+            if (auto fn = reinterpret_cast<void (*)(int)>(GetProcAddress(omp, "kmp_set_blocktime")))
+            {
+                fn(0);
+                My_Log{} << "[Env] OpenMP blocktime set to 0 on the query thread\n";
+            }
+            return;
+        }
+    }
+}
+
 static std::wstring ModuleDirectory(HMODULE module)
 {
     std::wstring buffer(MAX_PATH * 2, L'\0');
@@ -215,7 +240,77 @@ void EnsureGgmlBackendsLoaded()
     {
         PrepareHexagonEnvironment();
         ggml_backend_load_all();
+        g_ggml_backends_loaded.store(true);
     });
+}
+
+static void SetDefaultEnv(const char *name, const char *value)
+{
+    if (std::getenv(name) != nullptr)
+    {
+        return;
+    }
+#if defined(_WIN32)
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+    My_Log{} << "[Env] " << name << "=" << value << " set\n";
+}
+
+static bool ExtraArgsSelectHtp(const std::vector<std::string> &extra_args)
+{
+    return std::any_of(extra_args.begin(), extra_args.end(), [](const std::string &arg)
+    {
+        return arg.rfind("HTP", 0) == 0 || arg.find(",HTP") != std::string::npos;
+    });
+}
+
+static void ApplyHtpSpeculativeEnvDefaults()
+{
+    SetDefaultEnv("GGML_HEXAGON_MM_PIPE_MIN_M", "4");
+    if (!g_ggml_backends_loaded.load())
+    {
+        SetDefaultEnv("GGML_HEXAGON_FA_SELECT", "2");
+    }
+    else if (std::getenv("GGML_HEXAGON_FA_SELECT") == nullptr)
+    {
+        My_Log{My_Log::Level::kWarning}
+            << "[Env] GGML_HEXAGON_FA_SELECT=2 not applied: the Hexagon backend reads it once when the ggml "
+               "backends are registered, and that already happened\n";
+    }
+#if defined(_WIN32)
+    g_disable_omp_spin.store(true);
+#endif
+}
+
+void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices)
+{
+    if (!model_json.is_object() || std::find(devices.begin(), devices.end(), "npu") != devices.end())
+    {
+        return;
+    }
+    const llama_spec::SpecMode spec_mode = llama_speculative::DraftModelConfig::ParseFrom(model_json).mode();
+    if (!spec_mode.draft_file && !spec_mode.draft_free)
+    {
+        return;
+    }
+    std::vector<std::string> extra_args;
+    if (model_json.contains("llama") && model_json["llama"].is_object() &&
+        model_json["llama"].contains("extra_args") && model_json["llama"]["extra_args"].is_array())
+    {
+        for (const auto &arg: model_json["llama"]["extra_args"])
+        {
+            if (arg.is_string())
+            {
+                extra_args.push_back(arg.get<std::string>());
+            }
+        }
+    }
+    if (ExtraArgsSelectHtp(extra_args))
+    {
+        ApplyHtpSpeculativeEnvDefaults();
+    }
 }
 
 bool LlamaCppHasHtpDevice()
@@ -566,6 +661,12 @@ public:
                const char *query_type, bool is_aux_inference,
                const std::atomic<uint64_t> &stop_epoch, uint64_t entry_epoch)
     {
+#if defined(_WIN32)
+        if (g_disable_omp_spin.load() && std::getenv("GENIE_KEEP_OMP_SPIN") == nullptr)
+        {
+            DisableOpenMpSpinWait();
+        }
+#endif
         auto t_query_start = std::chrono::steady_clock::now();
 
         std::string prompt_prefix = prompt.substr(0, std::min(prompt.size(), size_t(100)));
@@ -2377,18 +2478,9 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                "loading the main model without it" << std::endl;
         draft_free_requested = false;
     }
-    if ((speculative_requested || draft_free_requested) && std::getenv("GGML_HEXAGON_MM_PIPE_MIN_M") == nullptr &&
-        std::any_of(configured_extra_args.begin(), configured_extra_args.end(), [](const std::string &arg)
-        {
-            return arg.rfind("HTP", 0) == 0 || arg.find(",HTP") != std::string::npos;
-        }))
+    if ((speculative_requested || draft_free_requested) && ExtraArgsSelectHtp(configured_extra_args))
     {
-#if defined(_WIN32)
-        _putenv_s("GGML_HEXAGON_MM_PIPE_MIN_M", "4");
-#else
-        setenv("GGML_HEXAGON_MM_PIPE_MIN_M", "4", 1);
-#endif
-        My_Log{} << "[Env] GGML_HEXAGON_MM_PIPE_MIN_M=4 set\n";
+        ApplyHtpSpeculativeEnvDefaults();
     }
     std::vector<std::string> accelerators;
     for (const auto &name: configured_devices)
