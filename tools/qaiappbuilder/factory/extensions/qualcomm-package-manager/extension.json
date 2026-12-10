@@ -22,6 +22,12 @@
       "group": "read"
     },
     {
+      "name": "qpm_draft_st",
+      "group": "edit",
+      "opens_panel": "submit",
+      "opens_panel_key": "form_id"
+    },
+    {
       "name": "qpm_submit_write",
       "group": "command"
     }
@@ -149,6 +155,10 @@
     {
       "method": "GET",
       "path": "status"
+    },
+    {
+      "method": "GET",
+      "path": "forms/{form_id}"
     },
     {
       "method": "POST",

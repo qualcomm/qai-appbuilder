@@ -210,6 +210,7 @@ def test_the_extension_loads_clean_through_the_real_host(world) -> None:
         "qpm_query",
         "qpm_download_diff",
         "qpm_check_write",
+        "qpm_draft_st",
         "qpm_submit_write",
     }
     assert st.prompts == {"active": 1}
@@ -221,6 +222,7 @@ def test_each_tool_has_the_permission_group_it_needs(world) -> None:
         "qpm_query": "read",  # never changes anything
         "qpm_download_diff": "command",  # writes files on this computer
         "qpm_check_write": "read",  # asks QSC read-only questions, sends nothing
+        "qpm_draft_st": "edit",  # keeps a form in memory, opens the dialog, sends nothing
         "qpm_submit_write": "command",  # changes QSC
     }
 
@@ -229,7 +231,7 @@ def test_no_tool_takes_a_confirmation_code_or_a_free_intent_to_write(world) -> N
     """The only ways to change QSC are the two named tools; none takes a token or an intent."""
     names = set(world.host.status(NAME).tools)
     writers = {n for n in names if any(w in n for w in ("confirm", "cancel", "prepare", "write"))}
-    assert writers == {"qpm_check_write", "qpm_submit_write"}
+    assert writers == {"qpm_check_write", "qpm_submit_write"}  # qpm_draft_st sends nothing
     for name in names:
         function = world.sink.tools[name][1]["function"]
         props = function["parameters"].get("properties", {})
@@ -2515,3 +2517,114 @@ def test_cr_detail_preserves_repeated_english_content_exactly(world):
     assert result.message.count(original) == 2  # never substituted with 'same as above'
     assert change in result.message
     assert "Status:" not in result.message and "About status" not in result.message
+
+
+# ---- ST records: get / list / create / update ----------------------------------------------
+
+
+class StQsc(FakeQsc):
+    def __init__(self) -> None:
+        super().__init__()
+        self.posts: list[tuple[str, dict, bool]] = []
+        self.patches: list[tuple[str, dict, bool]] = []
+        self.subject = "old"
+        self.params: list[dict | None] = []
+
+    def get(self, path, params=None):
+        self.requests.append(("GET", path))
+        self.params.append(params)
+        if path == "/chipSoftware/serviceRequests":
+            return {"total": 1, "data": [{"serviceRequestId": 7, "subject": "s"}]}
+        if path.startswith("/chipSoftware/serviceRequests/"):
+            return {"serviceRequestId": 7, "subject": self.subject, "softwareProduct": "SP"}
+        return super().get(path, params)
+
+    def post(self, path, body=None, params=None, *, retry=True):
+        if path == "/chipSoftware/serviceRequests":
+            self.posts.append((path, body, retry))
+            return {"serviceRequestId": 9, **body}
+        return super().post(path, body, params, retry=retry)
+
+    def patch(self, path, body=None, *, retry=True):
+        self.patches.append((path, body, retry))
+        self.subject = body["subject"]
+        return {"serviceRequestId": 7, **body}
+
+
+@pytest.fixture
+def stqsc(world, monkeypatch) -> StQsc:
+    fake = StQsc()
+    for mod in ("qsc_client", "skills.st_request_skills"):
+        m = pkg(world, mod)
+        if hasattr(m, "get_client"):
+            monkeypatch.setattr(m, "get_client", lambda: fake)
+    return fake
+
+
+def test_get_and_list_st_are_read_only_and_filtered(world, stqsc) -> None:
+    out = call(world, "qpm_query", intent="get_st", params={"st_id": 7})
+    assert "ST **7**" in out and "old" in out
+    out = call(world, "qpm_query", intent="list_sts", params={"sp": "SP", "subject": "Q"})
+    assert "ST 7" in out
+    assert stqsc.params[-1]["filter"] == "softwareProduct:SP,subject_cnt:Q"
+    assert stqsc.posts == [] and stqsc.patches == []
+
+
+@pytest.mark.parametrize("intent", ["prepare_create_st", "prepare_update_st", "create_st"])
+def test_the_read_tool_cannot_reach_st_writes(world, intent) -> None:
+    out = call(world, "qpm_query", intent=intent, params={"st_id": 7, "subject": "x"})
+    assert out.startswith("ERROR") and "not available through this tool" in out
+
+
+def test_chat_check_refuses_st_kinds_and_sends_nothing(world, stqsc) -> None:
+    for kind in ("create_st", "update_st"):
+        out = call(world, "qpm_check_write", kind=kind, st_id=7, subject="x", sp="SP")
+        assert out.startswith("ERROR") and "qpm_draft_st" in out
+    assert stqsc.posts == [] and stqsc.patches == []
+
+
+def test_a_drafted_st_form_is_served_to_the_dialog_and_sends_nothing(world, stqsc) -> None:
+    out = call(world, "qpm_draft_st", kind="create_st", sp="SP", base_build_tag="t", cr_ids=[1, 2])
+    form_id = re.search(r"^form_id: (\S+)$", out, re.M).group(1)
+    got = route(world, "GET", "forms/" + form_id)
+    assert got["form"] == {"kind": "create_st", "sp": "SP", "base_build_tag": "t", "cr_ids": "1, 2"}
+    assert stqsc.posts == [] and stqsc.patches == []
+    again = call(world, "qpm_draft_st", form_id=form_id, kind="create_st", sp="SP2")
+    assert f"form_id: {form_id}" in again
+
+
+def test_an_unknown_form_id_is_refused(world, stqsc) -> None:
+    with pytest.raises(ExtensionError):
+        route(world, "GET", "forms/nope")
+
+
+def test_the_dialog_confirms_create_st_exactly_once_without_retry(world, stqsc) -> None:
+    body = {"kind": "create_st", "sp": "SP", "base_build_tag": "t", "cr_ids": "1 2"}
+    out = route(world, "POST", "write/prepare", body)
+    assert out["ready"] and stqsc.posts == []
+    assert route(world, "POST", "write/confirm", {"token": out["token"]})["ok"]
+    assert not route(world, "POST", "write/confirm", {"token": out["token"]})["ok"]
+    assert stqsc.posts == [
+        (
+            "/chipSoftware/serviceRequests",
+            {"softwareProduct": "SP", "baseBuildTag": "t", "changeRequests": [1, 2]},
+            False,
+        )
+    ]
+
+
+def test_the_dialog_rejects_an_insufficient_create_st(world, stqsc) -> None:
+    out = route(world, "POST", "write/prepare", {"kind": "create_st", "sp": "SP"})
+    assert not out["ready"] and stqsc.posts == []
+
+
+def test_the_dialog_confirms_update_st_patching_only_the_subject(world, stqsc) -> None:
+    out = route(world, "POST", "write/prepare", {"kind": "update_st", "st_id": "7", "subject": "new"})
+    assert out["ready"] and stqsc.patches == []
+    assert route(world, "POST", "write/confirm", {"token": out["token"]})["ok"]
+    assert stqsc.patches == [("/chipSoftware/serviceRequests/7", {"subject": "new"}, False)]
+
+
+def test_update_st_with_unchanged_subject_has_nothing_to_confirm(world, stqsc) -> None:
+    out = route(world, "POST", "write/prepare", {"kind": "update_st", "st_id": "7", "subject": "old"})
+    assert not out["ready"] and stqsc.patches == []

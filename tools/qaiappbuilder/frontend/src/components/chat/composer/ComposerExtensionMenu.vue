@@ -518,12 +518,12 @@ async function run(a: ExtensionUiAction): Promise<void> {
 .ext-mode > .rit-left { display: contents; }
 /* The shared .rit-mode-badge and .rit-close rules also style built-in modes. */
 .ext-mode__err { color: var(--error); font-size: var(--text-xs); }
-/* An extension panel: the SSH dialog's look (bottom-anchored over the composer). */
+/* An extension panel: the SSH dialog's look, centred on the screen. */
 /* No dimming, no blur, and the layer itself lets the mouse through: the conversation behind the
    window stays readable, scrollable and clickable. Only the window itself takes the mouse. */
 /* two classes: must beat the global `.rename-dialog-overlay` whichever stylesheet loads last */
 .rename-dialog-overlay.ext-panel-overlay {
-  align-items: flex-end; justify-content: flex-end; padding: 0 var(--space-4) 72px 0;
+  align-items: center; justify-content: center; padding: var(--space-4);
   background: transparent; backdrop-filter: none; pointer-events: none;
 }
 .ext-panel-dialog {
