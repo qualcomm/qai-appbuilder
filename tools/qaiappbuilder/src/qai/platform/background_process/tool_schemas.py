@@ -25,12 +25,7 @@ it uses.
 from __future__ import annotations
 
 from qai.platform.tool_docs import (
-    AVAILABLE_TOOLS_SECTION,
-    PREFER_DEDICATED_TOOLS_SECTION,
-    SHELL_ALIAS_DESCRIPTION,
     SHELL_ALIAS_ENUM,
-    SHELL_NOTES_SECTION,
-    WORKDIR_GUIDANCE_SECTION,
     subtitle_param_description,
 )
 
@@ -45,11 +40,12 @@ __all__ = [
 # Tool description
 # ---------------------------------------------------------------------------
 #
-# The description composes shared fragments from ``qai.platform.tool_docs``
-# (environment / shell notes / workdir guidance / prefer-dedicated-tools —
-# identical wording to the ``exec`` tool) with tool-specific text
-# (long-running semantics, action set, ``ready`` probe, ``inject_file_guard``).
-# A single edit to a shared fragment therefore updates BOTH tools.
+# Tool-specific text only (long-running semantics, action set, ``ready``
+# probe, ``inject_file_guard``). The environment / shell-notes / workdir /
+# prefer-dedicated-tools fragments from ``qai.platform.tool_docs`` are NOT
+# repeated here: the ``exec`` description already carries them verbatim and
+# every request offers both tools, so repeating them only cost ~4 KB per
+# request. The ``description`` PARAMETER fragment below is still shared.
 #
 # 2026-08-09: that claim used to have a hole — the shared set was six
 # TOOL-level fragments, so the ``description`` PARAMETER was NOT covered and
@@ -106,10 +102,9 @@ BACKGROUND_PROCESS_TOOL_DESCRIPTION: str = (
     "Optional `shell` picks the interpreter (same aliases as `exec`); "
     "default `auto` picks pwsh/powershell/cmd on Windows, `shell='sh'` runs "
     "POSIX / bash scripts.\n\n"
-    f"{AVAILABLE_TOOLS_SECTION}\n\n"
-    f"{PREFER_DEDICATED_TOOLS_SECTION}\n\n"
-    f"{WORKDIR_GUIDANCE_SECTION}\n\n"
-    f"{SHELL_NOTES_SECTION}"
+    "Available tools, dedicated-tool preference, workdir handling and "
+    "per-shell syntax notes are exactly as described for `exec` (both tools "
+    "are always offered together); they are not repeated here."
 )
 
 #: Wording for the ``description`` PARAMETER, from the shared 7th fragment.
@@ -190,7 +185,10 @@ BACKGROUND_PROCESS_TOOL_SCHEMA: dict = {
                 "shell": {
                     "type": "string",
                     "enum": list(SHELL_ALIAS_ENUM),
-                    "description": SHELL_ALIAS_DESCRIPTION,
+                    "description": (
+                        "Shell interpreter; same values and meaning as "
+                        "`exec`'s `shell`."
+                    ),
                 },
                 "id": {
                     "type": "string",
