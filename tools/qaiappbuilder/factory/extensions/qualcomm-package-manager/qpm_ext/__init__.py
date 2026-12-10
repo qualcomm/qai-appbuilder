@@ -54,7 +54,9 @@ _QUERY_DESCRIPTION = (
     "get_st(st_id) = ST record (subject, builds, owners); list_sts(sp, subject, max_items, page, "
     "filters, contains) = list STs; "
     "find_tool(tool_name, platform, version); check_license(feature_id, tool_name); "
-    "search_cr(cr_ids, build_id) = is each CR already fixed in this build; "
+    "search_cr(cr_ids, build_id, item_type) = is each CR already fixed in this build; item_type is "
+    "auto (default: product build first, image build if QSC answers 404), ProductBuild, or "
+    "ImageBuild (name like MPSS.DE.9.0-02004.5-KAANAPALI_GEN_PACK-1, no ST suffix); "
     "build_delta(old_build, new_build) = CRs between two builds; "
     "known_issues(st_id) or known_issues(sp_name, release_tag); "
     "check_released(st_id, cr_ids); diff_status(base_build, target_build); "
@@ -221,6 +223,9 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             "subject": _line(body, "subject", "the new subject", _ST_SUBJECT_MAX),
         }
     base_build = _line(body, "base_build", "the baseline build")
+    item_type = str(body.get("item_type") or "auto").strip()
+    if item_type not in ("auto", "ProductBuild", "ImageBuild"):
+        raise ExtensionError("item_type must be auto, ProductBuild or ImageBuild.")
     if kind == "add_cr":
         if (
             "st_id" in body
@@ -235,12 +240,14 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             "st_id": int(st_id),
             "cr_ids": _cr_numbers(body.get("cr_ids"), _ADD_CR_MAX),
             "base_build": base_build,
+            "item_type": item_type,
         }
     if kind == "create_sr":
         params: dict[str, Any] = {
             "sp": _line(body, "sp", "the software product"),
             "cr_ids": _cr_numbers(body.get("cr_ids"), _CREATE_SR_MAX),
             "base_build": base_build,
+            "item_type": item_type,
         }
         comments = str(body.get("comments") or "").strip()
         if len(comments) > _COMMENTS_MAX:
@@ -261,7 +268,8 @@ _CHECK_DESCRIPTION = (
     "comments, family). (ST create / update are NOT done here: use qpm_draft_st.) "
     "Use only values the user gave you; if one is missing, ask the user "
     "and do not call this tool. st_id is the ST number, never a Standard Request ID. "
-    "Every CR must be Not Fixed in the baseline build. On success the result is a summary: "
+    "Every CR must be Not Fixed or Upon Request in the baseline build. "
+    "On success the result is a summary: "
     "show it to the user and ask them to answer yes to submit. On failure report the reasons "
     "word for word and ask what to change. Do not call qpm_submit_write in the same turn."
 )
@@ -283,6 +291,11 @@ _CHECK_SCHEMA = _obj(
     cr_ids={"type": "array", "items": {"type": "integer"}, "description": "The CR numbers."},
     base_build={"type": "string", "description": "The baseline build the CRs are checked in."},
     comments={"type": "string", "description": "create_sr: optional comments."},
+    item_type={
+        "type": "string",
+        "enum": ["auto", "ProductBuild", "ImageBuild"],
+        "description": "Type of base_build. Default auto: ProductBuild, then ImageBuild on 404.",
+    },
 )
 _CHECK_SCHEMA["required"] = ["kind", "cr_ids", "base_build"]
 _SUBMIT_SCHEMA = _obj(
@@ -305,8 +318,9 @@ _DRAFT_DESCRIPTION = (
     "clicks Check, then Confirm there; you cannot submit it. kind=create_st: create an ST "
     "(fields: sp, base_build, base_build_tag, base_build_spf, base_build_spf_tag, subject, "
     "customer_case_id, cr_ids). kind=update_st: change the subject of an ST (st_id, subject). "
-    "ST = Service Task = QSC Service Request; this is NOT a Standard Request (SR). Call this at once "
-    "when the user wants to create or change an ST: do not ask for the fields first. The form may be "
+    "ST = Service Task = QSC Service Request; this is NOT a Standard Request (SR). Adding CRs to an "
+    "EXISTING ST is NOT done here: use qpm_check_write kind=add_cr. Call this at once "
+    "when the user wants to create a new ST or change an ST subject: do not ask for the fields first. The form may be "
     "INCOMPLETE: save what the user said and leave the rest out; never guess or "
     "invent a value. When you change a form you saved earlier, pass its form_id. Afterwards "
     "tell the user the window has opened for them to review and confirm."

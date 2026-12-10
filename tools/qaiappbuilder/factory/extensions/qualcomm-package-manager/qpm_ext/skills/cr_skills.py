@@ -83,7 +83,7 @@ def _format_cr_list(crs: list[dict], max_show: int = 20) -> str:
 def get_build_delta(
     old_build: str,
     new_build: str,
-    item_type: str = "ProductBuild",
+    item_type: str = "auto",
     wait: bool = False,
     client: QSCClient | None = None,
 ) -> SkillResult:
@@ -314,6 +314,8 @@ _CR_STATUS_FIXED = "Fixed"  # the fix is already in the target build
 _CR_STATUS_NOT_FIXED = "Not Fixed"  # not included; it may be requested
 _CR_STATUS_NOT_APPLICABLE = "NotApplicable"  # the CR is unrelated to this platform / module
 _CR_STATUS_QUEUED = "Queued"  # Qualcomm's system has no result yet; check again later
+_CR_STATUS_UPON_REQUEST = "Upon Request"  # not in the build, but may be requested
+_CR_STATUS_DEFECT_FOUND = "DefectFound"  # a defect is known; needs a human review
 
 # The recommended action for each verdict
 _CR_STATUS_ACTIONS = {
@@ -327,6 +329,10 @@ _CR_STATUS_ACTIONS = {
         "Qualcomm's system has no result yet; check again later. "
         "Without a clear verdict an existing judgment is not overwritten."
     ),
+    _CR_STATUS_UPON_REQUEST: (
+        "A patch may be requested: the fix is not in the target build (treated like Not Fixed)."
+    ),
+    _CR_STATUS_DEFECT_FOUND: "A defect is known for this CR; review it by hand before requesting.",
 }
 
 
@@ -343,6 +349,11 @@ def cr_search_status(cr: dict) -> str:
     return status if isinstance(status, str) else "Unknown"
 
 
+_KNOWN_CR_STATUSES = frozenset(
+    {"Fixed", "Not Fixed", "Upon Request", "Queued", "NotApplicable", "DefectFound"}
+)
+
+
 def aggregate_cr_search_statuses(rows: list[dict]) -> dict[int, str]:
     """Aggregate image evidence per CR, independent of row order, fail closed."""
     grouped: dict[int, list[str]] = {}
@@ -352,12 +363,16 @@ def aggregate_cr_search_statuses(rows: list[dict]) -> dict[int, str]:
             grouped.setdefault(int(cid), []).append(cr_search_status(row))
     result = {}
     for cid, statuses in grouped.items():
-        if any(s not in {"Fixed", "Not Fixed", "Queued", "NotApplicable"} for s in statuses):
+        if any(s not in _KNOWN_CR_STATUSES for s in statuses):
             result[cid] = "Unknown"
         elif "Queued" in statuses:
             result[cid] = "Queued"
         elif "NotApplicable" in statuses:
             result[cid] = "NotApplicable"
+        elif "DefectFound" in statuses:
+            result[cid] = "DefectFound"
+        elif "Upon Request" in statuses:
+            result[cid] = "Upon Request"
         else:
             result[cid] = "Fixed" if all(s == "Fixed" for s in statuses) else "Not Fixed"
     return result
@@ -407,6 +422,8 @@ def _interpret_cr_search_result(result_data: dict) -> str:
             _CR_STATUS_NOT_FIXED: "[not fixed]",
             _CR_STATUS_NOT_APPLICABLE: "[n/a]",
             _CR_STATUS_QUEUED: "[queued]",
+            _CR_STATUS_UPON_REQUEST: "[upon request]",
+            _CR_STATUS_DEFECT_FOUND: "[defect]",
         }.get(status, "[?]")
         lines.append(f"  {icon} CR {cid} [{status}] -> {action}")
 
@@ -418,6 +435,7 @@ def search_cr_in_build(
     build_id: str,
     wait: bool = False,
     client: QSCClient | None = None,
+    item_type: str = "auto",
 ) -> SkillResult:
     """
     S08: check whether the given CRs are already merged into a build version (async).
@@ -430,6 +448,8 @@ def search_cr_in_build(
       - Not Fixed     -> a patch may be requested
       - NotApplicable -> reject (unrelated to the platform)
       - Queued        -> check again later; an existing judgment is not overwritten
+      - Upon Request  -> not in the build, may be requested (same as Not Fixed)
+      - DefectFound   -> needs a human review
 
     Arguments:
         cr_ids   : list of CR numbers (at most 20)
@@ -461,14 +481,19 @@ def search_cr_in_build(
         )
     if not build_id:
         return _err("The target build ID (build_id) is required.")
+    item_type = item_type or "auto"
+    if item_type not in ("auto", "ProductBuild", "ImageBuild"):
+        return _err(f"item_type must be auto, ProductBuild or ImageBuild, got {item_type!r}.")
 
     ids = [int(x) for x in cr_ids]
-    description = f"Is each of {len(ids)} CR(s) in build {_short(build_id)}"
+    description = f"Is each of {len(ids)} CR(s) in build {_short(build_id)} (item_type={item_type})"
 
     if wait:
-        return _search_and_wait(c, ids, build_id, description)
+        return _search_and_wait(c, ids, build_id, description, item_type)
 
-    job_id = _start_search(c, ids, build_id, description, max_wait=SEARCH_MAX_WAIT_S)
+    job_id = _start_search(
+        c, ids, build_id, description, max_wait=SEARCH_MAX_WAIT_S, item_type=item_type
+    )
 
     return SkillResult(
         ok=True,
@@ -487,27 +512,43 @@ def search_cr_in_build(
 
 
 def _start_search(
-    c: QSCClient, ids: list[int], build_id: str, description: str, *, max_wait: float
+    c: QSCClient,
+    ids: list[int],
+    build_id: str,
+    description: str,
+    *,
+    max_wait: float,
+    item_type: str = "auto",
 ) -> str:
     """Submit one cr search job and poll it in the background; returns the job id."""
 
+    def _post(kind: str):
+        return c.post(
+            "/chipSoftware/changeRequests/search",
+            body={"softwareItemType": kind, "softwareItem": build_id, "changeRequestIds": ids},
+        )
+
     def _submit():
-        try:
-            return c.post(
-                "/chipSoftware/changeRequests/search",
-                body={
-                    "softwareItemType": "ProductBuild",
-                    "softwareItem": build_id,
-                    "changeRequestIds": ids,
-                },
-            )
-        except QSCNotFoundError as e:
-            # The search path itself exists; a 404 here means QSC does not know the build.
-            raise QSCNotFoundError(
-                f"Build {build_id!r} was not found in QSC; check the build string.",
-                status_code=e.status_code,
-                body=e.body,
-            ) from e
+        # auto: a product build is tried first, a 404 then means "maybe an image build".
+        kinds = ["ProductBuild", "ImageBuild"] if item_type == "auto" else [item_type]
+        last: QSCNotFoundError | None = None
+        for kind in kinds:
+            try:
+                return _post(kind)
+            except QSCNotFoundError as e:
+                last = e
+                log.info("cr search 404 for %r as %s", build_id, kind)
+        assert last is not None
+        # The search path itself exists; a 404 means QSC has no such item of that type.
+        tried = " and ".join(kinds)
+        raise QSCNotFoundError(
+            f"HTTP 404 for {build_id!r} as {tried}: QSC does not know this build under "
+            f"{'those types' if len(kinds) > 1 else 'that type'}. Check the build string"
+            f"{'' if len(kinds) > 1 else ', or retry with the other item_type'}. "
+            f"Detail: {str(last)[:240]}",
+            status_code=last.status_code,
+            body=last.body,
+        ) from last
 
     return poll_qsc_async(
         client=c,
@@ -556,7 +597,11 @@ def _stuck_line(cid: int, request_id: str) -> str:
 
 
 def _search_and_wait(
-    c: QSCClient, ids: list[int], build_id: str, description: str
+    c: QSCClient,
+    ids: list[int],
+    build_id: str,
+    description: str,
+    item_type: str = "auto",
 ) -> SkillResult:
     """Look the batch up; if QSC leaves it Pending, look each CR up on its own.
 
@@ -566,7 +611,9 @@ def _search_and_wait(
     normal verdict (and ledger entry); the ones still Pending are reported as Stuck with their
     requestId and are never written to the ledger.
     """
-    job_id = _start_search(c, ids, build_id, description, max_wait=SEARCH_STALL_S)
+    job_id = _start_search(
+        c, ids, build_id, description, max_wait=SEARCH_STALL_S, item_type=item_type
+    )
     final = wait_for_job(job_id, timeout=SEARCH_STALL_S + 30)
     if final is not None and final.ok:
         result_data = final.data.get("result", {})
@@ -606,8 +653,9 @@ def _search_and_wait(
     )
     jobs = {
         cid: _start_search(
-            c, [cid], build_id, f"Is CR {cid} in build {_short(build_id)}",
+            c, [cid], build_id, f"Is CR {cid} in build {_short(build_id)} (item_type={item_type})",
             max_wait=SEARCH_STALL_S,
+            item_type=item_type,
         )
         for cid in ids
     }
