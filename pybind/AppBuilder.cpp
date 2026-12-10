@@ -288,6 +288,16 @@ PYBIND11_MODULE(appbuilder, m) {
     m.def("set_perf_profile", &set_perf_profile, "Set HTP perf profile.");
     m.def("rel_perf_profile", &rel_perf_profile, "Release HTP perf profile.");
 
+    // Output buffer pool used by model_inference() (see QNN_OutputPoolAlloc() in LibAppBuilder.hpp).
+    m.def("output_pool_trim", []() { QNN_OutputPoolTrim(); },
+          "Free all idle blocks held by the output buffer pool.");
+    m.def("output_pool_set_limit_mb", [](size_t mb) { return QNN_OutputPoolSetLimitMB(mb); }, py::arg("mb"),
+          "Set the output buffer pool idle limit in MB (0 disables pooling). Returns the previous limit.");
+    m.def("output_pool_get_limit_mb", []() { return QNN_OutputPoolGetLimitMB(); },
+          "Get the output buffer pool idle limit in MB.");
+    m.def("output_pool_get_idle_bytes", []() { return QNN_OutputPoolGetIdleBytes(); },
+          "Get the number of bytes currently held idle by the output buffer pool.");
+
 
     py::class_<ShareMemory>(m, "ShareMemory")
         .def(py::init<const std::string&, const size_t>());

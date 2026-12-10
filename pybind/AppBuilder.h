@@ -403,21 +403,11 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
     // other Python threads can run concurrently. All arguments are raw C++
     // pointers/vectors extracted above; no py:: objects are accessed until the
     // output construction below.
-    bool inference_ok;
-    {
-        py::gil_scoped_release release;
-        // Output buffers come from the output buffer pool; they are handed back to it by the
-        // capsule deleter below once NumPy drops the array (see QNN_OutputPoolAlloc()).
-        inference_ok = g_LibAppBuilder.ModelInferencePooled(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
-    }
-    if (!inference_ok) {
-        return {};
-    }
-
-    //QNN_INF("inference::inference output vector length: %d\n", outputBuffers.size());
-
-    // Ensure every pooled buffer in outputBuffers is released if an exception is thrown before
-    // its py::capsule takes ownership (once wrapped in a capsule, the slot is nulled out).
+    // Ensure every pooled buffer in outputBuffers is released on ANY exit that happens before its
+    // py::capsule takes ownership (once wrapped in a capsule, the slot is nulled out): an early
+    // return on failure, or an exception (including std::bad_alloc escaping the inference call).
+    // Declared before the inference call so that no return path can bypass it. It is destroyed
+    // after 'release' below, i.e. with the GIL held (QNN_OutputPoolRelease() does not need it).
     struct PooledOutputsGuard {
         std::vector<uint8_t*>& bufs;
         ~PooledOutputsGuard() {
@@ -426,6 +416,19 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
             }
         }
     } pooledGuard{outputBuffers};
+
+    bool inference_ok;
+    {
+        py::gil_scoped_release release;
+        // Output buffers come from the output buffer pool; they are handed back to it by the
+        // capsule deleter below once NumPy drops the array (see QNN_OutputPoolAlloc()).
+        inference_ok = g_LibAppBuilder.ModelInferencePooled(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
+    }
+    if (!inference_ok) {
+        return {};  // pooledGuard releases anything a failed call may have left behind
+    }
+
+    //QNN_INF("inference::inference output vector length: %d\n", outputBuffers.size());
 
     // dtype list like: ['float16', 'float16', ...]
     std::vector<std::string> outDtypes = g_LibAppBuilder.getOutputDataType(model_name, graphIndex);

@@ -23,8 +23,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <algorithm>
+#include <iterator>
+#include <limits>
 #include <vector>
 #include <fstream>
+#if defined(_WIN32) || defined(__linux__) || defined(__ANDROID__)
+#include <malloc.h>   // _msize() / malloc_usable_size() for the output buffer pool
+#endif
 
 #include "BuildId.hpp"
 #include "DynamicLoadUtil.hpp"
@@ -726,11 +731,27 @@ void QNN_DBG(const char* fmt, ...) {
 /// Output buffer pool (see LibAppBuilder.hpp).
 ///
 /// Only blocks handed out by QNN_OutputPoolAlloc() are tracked ('live'); anything else passed to
-/// QNN_OutputPoolRelease() is a plain malloc block and is simply free()'d. Callers that obtain
-/// buffers from QNN_OutputPoolAlloc() / ModelInferencePooled() MUST release them via
-/// QNN_OutputPoolRelease() (not direct free()) so 'm_live' stays consistent.
+/// QNN_OutputPoolRelease() is a plain malloc block and is simply free()'d. Every pool block is a
+/// plain malloc() block, so releasing it with free() directly is memory-safe: it only loses the
+/// recycling and leaves a stale 'm_live' entry behind. A stale entry can never make the pool hand
+/// out a block smaller than it believes: release() checks the allocator's usable size before
+/// recycling a tracked address (see blockUsableSize()).
 /////////////////////////////////////////////////////////////////////////////
 namespace {
+
+// Usable size of a malloc() block, or SIZE_MAX if the platform cannot tell (then the live table
+// is trusted as-is).
+inline size_t blockUsableSize(void* p) {
+#if defined(_WIN32)
+    return _msize(p);
+#elif defined(__linux__) || defined(__ANDROID__)
+    return malloc_usable_size(p);
+#else
+    (void)p;
+    return (std::numeric_limits<size_t>::max)();
+#endif
+}
+
 class OutputBufferPool {
 public:
     static OutputBufferPool& instance() {
@@ -741,7 +762,8 @@ public:
     }
 
     void* alloc(size_t size) {
-        if (m_maxIdleBytes == 0 || size < kMinPooledBytes || size > m_maxIdleBytes) {
+        const size_t maxIdle = m_maxIdleBytes.load(std::memory_order_relaxed);
+        if (maxIdle == 0 || size < kMinPooledBytes || size > maxIdle) {
             return malloc(size);
         }
         const size_t cap = (size + kGranularity - 1) / kGranularity * kGranularity;
@@ -776,12 +798,18 @@ public:
             if (it != m_live.end()) {
                 const size_t cap = it->second;
                 m_live.erase(it);
-                if (m_idleBytes + cap <= m_maxIdleBytes) {
+                // Guard against a stale entry: if a pool block was free()'d directly and the
+                // allocator later reused its address for a smaller block that is now released
+                // here, recycling it as a 'cap'-byte block would overflow the heap. Free it instead.
+                if (blockUsableSize(ptr) < cap) {
+                    QNN_WAR("QNN_OutputPoolRelease: stale pool entry for %p (a pool block was free()'d "
+                            "directly); freeing it without recycling.\n", ptr);
+                } else if (m_idleBytes + cap <= m_maxIdleBytes.load(std::memory_order_relaxed)) {
                     m_idle.emplace(cap, ptr);
                     m_idleBytes += cap;
                     return;
                 }
-                // Pool full: fall through and free (already untracked).
+                // Stale entry or pool full: fall through and free (already untracked).
             }
         }
         free(ptr);
@@ -799,9 +827,39 @@ public:
         }
     }
 
+    // Change the idle-size limit at runtime (0 disables pooling). Idle blocks above the new limit
+    // are freed, largest first. Blocks currently owned by callers are not affected; they go back
+    // to the pool on release only if they fit the new limit. Returns the previous limit in MB.
+    size_t setLimitMB(unsigned long long mb) {
+        const size_t newBytes = clampMB(mb) * kMB;
+        std::vector<void*> evicted;
+        size_t oldBytes = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            oldBytes = m_maxIdleBytes.exchange(newBytes, std::memory_order_relaxed);
+            while (m_idleBytes > newBytes && !m_idle.empty()) {
+                auto it = std::prev(m_idle.end());
+                m_idleBytes -= it->first;
+                evicted.push_back(it->second);
+                m_idle.erase(it);
+            }
+        }
+        for (void* p : evicted) {
+            free(p);
+        }
+        return oldBytes / kMB;
+    }
+
+    size_t limitMB() const { return m_maxIdleBytes.load(std::memory_order_relaxed) / kMB; }
+
+    size_t idleBytes() {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        return m_idleBytes;
+    }
+
 private:
     OutputBufferPool() {
-        size_t mb = 256;
+        unsigned long long mb = kDefaultPoolMB;
         if (const char* env = getenv("QAI_APPBUILDER_OUTPUT_POOL_MB")) {
             while (*env == ' ' || *env == '\t') {
                 ++env;
@@ -811,28 +869,62 @@ private:
                 errno = 0;
                 const unsigned long long v = strtoull(env, &end, 10);
                 if (end != env && errno != ERANGE) {
-                    mb = (v > kMaxPoolMB) ? kMaxPoolMB : static_cast<size_t>(v);
+                    mb = v;
                 }
             }
         }
-        m_maxIdleBytes = mb * 1024ull * 1024ull;
+        m_maxIdleBytes.store(clampMB(mb) * kMB, std::memory_order_relaxed);
     }
 
+    // Clamp to 64 GB and to what size_t can hold (32-bit builds).
+    static size_t clampMB(unsigned long long mb) {
+        constexpr unsigned long long kSizeMaxMB =
+            static_cast<unsigned long long>((std::numeric_limits<size_t>::max)()) / kMB;
+        constexpr unsigned long long kCapMB = (kMaxPoolMB < kSizeMaxMB) ? kMaxPoolMB : kSizeMaxMB;
+        return static_cast<size_t>((mb > kCapMB) ? kCapMB : mb);
+    }
+
+    static constexpr size_t kMB             = 1024 * 1024;
     static constexpr size_t kMinPooledBytes = 256 * 1024;
     static constexpr size_t kGranularity    = 64 * 1024;
-    static constexpr unsigned long long kMaxPoolMB = 64ull * 1024ull;  // 64 GB cap against overflow
+    static constexpr unsigned long long kDefaultPoolMB = 256;
+    static constexpr unsigned long long kMaxPoolMB     = 64ull * 1024ull;  // 64 GB cap against overflow
 
     std::mutex                           m_mutex;
     std::unordered_map<void*, size_t>    m_live;   // pool blocks currently owned by callers
     std::multimap<size_t, void*>         m_idle;   // capacity -> recyclable block
-    size_t                               m_idleBytes    = 0;
-    size_t                               m_maxIdleBytes = 0;
+    size_t                               m_idleBytes = 0;     // guarded by m_mutex
+    std::atomic<size_t>                  m_maxIdleBytes{0};   // written under m_mutex, read lock-free in alloc()
 };
 }  // namespace
 
-void* QNN_OutputPoolAlloc(size_t size) { return OutputBufferPool::instance().alloc(size); }
-void  QNN_OutputPoolRelease(void* ptr) { OutputBufferPool::instance().release(ptr); }
-void  QNN_OutputPoolTrim()             { OutputBufferPool::instance().trim(); }
+void*  QNN_OutputPoolAlloc(size_t size)    { return OutputBufferPool::instance().alloc(size); }
+void   QNN_OutputPoolRelease(void* ptr)    { OutputBufferPool::instance().release(ptr); }
+void   QNN_OutputPoolTrim()                { OutputBufferPool::instance().trim(); }
+size_t QNN_OutputPoolSetLimitMB(size_t mb) { return OutputBufferPool::instance().setLimitMB(mb); }
+size_t QNN_OutputPoolGetLimitMB()          { return OutputBufferPool::instance().limitMB(); }
+size_t QNN_OutputPoolGetIdleBytes()        { return OutputBufferPool::instance().idleBytes(); }
+
+// Give back the output buffers an inference call appended to 'outputBuffers' (from index
+// 'outputsBefore' on) and drop them from both vectors. Used when the call is reported as failed
+// after outputs were produced: callers treat a failed call as "no outputs" and never free them
+// (QAIAppSvc even reads the vectors after a failure, so they must be emptied, not only freed).
+// Buffers that live in caller-owned shared memory are not ours to free.
+static void discardProducedOutputs(std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
+                                   size_t outputsBefore, size_t sizesBefore,
+                                   bool shareMemoryOutputs, bool pooledOutputs) {
+    if (!shareMemoryOutputs) {
+        for (size_t k = outputsBefore; k < outputBuffers.size(); k++) {
+            if (pooledOutputs) {
+                QNN_OutputPoolRelease(outputBuffers[k]);
+            } else {
+                free(outputBuffers[k]);
+            }
+        }
+    }
+    if (outputBuffers.size() > outputsBefore) outputBuffers.resize(outputsBefore);
+    if (outputSize.size() > sizesBefore)      outputSize.resize(sizesBefore);
+}
 
 bool CreateShareMemory(std::string share_memory_name, size_t share_memory_size) {
     return CreateShareMem(share_memory_name, share_memory_size);
@@ -1106,6 +1198,12 @@ bool ModelInferenceEx(std::string model_name, std::string proc_name, std::string
         return false;
     }
 
+    // Same rule as QnnInferenceEngine::executeGraphsBuffers(): a single '12345' in outputSize means
+    // the outputs are packed into the caller's shared memory (see QAIAppSvc ModelRun()).
+    const bool   shareMemoryOutputs = (outputSize.size() == 1 && outputSize[0] == 12345);
+    const size_t outputsBefore      = outputBuffers.size();
+    const size_t sizesBefore        = shareMemoryOutputs ? 0 : outputSize.size();  // the marker is consumed
+
     if (qnn_app::StatusCode::SUCCESS != app->executeGraphsBuffers(inputBuffers, outputBuffers, outputSize, perfProfile, graphIndex, share_memory_size, pooledOutputs)) {
         app->reportError("Inference failure");
         result = false;
@@ -1113,6 +1211,11 @@ bool ModelInferenceEx(std::string model_name, std::string proc_name, std::string
 
     if (!putQnnApp(model_name, std::move(app))) {
         QNN_ERR("ModelInferenceEx: failed to restore model after inference: %s\n", model_name.c_str());
+        // The outputs (if any) were produced, but the call is reported as failed, and callers never
+        // free outputs of a failed call: release them here, or they leak (pooled blocks would also
+        // stay in the pool's live table forever).
+        discardProducedOutputs(outputBuffers, outputSize, outputsBefore, sizesBefore,
+                               shareMemoryOutputs, pooledOutputs);
         return false;
     }
 

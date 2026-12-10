@@ -469,6 +469,18 @@ def Inference(
 
 💡 **提示**：不推荐使用perf_profile参数，建议通过配对使用PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST) 、PerfProfile.RelPerfProfileGlobal()来实现设置 NPU 为高性能模式。
 
+💡 **输出内存池**：`Inference()` 返回的 256 KB 及以上的输出数组来自进程级缓冲池。数组被回收后，其内存会保留下来供下次推理复用，而不是立即归还操作系统，从而加速大输出模型（如 LLM 的 logits）。代价是进程中最多可能保留 256 MB（默认值）已释放的输出内存。销毁模型时会自动释放，也可以手动控制：
+
+```python
+from qai_appbuilder import OutputPool
+
+OutputPool.Trim()            # 立即释放池中所有空闲内存
+OutputPool.SetLimitMB(64)    # 将空闲池上限设为 64 MB（0 表示禁用），返回原上限
+OutputPool.GetIdleBytes()    # 当前池中空闲保留的字节数
+```
+
+也可以在首次推理前通过环境变量 `QAI_APPBUILDER_OUTPUT_POOL_MB` 设置上限（`0` 表示禁用）。`QNNContextProc` 不使用该内存池。
+
 ##### 模型信息查询方法
 
 ```python
