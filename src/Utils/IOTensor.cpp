@@ -701,13 +701,18 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
   auto returnStatus   = StatusCode::SUCCESS;
   size_t elementCount = datautil::calculateElementCount(dims);
 
-  if(!(*out)) {  // zw: If (*out != nullptr), *out point to share memory, don't need to allocate buffer.
-    returnStatus = allocateBuffer<float>(out, elementCount);
-  }
-
-  if (StatusCode::SUCCESS != returnStatus) {
-    QNN_ERROR("failure in allocateBuffer<float>");
-    return returnStatus;
+  // zw: If (*out != nullptr), *out points to a caller-provided buffer (share memory or an output
+  // pool block), so we must neither allocate nor free it.
+  // The buffer is fully overwritten by the conversion below (every supported branch writes all
+  // 'elementCount' floats, every other branch fails), so use malloc instead of calloc: zero-filling
+  // would touch every page of a possibly huge (tens of MB) logits/KV tensor a second time.
+  const bool allocatedHere = (nullptr == *out);
+  if (allocatedHere) {
+    *out = static_cast<float*>(malloc((elementCount ? elementCount : 1) * sizeof(float)));
+    if (nullptr == *out) {
+      QNN_ERROR("failure in allocateBuffer<float>");
+      return StatusCode::FAILURE;
+    }
   }
   switch (QNN_TENSOR_GET_DATA_TYPE(tensor)) {
     case QNN_DATATYPE_FLOAT_16:     // zw. Enabling fp16 execution
@@ -849,8 +854,9 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
       break;
   }
   if (StatusCode::SUCCESS != returnStatus) {
-    QNN_DEBUG("freeing *out");
-    if (*out != nullptr) {
+    // Only release what we allocated; a caller-provided buffer stays owned by the caller.
+    if (allocatedHere && *out != nullptr) {
+      QNN_DEBUG("freeing *out");
       free(*out);
       *out = nullptr;
     }

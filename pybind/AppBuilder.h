@@ -406,7 +406,9 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
     bool inference_ok;
     {
         py::gil_scoped_release release;
-        inference_ok = g_LibAppBuilder.ModelInference(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
+        // Output buffers come from the output buffer pool; they are handed back to it by the
+        // capsule deleter below once NumPy drops the array (see QNN_OutputPoolAlloc()).
+        inference_ok = g_LibAppBuilder.ModelInferencePooled(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
     }
     if (!inference_ok) {
         return {};
@@ -446,7 +448,7 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
 
         // https://github.com/pybind/pybind11/issues/1042#issuecomment-325941022
         // Avoid memory copy for saving time. 'py::capsule' for freeing the memory.
-        py::capsule free_data(outputBuffers[i], [](void* f) {free(f);});
+        py::capsule free_data(outputBuffers[i], [](void* f) {QNN_OutputPoolRelease(f);});
         py::array result(dt,
                         { static_cast<py::ssize_t>(elemCount) },
                         { static_cast<py::ssize_t>(dt.itemsize()) },

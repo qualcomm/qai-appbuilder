@@ -2033,7 +2033,8 @@ std::vector<std::string> qnn_app::QnnInferenceEngine::getOutputDataType(size_t g
 
 qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vector<uint8_t*>& inputBuffers, 
                                                                       std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
-                                                                      std::string perfProfile, size_t graphIndex, size_t share_memory_size) {
+                                                                      std::string perfProfile, size_t graphIndex, size_t share_memory_size,
+                                                                      bool pooledOutputs) {
   auto returnStatus = StatusCode::SUCCESS;
 
   if (nullptr == m_graphsInfo || nullptr == (*m_graphsInfo)) {
@@ -2258,6 +2259,30 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
               QNN_DEBUG("share memory size(%zu) is enough for outputs. required=%zu bytes, graphIdx=%zu", share_memory_size, requiredBytesTotal, graphIdx);
             }
 
+            // Output buffer allocation. Non-shared outputs are handed to the caller, who owns them:
+            //  - pooledOutputs == false: plain malloc, caller free()s (legacy contract).
+            //  - pooledOutputs == true : taken from the output pool, caller returns them with
+            //                            QNN_OutputPoolRelease() so large blocks are recycled instead
+            //                            of paying page faults / decommit on every inference.
+            // Either way each buffer is fully overwritten below, so it is never zero-filled.
+            auto allocOutput = [&](size_t bytes) -> uint8_t* {
+              return static_cast<uint8_t*>(pooledOutputs ? QNN_OutputPoolAlloc(bytes) : malloc(bytes));
+            };
+            auto releaseOutput = [&](void* p) {
+              if (pooledOutputs) QNN_OutputPoolRelease(p); else free(p);
+            };
+            // On failure the callers treat the call as "no outputs" and never free what we pushed,
+            // so give back the buffers produced by this call (shared memory is not ours to free).
+            const size_t outputsBefore = outputBuffers.size();
+            const size_t sizesBefore   = outputSize.size();
+            auto discardOutputs = [&]() {
+              if (!shareMemory) {
+                for (size_t k = outputsBefore; k < outputBuffers.size(); k++) releaseOutput(outputBuffers[k]);
+              }
+              outputBuffers.resize(outputsBefore);
+              outputSize.resize(sizesBefore);
+            };
+
             // populate output buffer directly
             size_t offset = 0;
             for (size_t outputIdx = 0; outputIdx < graphInfo.numOutputTensors; outputIdx++) {
@@ -2282,9 +2307,10 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
                     if (shareMemory) {
                       buffer = pShareBuffer + offset;
                     } else {
-                      buffer = static_cast<uint8_t*>(malloc(nativeBytes));
+                      buffer = allocOutput(nativeBytes);
                       if (!buffer) {
                         QNN_ERROR("Failed to allocate output buffer for outputIdx: %d", outputIdx);
+                        discardOutputs();
                         return StatusCode::FAILURE;
                       }
                     }
@@ -2296,10 +2322,22 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
                     QNN_DEBUG("Writing in output->dataType == OutputDataType::FLOAT_ONLY");
                     if (shareMemory) {
                       floatBuffer = reinterpret_cast<float*>(pShareBuffer + offset);
+                    } else {
+                      // Allocate the destination ourselves (pool or malloc) and let convertToFloat
+                      // write the converted values straight into it: no calloc zero-fill, no extra copy.
+                      floatBuffer = reinterpret_cast<float*>(allocOutput(floatBytes));
+                      if (!floatBuffer) {
+                        QNN_ERROR("Failed to allocate float output buffer for outputIdx: %d", outputIdx);
+                        discardOutputs();
+                        return StatusCode::FAILURE;
+                      }
                     }
                     auto ioReturnStatus = m_ioTensor.convertToFloat(&floatBuffer, &outputs[outputIdx]);
                     if (iotensor::StatusCode::SUCCESS != ioReturnStatus) {
                         QNN_ERROR("failure in convertToFloat");
+                        // convertToFloat never frees a caller-provided buffer.
+                        if (!shareMemory) releaseOutput(floatBuffer);
+                        discardOutputs();
                         return StatusCode::FAILURE;
                     }
                     buffer = reinterpret_cast<uint8_t*>(floatBuffer);
@@ -2311,9 +2349,10 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
                     if (shareMemory) {
                       buffer = pShareBuffer + offset;
                     } else {
-                      buffer = static_cast<uint8_t*>(malloc(nativeBytes));
+                      buffer = allocOutput(nativeBytes);
                       if (!buffer) {
                         QNN_ERROR("Failed to allocate native output buffer for outputIdx: %d", outputIdx);
+                        discardOutputs();
                         return StatusCode::FAILURE;
                       }
                     }

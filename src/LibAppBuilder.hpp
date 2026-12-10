@@ -28,6 +28,24 @@ extern "C" LIBAPPBUILDER_API void QNN_WAR(const char* fmt, ...);
 extern "C" LIBAPPBUILDER_API void QNN_INF(const char* fmt, ...);
 extern "C" LIBAPPBUILDER_API void QNN_VEB(const char* fmt, ...);
 extern "C" LIBAPPBUILDER_API void QNN_DBG(const char* fmt, ...);
+
+/////////////////////////////////////////////////////////////////////////////
+/// Output buffer pool (opt-in, used by ModelInferencePooled()).
+///
+/// Large output buffers returned by inference are malloc'd, filled and later free()'d by the
+/// consumer. For tens-of-MB outputs the OS page-fault / decommit cost of that cycle is a
+/// significant part of the post-execute time, so blocks can be recycled instead:
+///   - Buffers obtained through ModelInferencePooled() MUST be returned with
+///     QNN_OutputPoolRelease() (NOT free()) to be recycled. Calling free() on them is still
+///     memory-safe (the pool just loses track of the block), so legacy consumers keep working.
+///   - QNN_OutputPoolRelease() also accepts plain malloc'd pointers (it simply frees them).
+///   - Pool size is limited by env QAI_APPBUILDER_OUTPUT_POOL_MB (default 256, 0 = disabled);
+///     only blocks >= 256KB are pooled. Idle blocks are released by QNN_OutputPoolTrim() and
+///     whenever a model is destroyed.
+/////////////////////////////////////////////////////////////////////////////
+extern "C" LIBAPPBUILDER_API void* QNN_OutputPoolAlloc(size_t size);
+extern "C" LIBAPPBUILDER_API void  QNN_OutputPoolRelease(void* ptr);
+extern "C" LIBAPPBUILDER_API void  QNN_OutputPoolTrim();
 extern "C" LIBAPPBUILDER_API bool SetLogLevel(int32_t log_level, const std::string log_path = "None");
 extern "C" LIBAPPBUILDER_API bool SetProfilingLevel(int32_t profiling_level);
 extern "C" LIBAPPBUILDER_API bool SetPerfProfileGlobal(const std::string& perf_profile);
@@ -69,6 +87,11 @@ public:
     bool ModelInference(std::string model_name, std::vector<uint8_t*>& inputBuffers, 
                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
                         std::string& perfProfile, size_t graphIndex = 0, size_t share_memory_size = 0);
+    // Same as the local ModelInference() above, but output buffers are taken from the output
+    // buffer pool. The caller must hand every returned buffer back with QNN_OutputPoolRelease().
+    bool ModelInferencePooled(std::string model_name, std::vector<uint8_t*>& inputBuffers,
+                              std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
+                              std::string& perfProfile, size_t graphIndex = 0);
     bool ModelInference(std::string model_name, std::string proc_name, std::string share_memory_name,
                         std::vector<uint8_t*>& inputBuffers, std::vector<size_t>& inputSize,
                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
