@@ -596,7 +596,8 @@ export function activate(api) {
             h("div", { style: actionBar, "data-testid": "qpm-sr-actions" }, [
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
-                : null,
+                : // Before a check nothing is pending: Cancel just closes the window.
+                  h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-close", onClick: () => api.closePanel() }, tr("取消", "Cancel")),
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-confirm", onClick: confirm }, tr("确认提交到 QSC", "Confirm and submit to QSC"))
                 : h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
