@@ -701,18 +701,27 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
   auto returnStatus   = StatusCode::SUCCESS;
   size_t elementCount = datautil::calculateElementCount(dims);
 
-  if(!(*out)) {  // zw: If (*out != nullptr), *out point to share memory, don't need to allocate buffer.
-    returnStatus = allocateBuffer<float>(out, elementCount);
+  // zw: If (*out != nullptr), *out points to a caller-provided buffer (share memory or an output
+  // pool block), so we must neither allocate nor free it.
+  // The buffer is fully overwritten by the conversion below (every supported branch writes all
+  // 'elementCount' floats, every other branch fails), so allocate without zero-filling when the
+  // caller did not supply a buffer: zero-filling would touch every page of a possibly huge
+  // (tens of MB) logits/KV tensor a second time.
+  float* localBuf = nullptr;
+  if (nullptr == *out) {
+    // nosemgrep: reusable-workflows.semgrep_rules.uninit.heap.must
+    localBuf = static_cast<float*>(malloc((elementCount ? elementCount : 1) * sizeof(float)));
+    if (nullptr == localBuf) {
+      QNN_ERROR("failure in allocateBuffer<float>");
+      return StatusCode::FAILURE;
+    }
+    *out = localBuf;
   }
-
-  if (StatusCode::SUCCESS != returnStatus) {
-    QNN_ERROR("failure in allocateBuffer<float>");
-    return returnStatus;
-  }
+  float* const dst = *out;
   switch (QNN_TENSOR_GET_DATA_TYPE(tensor)) {
     case QNN_DATATYPE_FLOAT_16:     // zw. Enabling fp16 execution
       if (!datautil::floatNToFloat32(
-              *out, reinterpret_cast<uint8_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data), elementCount, 16)) {
+              dst, reinterpret_cast<uint8_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data), elementCount, 16)) {
         QNN_ERROR("failure in aiswutility::floatNToFloat32");
         returnStatus = StatusCode::FAILURE;
       }
@@ -721,7 +730,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_UFIXED_POINT_8:
       if (datautil::StatusCode::SUCCESS !=
           datautil::tfNToFloat<uint8_t>(
-              *out,
+              dst,
               reinterpret_cast<uint8_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               QNN_TENSOR_GET_QUANT_PARAMS(tensor).scaleOffsetEncoding.offset,
               QNN_TENSOR_GET_QUANT_PARAMS(tensor).scaleOffsetEncoding.scale,
@@ -734,7 +743,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_UFIXED_POINT_16:
       if (datautil::StatusCode::SUCCESS !=
           datautil::tfNToFloat<uint16_t>(
-              *out,
+              dst,
               reinterpret_cast<uint16_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               QNN_TENSOR_GET_QUANT_PARAMS(tensor).scaleOffsetEncoding.offset,
               QNN_TENSOR_GET_QUANT_PARAMS(tensor).scaleOffsetEncoding.scale,
@@ -747,7 +756,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_UINT_8:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<uint8_t>(
-              *out,
+              dst,
               reinterpret_cast<uint8_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<uint8_t>");
@@ -758,7 +767,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_UINT_16:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<uint16_t>(
-              *out,
+              dst,
               reinterpret_cast<uint16_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<uint16_t>");
@@ -769,7 +778,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_UINT_32:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<uint32_t>(
-              *out,
+              dst,
               reinterpret_cast<uint32_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<uint32_t>");
@@ -780,7 +789,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_UINT_64:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<uint64_t>(
-              *out,
+              dst,
               reinterpret_cast<uint64_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<uint64_t>");
@@ -791,7 +800,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_INT_8:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<int8_t>(
-              *out,
+              dst,
               reinterpret_cast<int8_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<int8_t>");
@@ -802,7 +811,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_INT_16:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<int16_t>(
-              *out,
+              dst,
               reinterpret_cast<int16_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<int16_t>");
@@ -813,7 +822,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_INT_32:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<int32_t>(
-              *out,
+              dst,
               reinterpret_cast<int32_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<int32_t>");
@@ -824,7 +833,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_INT_64:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<int64_t>(
-              *out,
+              dst,
               reinterpret_cast<int64_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<int64_t>");
@@ -835,7 +844,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     case QNN_DATATYPE_BOOL_8:
       if (datautil::StatusCode::SUCCESS !=
           datautil::castToFloat<uint8_t>(
-              *out,
+              dst,
               reinterpret_cast<uint8_t*>(QNN_TENSOR_GET_CLIENT_BUF(tensor).data),
               elementCount)) {
         QNN_ERROR("failure in castToFloat<bool>");
@@ -849,9 +858,10 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
       break;
   }
   if (StatusCode::SUCCESS != returnStatus) {
-    QNN_DEBUG("freeing *out");
-    if (*out != nullptr) {
-      free(*out);
+    // Only release what we allocated; a caller-provided buffer stays owned by the caller.
+    if (nullptr != localBuf) {
+      QNN_DEBUG("freeing *out");
+      free(localBuf);
       *out = nullptr;
     }
   }

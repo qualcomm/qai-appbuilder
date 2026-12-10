@@ -28,6 +28,47 @@ extern "C" LIBAPPBUILDER_API void QNN_WAR(const char* fmt, ...);
 extern "C" LIBAPPBUILDER_API void QNN_INF(const char* fmt, ...);
 extern "C" LIBAPPBUILDER_API void QNN_VEB(const char* fmt, ...);
 extern "C" LIBAPPBUILDER_API void QNN_DBG(const char* fmt, ...);
+
+/////////////////////////////////////////////////////////////////////////////
+/// Output buffer pool (used by ModelInferencePooled()).
+///
+/// Large output buffers returned by inference are malloc'd, filled and later free()'d by the
+/// consumer. For tens-of-MB outputs the OS page-fault / decommit cost of that cycle is a
+/// significant part of the post-execute time, so blocks can be recycled instead.
+///
+/// Who uses it:
+///   - The Python API (QNNContext.Inference() -> appbuilder.model_inference()) uses the pool
+///     BY DEFAULT. C++ callers of LibAppBuilder::ModelInference() are unaffected (plain malloc,
+///     caller free()s); only ModelInferencePooled() / QNN_OutputPoolAlloc() opt in.
+///
+/// Memory cost: up to the idle limit (default 256 MB) of released output blocks may stay
+/// allocated in the process for reuse after the arrays are gone. Only blocks >= 256 KB are pooled.
+/// Idle blocks are released by QNN_OutputPoolTrim(), when the limit is lowered, and whenever a
+/// model is destroyed.
+///
+/// Configuration:
+///   - env QAI_APPBUILDER_OUTPUT_POOL_MB, read once on first use (default 256, 0 = disabled,
+///     clamped to 65536 MB);
+///   - QNN_OutputPoolSetLimitMB() at runtime (Python: OutputPool.SetLimitMB()).
+///
+/// Ownership rules:
+///   - Return buffers from ModelInferencePooled() / QNN_OutputPoolAlloc() with
+///     QNN_OutputPoolRelease() so they can be recycled.
+///   - Pool blocks are plain malloc() memory, so direct free() is memory-safe as well; it only
+///     skips recycling (QNN_OutputPoolRelease() validates the block size before recycling a
+///     tracked address, so a stale entry left by free() can never cause an over-sized reuse).
+///   - QNN_OutputPoolRelease() also accepts any other malloc'd pointer (it simply frees it).
+///   - Never release the same pointer twice, by either function.
+/////////////////////////////////////////////////////////////////////////////
+extern "C" LIBAPPBUILDER_API void*  QNN_OutputPoolAlloc(size_t size);
+extern "C" LIBAPPBUILDER_API void   QNN_OutputPoolRelease(void* ptr);
+extern "C" LIBAPPBUILDER_API void   QNN_OutputPoolTrim();
+// Set the idle-size limit in MB (0 disables pooling; idle blocks above the new limit are freed).
+// Returns the previous limit in MB.
+extern "C" LIBAPPBUILDER_API size_t QNN_OutputPoolSetLimitMB(size_t mb);
+extern "C" LIBAPPBUILDER_API size_t QNN_OutputPoolGetLimitMB();
+// Bytes currently held idle by the pool (allocated, not owned by any caller).
+extern "C" LIBAPPBUILDER_API size_t QNN_OutputPoolGetIdleBytes();
 extern "C" LIBAPPBUILDER_API bool SetLogLevel(int32_t log_level, const std::string log_path = "None");
 extern "C" LIBAPPBUILDER_API bool SetProfilingLevel(int32_t profiling_level);
 extern "C" LIBAPPBUILDER_API bool SetPerfProfileGlobal(const std::string& perf_profile);
@@ -69,6 +110,12 @@ public:
     bool ModelInference(std::string model_name, std::vector<uint8_t*>& inputBuffers, 
                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
                         std::string& perfProfile, size_t graphIndex = 0, size_t share_memory_size = 0);
+    // Same as the local ModelInference() above, but output buffers are taken from the output
+    // buffer pool. Hand every returned buffer back with QNN_OutputPoolRelease() so it can be
+    // recycled (free() is safe too, but defeats the pool). On failure no buffers are returned.
+    bool ModelInferencePooled(std::string model_name, std::vector<uint8_t*>& inputBuffers,
+                              std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
+                              std::string& perfProfile, size_t graphIndex = 0);
     bool ModelInference(std::string model_name, std::string proc_name, std::string share_memory_name,
                         std::vector<uint8_t*>& inputBuffers, std::vector<size_t>& inputSize,
                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,

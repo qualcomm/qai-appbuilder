@@ -403,13 +403,29 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
     // other Python threads can run concurrently. All arguments are raw C++
     // pointers/vectors extracted above; no py:: objects are accessed until the
     // output construction below.
+    // Ensure every pooled buffer in outputBuffers is released on ANY exit that happens before its
+    // py::capsule takes ownership (once wrapped in a capsule, the slot is nulled out): an early
+    // return on failure, or an exception (including std::bad_alloc escaping the inference call).
+    // Declared before the inference call so that no return path can bypass it. It is destroyed
+    // after 'release' below, i.e. with the GIL held (QNN_OutputPoolRelease() does not need it).
+    struct PooledOutputsGuard {
+        std::vector<uint8_t*>& bufs;
+        ~PooledOutputsGuard() {
+            for (uint8_t* p : bufs) {
+                if (p) QNN_OutputPoolRelease(p);
+            }
+        }
+    } pooledGuard{outputBuffers};
+
     bool inference_ok;
     {
         py::gil_scoped_release release;
-        inference_ok = g_LibAppBuilder.ModelInference(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
+        // Output buffers come from the output buffer pool; they are handed back to it by the
+        // capsule deleter below once NumPy drops the array (see QNN_OutputPoolAlloc()).
+        inference_ok = g_LibAppBuilder.ModelInferencePooled(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
     }
     if (!inference_ok) {
-        return {};
+        return {};  // pooledGuard releases anything a failed call may have left behind
     }
 
     //QNN_INF("inference::inference output vector length: %d\n", outputBuffers.size());
@@ -446,11 +462,13 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
 
         // https://github.com/pybind/pybind11/issues/1042#issuecomment-325941022
         // Avoid memory copy for saving time. 'py::capsule' for freeing the memory.
-        py::capsule free_data(outputBuffers[i], [](void* f) {free(f);});
+        uint8_t* rawBuf = outputBuffers[i];
+        py::capsule free_data(rawBuf, [](void* f) {QNN_OutputPoolRelease(f);});
+        outputBuffers[i] = nullptr;  // ownership transferred to free_data capsule
         py::array result(dt,
                         { static_cast<py::ssize_t>(elemCount) },
                         { static_cast<py::ssize_t>(dt.itemsize()) },
-                        outputBuffers[i],
+                        rawBuf,
                         free_data);
 
         // If user requests float output, cast to float32 before returning.

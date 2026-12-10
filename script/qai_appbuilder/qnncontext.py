@@ -659,6 +659,50 @@ class PerfProfile:
             print(f"[WARN] Failed to release perf profile: {e}")
 
 
+class OutputPool:
+    """
+    Control the output buffer pool used by ``QNNContext.Inference()``.
+
+    Output arrays of 256 KB or more are taken from a process-wide pool. When an array is
+    garbage-collected its memory goes back to the pool instead of to the OS, so the next
+    inference does not pay the page-fault cost again (this matters for large outputs such as LLM
+    logits). The trade-off: up to ``GetLimitMB()`` MB (default 256) of released output memory can
+    stay allocated in the process after the arrays are gone.
+
+    - The pool is enabled by default. Set the environment variable
+      ``QAI_APPBUILDER_OUTPUT_POOL_MB`` before the first inference (``0`` disables it), or call
+      ``SetLimitMB()`` at runtime.
+    - Idle memory is also released whenever a model is destroyed.
+    - ``QNNContextProc`` (separate-process models) does not use the pool.
+    """
+
+    @staticmethod
+    def Trim():
+        """Free all idle pool memory now (arrays still in use are not affected)."""
+        appbuilder.output_pool_trim()
+
+    @staticmethod
+    def SetLimitMB(mb):
+        """
+        Set the maximum idle pool size in MB; 0 disables pooling. Idle memory above the new limit
+        is freed immediately. Returns the previous limit in MB.
+        """
+        mb = int(mb)
+        if mb < 0:
+            raise ValueError("OutputPool.SetLimitMB: mb must be >= 0")
+        return appbuilder.output_pool_set_limit_mb(mb)
+
+    @staticmethod
+    def GetLimitMB():
+        """Return the maximum idle pool size in MB."""
+        return appbuilder.output_pool_get_limit_mb()
+
+    @staticmethod
+    def GetIdleBytes():
+        """Return the number of bytes currently held idle by the pool."""
+        return appbuilder.output_pool_get_idle_bytes()
+
+
 class QNNConfig:
     """Config QNN SDK libraries path, runtime(CPU/HTP/GPU), log level, and profiling level.
 

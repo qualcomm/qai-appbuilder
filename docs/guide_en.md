@@ -468,6 +468,18 @@ def Inference(
 
 💡 **Tip**: It is not recommended to use the perf_profile parameter. It is recommended to use PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST) and PerfProfile.RelPerfProfileGlobal() in pairs to set the NPU to high performance mode.
 
+💡 **Output memory pool**: output arrays of 256 KB or more returned by `Inference()` come from a process-wide buffer pool. When an array is garbage-collected, its memory is kept for reuse instead of being returned to the OS, which speeds up models with large outputs (e.g. LLM logits). As a trade-off, up to 256 MB (default) of released output memory may stay allocated in the process. It is freed when a model is destroyed, or on demand:
+
+```python
+from qai_appbuilder import OutputPool
+
+OutputPool.Trim()            # free all idle pool memory now
+OutputPool.SetLimitMB(64)    # cap the idle pool at 64 MB (0 disables the pool); returns the old limit
+OutputPool.GetIdleBytes()    # bytes currently kept idle by the pool
+```
+
+The limit can also be set with the environment variable `QAI_APPBUILDER_OUTPUT_POOL_MB` before the first inference (`0` disables the pool). `QNNContextProc` does not use the pool.
+
 ##### Model Information Query Methods
 
 ```python
