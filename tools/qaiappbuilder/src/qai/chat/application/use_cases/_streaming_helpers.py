@@ -236,7 +236,21 @@ def rebuild_history_wire_messages(
 
         # Tool-call round: blank the internal sentinel so it never reaches the
         # model as text; keep any real lead-in text.
-        content = "" if text == _TOOL_CALLS_CONTENT_SENTINEL else text
+        content: str | None = (
+            "" if text == _TOOL_CALLS_CONTENT_SENTINEL else text
+        )
+        # Cards persisted since ``tool_call_id`` was added replay the exact
+        # bytes the model was sent in-turn (provider id, ``None`` content when
+        # there was no lead-in, the raw empty tool output) so the provider's
+        # prefix cache survives into the next user turn. Older cards lack the
+        # key and keep the legacy shape below -- an upgrade never rewrites the
+        # bytes of history that is already cached.
+        _replay_live_wire = any(
+            isinstance(_tc, dict) and _tc.get("tool_call_id")
+            for _tc in tool_calls
+        )
+        if _replay_live_wire and not content:
+            content = None
         _diag_rounds_with_tool_calls += 1
         wire_calls: list[dict[str, Any]] = []
         tool_replies: list[dict[str, Any]] = []
@@ -244,7 +258,8 @@ def rebuild_history_wire_messages(
             if not isinstance(tc, dict):
                 continue
             call_id = (
-                tc.get("id")
+                (tc.get("tool_call_id") if _replay_live_wire else None)
+                or tc.get("id")
                 or tc.get("tool_call_id")
                 or f"call_{i}"
             )
@@ -310,6 +325,9 @@ def rebuild_history_wire_messages(
             if _sig:
                 _wire_call["thought_signature"] = _sig
             wire_calls.append(_wire_call)
+            _wire_output = tc.get("wire_output") if _replay_live_wire else None
+            if isinstance(_wire_output, str):
+                output = _wire_output
             tool_replies.append(
                 {
                     "role": "tool",
@@ -333,7 +351,7 @@ def rebuild_history_wire_messages(
             # an ``output`` so all were skipped above) → flat entry, still
             # blanking the sentinel. Never leaves an ``assistant.tool_calls``
             # without a 1:1 set of ``role:tool`` replies.
-            out.append({"role": role, "content": content})
+            out.append({"role": role, "content": content or ""})
     # CROSS-TURN-HISTORY-DIAG: emit ONE summary per rebuild. ``dropped_total>0``
     # is the smoking gun for "main agent forgot a prior tool call". When the
     # dropped list contains "agent" (``dropped_agent>0``) the root cause is the
@@ -843,6 +861,18 @@ def build_tool_call_message(
             "ts": _real_ts
             if _real_ts is not None
             else base_ms - (n_tools - 1 - idx),
+            # The id this call carried on the wire when it was first sent
+            # (provider ``tool_call_id``, else the ``fu_<frame_id>`` the live
+            # loop synthesises -- ``_append_tool_round``). The NEXT user turn
+            # rebuilds history from these cards; replaying this exact id keeps
+            # the rebuilt bytes equal to what the provider already cached.
+            # Cards persisted before this key existed lack it and rebuild
+            # exactly as before (see ``rebuild_history_wire_messages``).
+            "tool_call_id": (
+                tc_id
+                if isinstance(tc_id, str) and tc_id
+                else f"fu_{tc_f.frame_id}"
+            ),
         }
         # Pair: prefer id match. Positional fallback applies ONLY to calls
         # that never carried an id (older / non-streaming emitters) — a call
@@ -872,6 +902,10 @@ def build_tool_call_message(
                 result_text is None
                 or (isinstance(result_text, str) and result_text == "")
             ):
+                # The wire the model was sent carried the empty string, not
+                # the display placeholder; keep it so the next-turn rebuild
+                # can replay the same bytes.
+                entry["wire_output"] = ""
                 result_text = "(no output)"
             entry["output"] = result_text
             entry["status"] = "error" if is_error else "done"
