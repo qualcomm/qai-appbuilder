@@ -545,7 +545,7 @@ async function run(a: ExtensionUiAction): Promise<void> {
 .ext-panel-header {
   display: flex; align-items: center; gap: var(--space-2); margin-bottom: 0;
   padding-bottom: var(--space-3); border-bottom: 1px solid var(--border);
-  position: sticky; top: calc(-1 * var(--space-4)); z-index: 2;
+  position: sticky; top: 0; z-index: 2;
   margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
   padding: var(--space-4) var(--space-4) var(--space-3);
   background: var(--bg-secondary);

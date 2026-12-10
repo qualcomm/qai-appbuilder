@@ -468,13 +468,13 @@ export function activate(api) {
         // always in reach (the dialog scrolls, not this bar).
         const actionBar = {
           position: "sticky",
-          bottom: "calc(-1 * var(--space-4))",
+          bottom: 0,
           zIndex: 1,
           display: "flex",
           flexWrap: "wrap",
           gap: "var(--space-2)",
           justifyContent: "flex-end",
-          margin: "0 calc(-1 * var(--space-4))",
+          margin: "0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4))",
           padding: "var(--space-3) var(--space-4)",
           background: "var(--bg-secondary)",
           borderTop: "1px solid var(--border)",
