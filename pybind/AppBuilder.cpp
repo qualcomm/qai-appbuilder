@@ -151,10 +151,11 @@ QNNContext::InferenceAsync(const ShareMemory& share_memory, const std::vector<py
     std::vector<py::array> keepAlive;
     const bool floatMode = isFloat32Request(input_data_type);
 
-    // NATIVE mode: model input metadata (cached per model/proc) to validate input dtype/size.
-    NativeInputMeta inMeta;
+    // NATIVE mode: model input metadata (cached per model/proc) to validate input dtype/size. The Svc
+    // metadata describes graph 0 only, so the inputs of other graphs are not validated.
+    NativeInputMetaPtr inMeta = noInputMeta();
     if (!floatMode) {
-        inMeta = getNativeInputMeta_P(m_model_name, m_proc_name);
+        inMeta = getProcInputMeta(m_model_name, m_proc_name, graphIndex);
     }
 
     for (auto i = 0; i < (int)input.size(); i++) {
@@ -167,7 +168,7 @@ QNNContext::InferenceAsync(const ShareMemory& share_memory, const std::vector<py
         } else {
             py::array carr = py::array::ensure(input[i], py::array::c_style);
             if (!carr) throw std::runtime_error("Failed to ensure contiguous input array");
-            validateNativeInput(m_model_name, static_cast<size_t>(i), carr, inMeta.dtypes, inMeta.shapes);
+            validateNativeInput(m_model_name, static_cast<size_t>(i), carr, inMeta->dtypes, inMeta->shapes);
             py::buffer_info buf = carr.request();
             keepAlive.push_back(carr);
             inputBuffers.push_back(reinterpret_cast<uint8_t*>(buf.ptr));

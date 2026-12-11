@@ -487,7 +487,7 @@ OutputPool.GetIdleBytes()    # 当前池中空闲保留的字节数
 - `QNNContextProc`：共享内存中的输入在服务进程中仍会拷贝；无需转换的输出由 QNN 写入服务进程的缓冲区，然后像以前一样拷贝到共享内存。
 - 设置环境变量 `QAI_APPBUILDER_ZERO_COPY_IO=0` 可关闭该功能。该变量只在进程首次推理时读取一次（对 `QNNContextProc` 而言是服务进程），因此需在此之前设置，之后再修改不会生效。
 
-在 FLOAT 模式（默认的 `input_data_type`）下，每个输入的元素个数不能少于模型张量的元素个数（见 `getInputShapes()`）：元素更少会抛出 `ValueError`，元素更多会给出 `RuntimeWarning`，并且只使用前面的元素。
+在 FLOAT 模式（默认的 `input_data_type`）下，每个输入的元素个数不能少于模型张量的元素个数（见 `getInputShapes()`）：元素更少会抛出 `ValueError`，元素更多会给出 `RuntimeWarning`，并且只使用前面的元素。对于 `QNNContextProc`，服务进程只会返回图 0 的输入元数据，因此仅当 `graphIndex` 为 0 时才会检查输入（其他图的输入不做检查，FLOAT 和 NATIVE 模式均如此）。
 
 ##### 模型信息查询方法
 

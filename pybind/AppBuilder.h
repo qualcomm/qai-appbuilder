@@ -308,83 +308,116 @@ static inline void validateFloatInput(const std::string& model_name, size_t inpu
 }
 
 // ---------------------------------------------------------------------------
-// Helper: NATIVE input metadata for the multi-process (proc) path.
-// getInputDataType/getInputShapes(model, proc) are IPC round-trips to the Svc process, so cache the
-// result per (model_name, proc_name). Static per-model metadata, safe to cache for the context
-// lifetime; an entry is dropped when that model/proc pair is destroyed (see destroy_P).
-// Called with the GIL held (same as the existing proc getters); the GIL serializes cache access.
-// Returned by value so callers never hold a reference into the map.
+// Input metadata (dtypes + shapes) used to validate the inputs of every inference.
+//
+// The metadata is static per model, so it is fetched once and cached; the cache hands out a
+// shared_ptr<const NativeInputMeta>. A per-inference lookup therefore costs two hash lookups and one
+// reference-count increment: no vector<string> / vector<vector<size_t>> copy and no key string is
+// built (models with dozens of inputs, e.g. KV-cache models, would otherwise pay dozens of small
+// allocations on every call). The shared_ptr also keeps the entry alive for the duration of a call
+// even if the model is destroyed meanwhile (e.g. from a warning hook that runs Python code while the
+// inputs are validated), so callers never hold a dangling reference into the cache.
+//
+// Both caches are only accessed with the GIL held; the GIL serializes access.
 // ---------------------------------------------------------------------------
 struct NativeInputMeta {
     std::vector<std::string> dtypes;
     std::vector<std::vector<size_t>> shapes;
 };
+using NativeInputMetaPtr = std::shared_ptr<const NativeInputMeta>;
 
-static std::unordered_map<std::string, NativeInputMeta> g_nativeInputMetaCache;
-
-static inline std::string nativeInputMetaKey(const std::string& model_name, const std::string& proc_name) {
-    return model_name + '\x1f' + proc_name;
+// True when both lists are present and describe the same number of inputs. Incomplete metadata is
+// never cached; the validation helpers then skip validation for that call.
+static inline bool isCompleteInputMeta(const NativeInputMeta& meta) {
+    return !meta.dtypes.empty() && meta.dtypes.size() == meta.shapes.size();
 }
 
-static inline NativeInputMeta getNativeInputMeta_P(const std::string& model_name, const std::string& proc_name) {
-    const std::string key = nativeInputMetaKey(model_name, proc_name);
-    auto it = g_nativeInputMetaCache.find(key);
-    if (it != g_nativeInputMetaCache.end()) {
-        return it->second;
+// An empty metadata object: every validation helper skips validation when given this.
+static inline const NativeInputMetaPtr& noInputMeta() {
+    static const NativeInputMetaPtr none = std::make_shared<const NativeInputMeta>();
+    return none;
+}
+
+// ---------------------------------------------------------------------------
+// Helper: input metadata for the multi-process (proc) path.
+// getInputDataType/getInputShapes(model, proc) are IPC round-trips to the Svc process, so cache the
+// result per (model_name, proc_name). An entry is dropped when that model/proc pair is created or
+// destroyed (see dropNativeInputMeta_P).
+//
+// NOTE: the Svc 'getModelInfo' command has no graph index, so the Svc side always answers for graph 0
+// (the same limitation applies to getInputShapes()/getOutputShapes() of a QNNContextProc). Use
+// getProcInputMeta() below, which makes sure these graph-0 data are never applied to another graph.
+// ---------------------------------------------------------------------------
+static std::unordered_map<std::string, std::unordered_map<std::string, NativeInputMetaPtr>> g_nativeInputMetaCache;
+
+static inline NativeInputMetaPtr getNativeInputMeta_P(const std::string& model_name, const std::string& proc_name) {
+    auto modelIt = g_nativeInputMetaCache.find(model_name);
+    if (modelIt != g_nativeInputMetaCache.end()) {
+        auto procIt = modelIt->second.find(proc_name);
+        if (procIt != modelIt->second.end()) {
+            return procIt->second;
+        }
     }
-    NativeInputMeta meta;
-    meta.dtypes = g_LibAppBuilder.getInputDataType(model_name, proc_name);
-    meta.shapes = g_LibAppBuilder.getInputShapes(model_name, proc_name);
-    if (!meta.dtypes.empty() && meta.dtypes.size() == meta.shapes.size()) {
-        g_nativeInputMetaCache[key] = meta;
+    auto meta = std::make_shared<NativeInputMeta>();
+    meta->dtypes = g_LibAppBuilder.getInputDataType(model_name, proc_name);
+    meta->shapes = g_LibAppBuilder.getInputShapes(model_name, proc_name);
+    if (isCompleteInputMeta(*meta)) {
+        g_nativeInputMetaCache[model_name][proc_name] = meta;
     }
-    // Incomplete metadata is not cached; validateNativeInput() then skips validation.
     return meta;
 }
 
+// Input metadata to validate the inputs of a graph of a model that runs in a service process.
+// Only graph 0 is described by the Svc metadata (see above): for any other graph the inputs are not
+// validated (as if the metadata were unavailable) instead of being compared with the wrong graph's
+// tensors, which would raise a bogus ValueError for a smaller graph-0 tensor or give a bogus
+// RuntimeWarning for a larger one.
+static inline NativeInputMetaPtr getProcInputMeta(const std::string& model_name, const std::string& proc_name,
+                                                  size_t graphIndex) {
+    if (graphIndex != 0) {
+        return noInputMeta();
+    }
+    return getNativeInputMeta_P(model_name, proc_name);
+}
+
 static inline void dropNativeInputMeta_P(const std::string& model_name, const std::string& proc_name) {
-    g_nativeInputMetaCache.erase(nativeInputMetaKey(model_name, proc_name));
+    auto modelIt = g_nativeInputMetaCache.find(model_name);
+    if (modelIt == g_nativeInputMetaCache.end()) {
+        return;
+    }
+    modelIt->second.erase(proc_name);
+    if (modelIt->second.empty()) {
+        g_nativeInputMetaCache.erase(modelIt);
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Helper: input metadata (dtypes + shapes) for the in-process (QNNContext) path, used to validate
-// the inputs of every inference. Static per-model metadata, so it is fetched once per
-// (model_name, graphIndex) instead of on every call (each fetch takes the model out of the registry
-// and puts it back). Entries of a model are dropped when it is initialized or destroyed.
-// Called with the GIL held; the GIL serializes cache access. Returned by value.
+// Helper: input metadata for the in-process (QNNContext) path, fetched once per (model_name,
+// graphIndex) instead of on every call (each fetch takes the model out of the registry and puts it
+// back). All entries of a model are dropped when it is initialized or destroyed.
 // ---------------------------------------------------------------------------
-static std::unordered_map<std::string, NativeInputMeta> g_inputMetaCache;
+static std::unordered_map<std::string, std::unordered_map<size_t, NativeInputMetaPtr>> g_inputMetaCache;
 
-static inline std::string inputMetaKey(const std::string& model_name, size_t graphIndex) {
-    return model_name + '\x1f' + std::to_string(graphIndex);
-}
-
-static inline NativeInputMeta getInputMeta(const std::string& model_name, size_t graphIndex) {
-    const std::string key = inputMetaKey(model_name, graphIndex);
-    auto it = g_inputMetaCache.find(key);
-    if (it != g_inputMetaCache.end()) {
-        return it->second;
+static inline NativeInputMetaPtr getInputMeta(const std::string& model_name, size_t graphIndex) {
+    auto modelIt = g_inputMetaCache.find(model_name);
+    if (modelIt != g_inputMetaCache.end()) {
+        auto graphIt = modelIt->second.find(graphIndex);
+        if (graphIt != modelIt->second.end()) {
+            return graphIt->second;
+        }
     }
-    NativeInputMeta meta;
-    meta.dtypes = g_LibAppBuilder.getInputDataType(model_name, graphIndex);
-    meta.shapes = g_LibAppBuilder.getInputShapes(model_name, graphIndex);
-    if (!meta.dtypes.empty() && meta.dtypes.size() == meta.shapes.size()) {
-        g_inputMetaCache[key] = meta;
+    auto meta = std::make_shared<NativeInputMeta>();
+    meta->dtypes = g_LibAppBuilder.getInputDataType(model_name, graphIndex);
+    meta->shapes = g_LibAppBuilder.getInputShapes(model_name, graphIndex);
+    if (isCompleteInputMeta(*meta)) {
+        g_inputMetaCache[model_name][graphIndex] = meta;
     }
-    // Incomplete metadata (e.g. the model is busy in another thread) is not cached; the validation
-    // helpers then skip validation for this call.
+    // Incomplete metadata (e.g. the model is busy in another thread) is not cached.
     return meta;
 }
 
 static inline void dropInputMeta(const std::string& model_name) {
-    const std::string prefix = model_name + '\x1f';
-    for (auto it = g_inputMetaCache.begin(); it != g_inputMetaCache.end();) {
-        if (it->first.compare(0, prefix.size(), prefix) == 0) {
-            it = g_inputMetaCache.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    g_inputMetaCache.erase(model_name);
 }
 
 ModelInfo_t getModelInfo_P(std::string model_name, std::string proc_name,
@@ -468,11 +501,11 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
     //QNN_INF("inference input vector length: %d\n", input.size());
 
     // Model input metadata (cached per model/graph) to validate the input sizes (and NATIVE dtypes).
-    const NativeInputMeta inMeta = getInputMeta(model_name, graphIndex);
+    const NativeInputMetaPtr inMeta = getInputMeta(model_name, graphIndex);
 
     for (auto i = 0; i < input.size(); i++) {
         if (floatMode) {
-            validateFloatInput(model_name, static_cast<size_t>(i), input[i], inMeta.shapes);
+            validateFloatInput(model_name, static_cast<size_t>(i), input[i], inMeta->shapes);
             // Fast path: a contiguous float32 array is handed to QNN in place. 'input' keeps it alive.
             if (uint8_t* direct = float32ContiguousData(input[i])) {
                 inputBuffers.push_back(direct);
@@ -489,7 +522,7 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
             if (!carr) {
                 throw std::runtime_error("Failed to ensure contiguous input array for model: " + model_name);
             }
-            validateNativeInput(model_name, static_cast<size_t>(i), carr, inMeta.dtypes, inMeta.shapes);
+            validateNativeInput(model_name, static_cast<size_t>(i), carr, inMeta->dtypes, inMeta->shapes);
             py::buffer_info buf = carr.request();
             keepAlive.push_back(carr);
             inputBuffers.push_back(reinterpret_cast<uint8_t*>(buf.ptr));
@@ -597,11 +630,12 @@ std::vector<py::array> inference_P(std::string model_name, std::string proc_name
     const bool floatOutMode = isFloat32Request(output_data_type);
 
     // Model input metadata (cached per model/proc) to validate the input sizes (and NATIVE dtypes).
-    const NativeInputMeta inMeta = getNativeInputMeta_P(model_name, proc_name);
+    // The Svc metadata describes graph 0 only, so the inputs of other graphs are not validated.
+    const NativeInputMetaPtr inMeta = getProcInputMeta(model_name, proc_name, graphIndex);
 
     for (auto i = 0; i < input.size(); i++) {
         if (floatMode) {
-            validateFloatInput(model_name, static_cast<size_t>(i), input[i], inMeta.shapes);
+            validateFloatInput(model_name, static_cast<size_t>(i), input[i], inMeta->shapes);
             py::array_t<float, py::array::c_style | py::array::forcecast> farr(input[i]);
             py::buffer_info buf = farr.request();
             keepAlive.push_back(py::array(farr));
@@ -614,7 +648,7 @@ std::vector<py::array> inference_P(std::string model_name, std::string proc_name
             if (!carr) {
                 throw std::runtime_error("Failed to ensure contiguous input array for model: " + model_name);
             }
-            validateNativeInput(model_name, static_cast<size_t>(i), carr, inMeta.dtypes, inMeta.shapes);
+            validateNativeInput(model_name, static_cast<size_t>(i), carr, inMeta->dtypes, inMeta->shapes);
             py::buffer_info buf = carr.request();
             keepAlive.push_back(carr);
             inputBuffers.push_back(reinterpret_cast<uint8_t*>(buf.ptr));

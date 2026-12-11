@@ -486,7 +486,7 @@ The limit can also be set with the environment variable `QAI_APPBUILDER_OUTPUT_P
 - `QNNContextProc`: the inputs in shared memory are still copied in the service process; outputs that need no conversion are written by QNN into a buffer of the service process and then copied into shared memory as before.
 - Set the environment variable `QAI_APPBUILDER_ZERO_COPY_IO=0` to turn it off. The variable is read once, at the first inference of the process (for `QNNContextProc`, of the service process), so set it before that; changing it later has no effect.
 
-In FLOAT mode (the default `input_data_type`), every input must have at least as many elements as the model tensor (see `getInputShapes()`): a smaller array raises `ValueError`, a larger one gives a `RuntimeWarning` and only its first elements are used.
+In FLOAT mode (the default `input_data_type`), every input must have at least as many elements as the model tensor (see `getInputShapes()`): a smaller array raises `ValueError`, a larger one gives a `RuntimeWarning` and only its first elements are used. For `QNNContextProc` the service process only reports the input metadata of graph 0, so the inputs are checked only when `graphIndex` is 0 (inputs of other graphs are not validated, neither in FLOAT nor in NATIVE mode).
 
 ##### Model Information Query Methods
 
