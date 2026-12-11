@@ -219,8 +219,8 @@ def _detect_shell_type(command: str) -> str:
 
     The POSIX arm runs FIRST and deliberately precedes rule 3 (``$VAR`` →
     PowerShell): a heredoc body legitimately contains ``$HOME``, and routing
-    that to PowerShell truncates the payload.  It is also gated on a RUNNABLE
-    PortableGit shell — ``auto`` is an IMPLICIT choice, so when no ``sh`` can
+    that to PowerShell truncates the payload.  It is also gated on a usable
+    Git Bash — ``auto`` is an IMPLICIT choice, so when no ``sh`` can
     be spawned we fall through to the previous cmd/PowerShell verdict rather
     than turning a command that used to run into a hard ``ToolError``.  An
     EXPLICIT ``shell='sh'`` still raises in :func:`_select_shell`, because
@@ -232,7 +232,7 @@ def _detect_shell_type(command: str) -> str:
     #     with ``'import' is not recognized`` and ``Unable to initialize device PRN`` (2026-12-07).
     if _PS_HERESTRING_PATTERN.search(cmd):
         return "powershell"
-    # 0. POSIX-only syntax → sh, provided a runnable PortableGit shell exists.
+    # 0. POSIX-only syntax → sh, provided a Git Bash exists.
     if _uses_posix_syntax(cmd) and _resolve_portable_git_shell("sh") is not None:
         return "sh"
     # 1. Starts with the call operator ``& `` — definitive PowerShell.
@@ -458,16 +458,11 @@ def _pe_machine(path: Path) -> int | None:
     return _git_shell.pe_machine(path)
 
 
-def _current_pe_machine() -> int | None:
-    """PE ``Machine`` matching the current process (shared impl)."""
-    return _git_shell.current_pe_machine()
-
-
 def _resolve_portable_git_shell(shell_name: str) -> str | None:
     r"""Resolve the absolute path of a Git ``sh.exe`` / ``bash.exe``, or None.
 
     Thin wrapper over :func:`qai.platform.process.git_shell.resolve_git_shell`
-    (shared with the chat-streaming exec path and ``background_process``).
+    (shared with ``background_process``).
     Looks for the system Git for Windows (registry ``InstallPath`` /
     ``Program Files\Git``, ``bin\`` wrapper only). The name is kept because
     callers and tests patch it.
@@ -591,12 +586,11 @@ def _select_shell(
     Callers that cannot pass *tmp_paths_out* can recover the path from the
     argv (``argv[argv.index("-File") + 1]``) instead.
 
-    ``sh`` / ``bash`` on Windows are resolved to a USABLE PortableGit shell
-    (arch-matching front-end AND backend, see :func:`_resolve_portable_git_shell`);
-    when no runnable shell exists (PortableGit missing, or its MSYS backend is a
-    non-matching architecture such as x86-64 on an ARM64 host without x64
-    emulation) a friendly :class:`ToolError` is raised — steering the model to
-    ``cmd`` / ``powershell`` — rather than spawning a child that crashes with
+    ``sh`` / ``bash`` on Windows are resolved to the system Git for Windows'
+    ``bin/{sh,bash}.exe`` (see :func:`_resolve_portable_git_shell`; only the
+    file's existence is checked, the shell is not launched to probe it);
+    when none exists a friendly :class:`ToolError` is raised — steering the
+    model to ``cmd`` / ``powershell`` — rather than spawning a child that crashes with
     ``0xC000007B``.
     """
     shell = _resolve_shell(command, shell)
@@ -621,9 +615,9 @@ def _select_shell(
         # POSIX: rely on PATH resolution (``/bin/sh`` / ``/bin/bash``).
         if sys.platform != "win32":
             return [shell, "-c", command], False
-        # Windows: resolve the PortableGit shell's absolute path (arch-matching
+        # Windows: resolve the Git Bash absolute path (system Git for Windows;
         # front-end). A bare ``argv[0]="sh"`` cannot be spawned by
-        # create_subprocess_exec, so a missing PortableGit must fail with a
+        # create_subprocess_exec, so a missing Git Bash must fail with a
         # clear hint rather than a spawn crash.
         resolved = _resolve_portable_git_shell(shell)
         if resolved is None:

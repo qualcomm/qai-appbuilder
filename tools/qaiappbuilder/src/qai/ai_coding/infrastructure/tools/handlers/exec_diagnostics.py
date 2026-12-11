@@ -407,12 +407,12 @@ def _format_silent_failure_hint(
     if first_word in _MSYS2_TOOLS:
         # Historical note: an earlier "sandboxed" branch described
         # AppContainer-specific rejection of msys2 tools; that sandbox
-        # was removed 2026-07-01.  Kept a single neutral hint — PortableGit
+        # was removed 2026-07-01.  Kept a single neutral hint — Git Bash
         # / msys2 setup issues manifest identically regardless of the
         # legacy sandbox flag.
         hint = (
             f"Detected Unix tool `{first_word}`. Possible causes:\n"
-            "  • PortableGit not installed or not on PATH\n"
+            "  • Git for Windows (Git Bash) not installed, or its tools not on PATH\n"
             "  • Tool failed to start (msys2 runtime init error)\n"
             f"Suggestion: use native Windows commands (e.g. findstr for grep, type for cat) "
             "or the read/glob/grep tools."
@@ -674,7 +674,7 @@ def format_exit_diagnostics(
     # AppContainer sandbox (which blocked \\BaseNamedObjects\\msys-2.0-...
     # global-name creation).  The AppContainer sandbox was removed
     # 2026-07-01; msys2 initialisation failures today are almost always
-    # environment issues (PortableGit not installed / not on PATH /
+    # environment issues (Git Bash not installed / not on PATH /
     # incompatible ARM64 vs x64 runtime), so the hint is retargeted.
     if (
         "ntcreatedirectoryobject" in combined

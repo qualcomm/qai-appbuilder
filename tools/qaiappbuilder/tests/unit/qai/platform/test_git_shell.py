@@ -33,7 +33,6 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     monkeypatch.setattr(gs, "_registry_install_paths", lambda: [])
-    monkeypatch.setattr(gs, "current_pe_machine", lambda: 0x8664)
     gs.clear_cache()
     yield
     gs.clear_cache()
@@ -83,14 +82,13 @@ def test_localappdata_portable_git_dir_is_not_looked_up(tmp_path):
     assert gs.resolve_git_shell("bash") is None
 
 
-def test_system_git_never_uses_usr_bin_even_if_arch_matches(tmp_path, monkeypatch):
+def test_system_git_never_uses_usr_bin(tmp_path):
     # usr\bin\bash.exe starts with the inherited PATH and cannot find ls/sed/git;
     # only the bin\ wrapper sets up /usr/bin + /mingw64/bin (verified on Git 2.55).
-    monkeypatch.setattr(gs, "current_pe_machine", lambda: 0xAA64)
     root = tmp_path / "pf" / "Git"
     wrapper = root / "bin" / "bash.exe"
-    _pe(wrapper, 0x8664)  # x64 Git on an ARM64 process: arch differs
-    _pe(root / "usr" / "bin" / "bash.exe", 0xAA64)
+    _pe(wrapper, 0x8664)
+    _pe(root / "usr" / "bin" / "bash.exe", 0x8664)
     assert gs.resolve_git_shell("bash") == str(wrapper)
 
 

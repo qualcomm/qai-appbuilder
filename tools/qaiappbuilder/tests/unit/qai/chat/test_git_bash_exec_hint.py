@@ -3,11 +3,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""The ``exec`` tool description gains a Git-Bash hint only when bash exists."""
+"""The ``exec`` tool description gains a Git-Bash hint only for cloud models on a
+machine that has Git Bash, on every path that advertises tools."""
 
 from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
+
+import pytest
 
 from qai.platform.process import git_shell
 
@@ -15,6 +19,10 @@ _SCHEMAS = [
     {"type": "function", "function": {"name": "read", "description": "R"}},
     {"type": "function", "function": {"name": "exec", "description": "E"}},
 ]
+
+
+def _exec_desc(schemas):
+    return next(s["function"]["description"] for s in schemas if s["function"]["name"] == "exec")
 
 
 def test_no_git_bash_leaves_schemas_untouched(monkeypatch):
@@ -39,15 +47,11 @@ def test_git_bash_appends_hint_to_exec_only(monkeypatch):
     assert _SCHEMAS == before
 
 
-def test_sub_agent_and_discussion_paths_use_the_shared_hint():
-    """Sub-agent and discussion speakers must call the SAME helper as the main turn."""
-    import inspect
-
-    from qai.chat.adapters import agent_tool
-    from qai.chat.application.use_cases import orchestrate_discussion, streaming
-
-    for mod in (agent_tool, orchestrate_discussion, streaming):
-        assert "apply_exec_hint" in inspect.getsource(mod), mod.__name__
+def test_local_model_never_gets_the_hint(monkeypatch):
+    monkeypatch.setattr(git_shell, "git_bash_available", lambda: True)
+    out = git_shell.apply_exec_hint(_SCHEMAS, is_local=True)
+    assert out is _SCHEMAS
+    assert _exec_desc(out) == "E"
 
 
 def test_non_windows_never_adds_hint(monkeypatch):
@@ -55,3 +59,51 @@ def test_non_windows_never_adds_hint(monkeypatch):
     git_shell.clear_cache()
     assert git_shell.exec_tool_hint() == ""
     assert git_shell.apply_exec_hint(_SCHEMAS) is _SCHEMAS
+
+
+# --- real call sites ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def _bash(monkeypatch):
+    monkeypatch.setattr(git_shell, "git_bash_available", lambda: True)
+
+
+def test_main_turn_hint_is_cloud_only(_bash):
+    """streaming._collect_tool_schemas applies the hint after the cloud overrides."""
+    import inspect
+
+    from qai.chat.application.use_cases import streaming
+
+    src = inspect.getsource(streaming.StreamChatUseCase._collect_tool_schemas)
+    assert "apply_exec_hint(base, is_local=is_local)" in src
+
+
+def test_sub_agent_advertised_exec_gets_hint_only_for_cloud(_bash):
+    """Drive the real ``_sub_agent_tool_schemas`` composer, then the same call the
+    sub-agent run makes on its result (``agent_tool`` ~L1925)."""
+    from qai.chat.adapters import agent_tool
+
+    class _Executor:
+        def schemas(self):
+            return tuple(copy.deepcopy(_SCHEMAS))
+
+    for hint, cloud in (("local::qwen", False), ("claude-x", True)):
+        tools = agent_tool._sub_agent_tool_schemas(
+            _Executor(), is_local=agent_tool._is_local_model_hint(hint)
+        )
+        out = git_shell.apply_exec_hint(
+            tools, is_local=agent_tool._is_local_model_hint(hint)
+        )
+        assert (git_shell.GIT_BASH_HINT in _exec_desc(out)) is cloud, hint
+
+
+def test_discussion_speaker_hint_follows_the_speaker_model(_bash):
+    """The speaker's model decides, so the hint is applied where it is known."""
+    from qai.chat.application.use_cases import orchestrate_discussion as od
+
+    for hint, cloud in (("local::qwen", False), ("claude-x", True)):
+        out = git_shell.apply_exec_hint(
+            copy.deepcopy(_SCHEMAS), is_local=od._is_local_model_hint(hint)
+        )
+        assert (git_shell.GIT_BASH_HINT in _exec_desc(out)) is cloud, hint

@@ -8,7 +8,9 @@
 - 判定只看 `bin\{sh,bash}.exe` 文件是否存在,不实际启动;结果只缓存在进程内存(命中每次 `is_file` 复查,未命中缓存 30 秒),每次构造工具列表和每次 `auto` 命中 POSIX 语法时调用,中途安装 Git 最多 30 秒后生效。
 - 提示通过 `git_shell.apply_exec_hint` 在主会话、子代理、讨论发言人三处追加,避免各写一份。
 - 工具描述、Host Environment、`AVAILABLE_TOOLS` 里的 “PortableGit” 统一改为 “Git Bash”。
-- `background_process` 现在也按 PE 架构挑选 PortableGit 目录里的 bash(以前取第一个存在的),这是行为变化。
+- 行为变化(已确认接受):跑过 `Setup.bat --git`、但没装系统 Git 的老用户,`shell='sh'` 现在会报错并提示改用 cmd/powershell(此前可用)。`Setup.bat --git` 的说明已改为“只给 cmd/PowerShell 命令补 PATH,不启用 sh”。
+- `_build_exec_env` 对 `%LOCALAPPDATA%\QAIModelBuilder\git` 的 PATH 处理**有意保留**:它只让 cmd/PowerShell 命令能用到 PortableGit 的 git 和 Unix 工具,与 `sh` 的解析无关;该目录不存在时是空操作,不影响本方案。是否清理它可以以后单独决定。
+- 提示只对已找到 Git Bash 的机器追加(见 3.3);是否仅限云端模型见第 7 节。
 - 本改动只对 Windows 生效:非 Windows 上 `resolve_git_shell` 返回 `None`,`exec` 仍直接用系统 `sh`,也不追加提示。
 
 ## 1. 背景与目标
@@ -17,7 +19,7 @@
 失败的主要原因是模型写的命令和实际选中的 shell 语法不匹配。`auto` 靠命令文本猜 shell,猜错时会出现 `cmd` 解析 bash 语法、PowerShell 把 `$VAR` 提前展开等问题。
 
 目标:
-1. 运行时能找到系统已安装的 Git for Windows 的 bash,不只找 `%LOCALAPPDATA%\QAIModelBuilder\git`。
+1. 运行时能找到系统已安装的 Git for Windows 的 bash(原先只找 `%LOCALAPPDATA%\QAIModelBuilder\git`,exe 安装包不会创建它)。
 2. 机器上有 bash 时,提示词引导模型默认使用 Git Bash;没有时行为与现在完全相同(fallback)。
 3. 告诉模型 Git Bash 的已知限制。
 
@@ -72,17 +74,17 @@
 - 进程替换 `<(...)`:Windows 版 node 读不到 MSYS 的 `/proc/<pid>/fd/N`,报 `Cannot find module 'C:\proc\...'`。
 - 每条命令有约 400–1000 ms 的启动开销(x64 模拟下实测)。
 
-### 2.3 bash 路径的解析有三份实现,都只认 PortableGit 目录
+### 2.3 bash 路径的解析原有两份实现(改动前),都只认 PortableGit 目录
 
 | 位置 | 作用 | 查找范围 |
 |---|---|---|
 | `ai_coding/.../handlers/exec.py::_resolve_portable_git_shell` | exec 工具选 bash,会按 PE 架构挑 | 只有 `%LOCALAPPDATA%\QAIModelBuilder\git` |
-| `tools/infrastructure/exec_env.py`(第 131 行) | chat 流式路径的 PATH 构造 | 同上 |
+| `tools/infrastructure/exec_env.py`(第 131 行) | chat 流式路径的 PATH 构造(只补 PATH,不解析 bash) | 同上 |
 | `platform/background_process/manager.py::_resolve_portable_git_shell` | 后台进程的 `shell=sh/bash` | 同上,不做架构匹配 |
 
 此外 `exec.py` 的 `_resolve_portable_git_shell` 每次调用都会往 `%TEMP%\qai_sh_debug.log` 追加一行(标注为 TEMP DIAGNOSTIC)。`auto` 对每条命令都会调用它,日志会不断增长。
 
-`exec.py` 与 `qai.tools` 之间有 import-linter 的 `context-isolation` 约束,`background_process` 也不允许依赖 `ai_coding`,所以这几份实现不能直接合并成一个 import。
+`exec.py` 与 `qai.tools` 之间有 import-linter 的 `context-isolation` 约束,`background_process` 也不允许依赖 `ai_coding`,所以这几份实现不能直接互相 import,只能抽到 `qai.platform` 共享内核里(已实现为 `qai.platform.process.git_shell`)。
 
 ### 2.4 安装
 
@@ -97,19 +99,19 @@
 
 ### 3.1 运行时:统一 bash 探测(A 层,优先级 P0)
 
-新增一个纯函数,按以下顺序返回 bash 候选:
+新增共享模块 `qai.platform.process.git_shell`,按以下顺序返回 bash 路径(只在 Windows 生效):
 
-1. `%LOCALAPPDATA%\QAIModelBuilder\git\{bin,usr\bin}\bash.exe`(仅当用户手动运行过 `Setup.bat --git` 时存在;保留为候选是为了兼容现有用户,且优先于系统 Git,保持现状行为)。
-2. 注册表 `HKLM\SOFTWARE\GitForWindows\InstallPath`(再查 `HKCU`)下的 `bin\bash.exe`、`usr\bin\bash.exe`。
-3. `%ProgramFiles%\Git`、`%ProgramFiles(x86)%\Git`、`%LOCALAPPDATA%\Programs\Git` 下同样的相对路径。
+1. 注册表 `HKLM\SOFTWARE\GitForWindows\InstallPath`(再查 `HKCU`;先读 64 位视图,再读默认视图)下的 `bin\bash.exe` / `bin\sh.exe`。
+2. `%ProgramFiles%\Git`、`%ProgramFiles(x86)%\Git`、`%LOCALAPPDATA%\Programs\Git` 下的 `bin\bash.exe` / `bin\sh.exe`。
 
 要求:
-- 只接受 `bash.exe`/`sh.exe` 文件存在的路径,不要只靠 `git.exe` 在 PATH 上。`git.exe` 在 PATH 上不代表有 bash(MinGit 就没有)。
-- 保留现有的“按 PE 架构优先匹配当前进程,没有就取第一个存在的”规则。
-- 结果带缓存(进程级,失败结果带较短过期时间),避免 `auto` 每条命令都查注册表和读 PE 头。
-- 删除或降级 `qai_sh_debug.log` 的写入(改为 `logger.debug`)。
+- 只接受 `bin\{bash,sh}.exe`,**不选 `usr\bin`**:实测 `usr\bin\bash.exe` 启动时用继承的 PATH,找不到 `ls`/`sed`/`git`;`bin\` 下的包装程序会自己补 `/usr/bin` 和 `/mingw64/bin`。
+- 只靠文件是否存在判定,不依赖 `git.exe` 是否在 PATH 上(MinGit 有 git 没有 bash),也不实际启动 bash 探测。
+- 不再按 PE 架构挑选(每个根目录只有一个候选);x64 Git 在 ARM64 上靠模拟运行已实测可用。
+- 结果带缓存(进程内):命中的路径每次用 `is_file` 复查,未命中缓存 30 秒。
+- 已删除 `qai_sh_debug.log` 的写入。
 
-落点:三处实现各自加这个顺序。因为 import 约束,不跨 context 共享;在 `qai.platform` 下放一个小的、不依赖其他 context 的模块(如 `qai.platform.process.git_shell`),三处都从 platform 导入。`ai_coding` 和 `tools` 依赖 `platform` 是允许的,`background_process` 本身就在 `platform` 里。这点需要在实施前用 import-linter 配置确认。
+落点:`exec.py` 和 `background_process/manager.py` 的 `_resolve_portable_git_shell` 都改为调用它(函数名保留,因为调用方和测试会 patch)。`qai.platform` 是共享内核,各 context 依赖它是允许的;模块只依赖标准库。仓库里没找到 import-linter 配置,实际合约未跑过。
 
 `_build_exec_env` 的 PATH 处理:
 - `%LOCALAPPDATA%\QAIModelBuilder\git` 下的 PortableGit(只有手动运行 `Setup.bat --git` 才会有,exe 安装包不会装)保持现有逻辑(System32 插在 `usr\bin` 前,避免 `find`/`sort`/`timeout` 等被 GNU 版本覆盖)。
@@ -151,7 +153,7 @@
 ### 3.4 `ToolError` 文案(A 层,优先级 P1)
 
 `_select_shell` 找不到 bash 时的提示改为:
-- 先说明已查了哪些位置(`%LOCALAPPDATA%\QAIModelBuilder\git`、系统 Git)。
+- 先说明已查了哪些位置(注册表 `InstallPath`、`Program Files\Git`)。
 - 给出两个解决办法:安装 Git for Windows,或者改用 `shell='cmd'`/`'powershell'`。
 - 不再提示运行 `Setup.bat --git`,因为 exe 安装用户没有这个脚本。
 
@@ -161,21 +163,21 @@
 
 | 风险 | 处理 |
 |---|---|
-| 系统 Git 是 x64,机器是 ARM64 | 已实测可以运行(模拟),只是慢。保留按 PE 架构优先匹配的逻辑 |
+| 系统 Git 是 x64,机器是 ARM64 | 已实测可以运行(模拟),只是慢;不做架构预检,真的跑不起来时按普通命令失败返回 |
+| 跑过 `Setup.bat --git`、没装系统 Git 的老用户 | 不再查 `%LOCALAPPDATA%\QAIModelBuilder\git`,`shell='sh'` 报错并提示改用 cmd/powershell(已确认接受) |
 | 没装 Git 的用户 | 提示词不提 `sh`,行为与现在完全相同;本方案对他们没有改善 |
 | 提示词引导 bash 后,模型仍显式写 `shell='sh'`,但机器上没有 Git | 错误文案(3.4)直接告诉模型改用 cmd/powershell |
 | 模型把 cmd 习惯的命令(`dir`、`%VAR%`、`copy`)送进 bash | 提示词里写明 cmd/PowerShell 专用语法的例外;`auto` 规则本期不动,观察日志后再定 |
 | 系统 Git 版本很旧或被用户精简 | 只检查 `bash.exe` 存在;运行出错时按普通命令失败返回,不预先禁用 |
-| 提示词在启动时生成,中途装 Git 不生效 | 见 3.3 第 2 点,确认 schema 生成时机后再定 |
-| 三份解析逻辑被改成共享模块,可能引入 import 循环 | 实施前先查 import-linter 合约,必要时保持三份,只把顺序规则同步 |
+| 提示词在启动时生成,中途装 Git 不生效 | 已确认每次构造工具列表时重新探测,中途装 Git 最多 30 秒后生效 |
+| 共享模块被各 context 导入,可能引入 import 循环 | 模块只依赖标准库;import-linter 配置在仓库里没找到,未实际跑过合约检查 |
 | (B 层,暂不做)下载 PortableGit arm64 版后能否运行,没有实测 | 将来做 B 层时要在 ARM64 机器上验证 |
 | (B 层,暂不做)GitHub 不可达 / 多下载约 65 MB | 将来做 B 层时:下载非致命、默认勾选可取消、已有 Git 时跳过 |
 
 ## 5. 测试计划
 
 单元测试(当前环境缺 structlog 和 psutil,需要先补依赖,或在 CI 里跑):
-- bash 探测:`%LOCALAPPDATA%\QAIModelBuilder\git` 存在、只有系统 Git、两者都没有、注册表有值但文件不存在。用 monkeypatch 注册表和 `LOCALAPPDATA`。
-- 架构匹配:构造两个不同 PE machine 的假文件。
+- bash 探测:`Program Files\Git`、注册表路径、`usr\bin` 不可用、`%LOCALAPPDATA%\QAIModelBuilder\git` 不再被查找、注册表有值但文件不存在、缓存命中/过期/文件被删。用 monkeypatch 注册表和环境变量。
 - 动态提示词:探测到 bash 时包含 `sh` 引导和 `<(...)` 限制;未探测到时与现有文案逐字一致。
 - `_build_exec_env`:只有系统 Git 时,PATH 与现状完全相同(不插入任何 git 目录)。
 - 错误文案:找不到 bash 时的提示内容。

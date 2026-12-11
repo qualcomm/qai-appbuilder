@@ -9817,7 +9817,7 @@ class StreamChatUseCase:
             try:
                 from qai.platform.process.git_shell import apply_exec_hint
 
-                base = apply_exec_hint(base)
+                base = apply_exec_hint(base, is_local=is_local)
             except Exception:  # noqa: BLE001 — a hint must never break a turn
                 pass
             extra["tools_schemas"] = base

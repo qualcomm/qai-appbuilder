@@ -38,7 +38,6 @@ it without breaking the ``context-isolation`` contract.
 from __future__ import annotations
 
 import os
-import platform
 import sys
 import threading
 import time
@@ -49,7 +48,6 @@ __all__ = [
     "apply_exec_hint",
     "clear_cache",
     "exec_tool_hint",
-    "current_pe_machine",
     "git_bash_available",
     "pe_machine",
     "resolve_git_shell",
@@ -81,18 +79,6 @@ def pe_machine(path: Path) -> int | None:
             return int.from_bytes(fh.read(2), "little")
     except OSError:
         return None
-
-
-def current_pe_machine() -> int | None:
-    """PE ``Machine`` value matching the running Python process, or ``None``."""
-    machine = platform.machine().upper()
-    if machine in ("AMD64", "X86_64", "EM64T"):
-        return 0x8664
-    if machine in ("ARM64", "AARCH64"):
-        return 0xAA64
-    if machine in ("X86", "I386", "I686"):
-        return 0x014C
-    return None
 
 
 def _registry_install_paths() -> list[Path]:
@@ -206,15 +192,19 @@ def exec_tool_hint() -> str:
     return GIT_BASH_HINT if git_bash_available() else ""
 
 
-def apply_exec_hint(schemas: list[dict]) -> list[dict]:
+def apply_exec_hint(schemas: list[dict], *, is_local: bool = False) -> list[dict]:
     """Return *schemas* with the Git-bash hint appended to ``exec``'s description.
 
     Shared by every place that advertises tools to a model (main chat turn,
     sub-agent, discussion speaker) so they cannot drift. Returns the input
-    object unchanged when no Git bash exists; never mutates the input or the
-    shared tool registry. Evaluated per call, so installing Git mid-session
-    takes effect without a restart.
+    object unchanged when no Git bash exists, or when ``is_local`` is true
+    (on-device models are sensitive to prompt bloat, so only cloud models get
+    the ~500-char hint); never mutates the input or the shared tool registry.
+    Evaluated per call, so installing Git mid-session takes effect without a
+    restart.
     """
+    if is_local:
+        return schemas
     hint = exec_tool_hint()
     if not hint:
         return schemas

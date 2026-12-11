@@ -4267,6 +4267,18 @@ class OrchestrateDiscussionUseCase:
                 speaker, mode=state.mode, tool_filter_override=tool_filter_override
             )
         )
+        # Same Git-bash hint the main agent's ``exec`` gets (shared helper; cloud
+        # models only). Applied here rather than in ``_speaker_tool_schemas``
+        # because only this scope knows the speaker's model.
+        if tool_schemas:
+            try:
+                from qai.platform.process.git_shell import apply_exec_hint
+
+                tool_schemas = apply_exec_hint(
+                    tool_schemas, is_local=_is_local_model_hint(effective_model)
+                )
+            except Exception:  # noqa: BLE001 - a hint must never break a turn
+                pass
 
         wire = self._build_speaker_wire(
             conv=conv,
@@ -5128,13 +5140,6 @@ class OrchestrateDiscussionUseCase:
                 continue
             if name in effective_set:
                 out.append(dict(s))
-        # Same Git-bash hint the main agent's `exec` gets (shared helper).
-        try:
-            from qai.platform.process.git_shell import apply_exec_hint
-
-            out = apply_exec_hint(out)
-        except Exception:  # noqa: BLE001 - a hint must never break a turn
-            pass
         return out
 
     # ------------------------------------------------------------------

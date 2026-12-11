@@ -258,9 +258,9 @@ def _resolve_portable_git_shell(shell_name: str) -> str | None:
 
     Delegates to :func:`qai.platform.process.git_shell.resolve_git_shell`, the
     single resolver shared with the ``exec`` tool, so ``background_process`` and
-    ``exec`` present a consistent shell surface: ``%LOCALAPPDATA%\QAIModelBuilder\git``
-    (only after ``Setup.bat --git``) first, then the system Git for Windows.
-    Returns None when none is found; callers fall back to the shell auto-picker.
+    ``exec`` present a consistent shell surface: the system Git for Windows
+    (``bin\{sh,bash}.exe``). Returns None when none is found; callers fall back
+    to the shell auto-picker.
     """
     from qai.platform.process import git_shell
 

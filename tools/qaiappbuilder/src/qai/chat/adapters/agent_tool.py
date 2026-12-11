@@ -1924,7 +1924,9 @@ class AgentToolHandler:
         try:
             from qai.platform.process.git_shell import apply_exec_hint
 
-            sub_tools = apply_exec_hint(sub_tools)
+            sub_tools = apply_exec_hint(
+                sub_tools, is_local=_is_local_model_hint(model_hint)
+            )
         except Exception:  # noqa: BLE001 - a hint must never break a run
             pass
         # Does this run have EXECUTION capability? Reuse the SHARED

@@ -8,7 +8,7 @@
 Both the ``exec`` (:mod:`qai.ai_coding.infrastructure.tools.handlers._shared`)
 and ``background_process``
 (:mod:`qai.platform.background_process.tool_schemas`) LLM tools describe the
-**same execution environment** (Windows on ARM host, PortableGit Unix
+**same execution environment** (Windows on ARM host, Git Bash Unix
 toolchain, PowerShell 5.1 / bash / cmd shell options) and share the **same
 shell-selection alias set** (``auto`` / ``cmd`` / ``powershell`` / ``sh``).
 Historically each tool duplicated the environment section in its own JSON
@@ -48,11 +48,11 @@ __all__ = [
 
 
 # ---------------------------------------------------------------------------
-# AVAILABLE TOOLS — PortableGit Unix toolchain catalogue
+# AVAILABLE TOOLS — Git Bash Unix toolchain catalogue
 # ---------------------------------------------------------------------------
 #
 # The tool list mirrors what Setup.bat guarantees is present under
-# ``%LOCALAPPDATA%\QAIModelBuilder\git`` (PortableGit bundle). Historically
+# Git for Windows (the ``bin\bash.exe`` wrapper). Historically
 # on-device models missed the availability of ``git`` / ``bash`` / ``grep`` /
 # ``sed`` and reached for ``cmd`` built-ins that behave badly (encoding,
 # quoting), or hallucinated tools that are not present (``rsync`` / ``jq``).
@@ -82,7 +82,7 @@ AVAILABLE_TOOLS_SECTION: str = (
 # The enum ordering is deliberate (auto first = default, then increasing
 # specificity) so tool-list UIs render the safest choice at the top.
 # ``bash`` is accepted as a synonym of ``sh`` (2026-08-09): both resolvers
-# already map either spelling to PortableGit's bash, and models reach for
+# already map either spelling to Git Bash, and models reach for
 # ``bash`` far more readily than ``sh`` when writing heredocs.
 
 SHELL_ALIAS_ENUM: tuple[str, ...] = ("auto", "cmd", "powershell", "sh", "bash")
