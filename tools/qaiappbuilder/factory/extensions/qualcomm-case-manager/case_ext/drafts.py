@@ -21,7 +21,6 @@ import contextlib
 import json
 import re
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -247,20 +246,16 @@ def missing(draft: dict[str, Any]) -> list[str]:
     return gaps
 
 
-def default_tracking_number(now: float | None = None) -> str:
-    """``<Case API user name>_<YYYYMMDDHHMMSSfff>`` (local time, ``fff`` = milliseconds), or
-    ``""`` without an account.
+NO_TRACKING_NUMBER = "None"
 
-    The service needs a customer tracking number (an empty one answers HTTP 500), but most people
-    have no internal issue number to give. This value is unique per millisecond and says who made it
-    and when; the user may replace it with the real number of their own tracking system.
+
+def default_tracking_number() -> str:
+    """What a new case gets when the user gives no customer tracking number.
+
+    The service needs the field (an empty one answers HTTP 500) but accepts repeated values, and
+    most people have no internal issue number. ``None`` says plainly that there is none.
     """
-    user = config.read_username()
-    if not user:
-        return ""
-    moment = datetime.fromtimestamp(now) if now is not None else datetime.now()
-    stamp = moment.strftime("%Y%m%d%H%M%S") + f"{moment.microsecond // 1000:03d}"
-    return f"{user}_{stamp}"
+    return NO_TRACKING_NUMBER
 
 
 def save(data: dict[str, Any], draft_id: str = "") -> dict[str, Any]:
@@ -270,15 +265,16 @@ def save(data: dict[str, Any], draft_id: str = "") -> dict[str, Any]:
             data = {**data, "label": load(draft_id).get("label", "")}
     draft = clean(data)
     if draft["mode"] == "new" and not draft["fields"].get("CustomerTrackingNumber"):
-        # Never empty: keep the number this draft already had (a re-save by the assistant leaves
-        # it out), else make one. A value the user typed always wins.
+        # Never empty. A re-save by the assistant leaves the field OUT: keep the number the draft
+        # already had. A field that is present but empty (the user cleared it in the form) means
+        # "no number": it becomes "None". A value the user typed always wins.
+        raw_fields = data.get("fields")
+        left_out = not isinstance(raw_fields, dict) or "CustomerTrackingNumber" not in raw_fields
         kept = ""
-        if draft_id:
+        if draft_id and left_out:
             with contextlib.suppress(CaseError):
                 kept = str(load(draft_id).get("fields", {}).get("CustomerTrackingNumber") or "")
-        number = kept or default_tracking_number()
-        if number:
-            draft["fields"]["CustomerTrackingNumber"] = number
+        draft["fields"]["CustomerTrackingNumber"] = kept or default_tracking_number()
     draft["id"] = draft_id or uuid.uuid4().hex
     path = _path(draft["id"])
     path.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
