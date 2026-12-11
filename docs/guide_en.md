@@ -480,6 +480,8 @@ OutputPool.GetIdleBytes()    # bytes currently kept idle by the pool
 
 The limit can also be set with the environment variable `QAI_APPBUILDER_OUTPUT_POOL_MB` before the first inference (`0` disables the pool). `QNNContextProc` does not use the pool.
 
+💡 **Zero-copy I/O**: for `QNNContext`, `Inference()` hands your input arrays to QNN in place (a C-contiguous float32 array, or a NATIVE-mode array, aligned to 16 bytes, is not copied first) and QNN writes float32/NATIVE outputs straight into the returned arrays. This removes one full copy of every input and output per call, which matters for models with tens of MB of I/O (e.g. KV-cache tensors). Inputs that need conversion (float32 data for a quantized tensor) and `QNNContextProc` shared-memory outputs are handled as before. Set the environment variable `QAI_APPBUILDER_ZERO_COPY_IO=0` to turn it off.
+
 ##### Model Information Query Methods
 
 ```python

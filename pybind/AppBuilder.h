@@ -111,16 +111,30 @@ static inline bool isFloat32Request(const std::string& s) {
 // Note: We avoid relying on dtype object identity; use kind/itemsize instead.
 // ---------------------------------------------------------------------------------
 static inline bool isNumpyFloat32Dtype(const py::dtype& dt) {
-    try {
-        // dt.kind is a 1-char string in NumPy, e.g. 'f' for floating
-        std::string kindStr = py::str(dt.attr("kind"));
-        char kind = kindStr.empty() ? '\0' : kindStr[0];
-        py::ssize_t itemsize = dt.attr("itemsize").cast<py::ssize_t>();
-        return (kind == 'f' && itemsize == 4);
-    } catch (...) {
-        // conservative fallback
-        return false;
+    // kind() and itemsize() read the NumPy dtype descriptor directly (no Python attribute lookups,
+    // no temporary str/int objects): this runs once per output tensor of every inference.
+    return (dt.kind() == 'f' && dt.itemsize() == 4);
+}
+
+// ---------------------------------------------------------------------------------
+// Helper: data pointer of a C-contiguous, native byte order float32 ndarray; nullptr for any other
+// array (wrong dtype, strided, byte-swapped), which the caller converts with forcecast instead.
+// This is the common input of a float32 model. It is used in place: no conversion, no copy and no
+// temporary array objects (array_t / buffer_info) per input tensor.
+// ---------------------------------------------------------------------------------
+static inline uint8_t* float32ContiguousData(const py::array& a) {
+    if (!(a.flags() & py::array::c_style)) {
+        return nullptr;
     }
+    const py::dtype dt = a.dtype();
+    if (dt.kind() != 'f' || dt.itemsize() != 4) {
+        return nullptr;
+    }
+    const char order = dt.byteorder();  // '=' native, '|' not applicable; '<' / '>' explicit
+    if (order != '=' && order != '|') {
+        return nullptr;
+    }
+    return static_cast<uint8_t*>(const_cast<void*>(a.data()));
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +395,11 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
 
     for (auto i = 0; i < input.size(); i++) {
         if (floatMode) {
+            // Fast path: a contiguous float32 array is handed to QNN in place. 'input' keeps it alive.
+            if (uint8_t* direct = float32ContiguousData(input[i])) {
+                inputBuffers.push_back(direct);
+                continue;
+            }
             // Backward compatible: force-cast to float32 contiguous like old py::array_t<float>
             py::array_t<float, py::array::c_style | py::array::forcecast> farr(input[i]);
             py::buffer_info buf = farr.request();

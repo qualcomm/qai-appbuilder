@@ -481,6 +481,8 @@ OutputPool.GetIdleBytes()    # 当前池中空闲保留的字节数
 
 也可以在首次推理前通过环境变量 `QAI_APPBUILDER_OUTPUT_POOL_MB` 设置上限（`0` 表示禁用）。`QNNContextProc` 不使用该内存池。
 
+💡 **零拷贝 I/O**：对 `QNNContext`，`Inference()` 会把输入数组原地交给 QNN（C 连续、16 字节对齐的 float32 数组或 NATIVE 模式数组不再先拷贝一份），并让 QNN 把 float32/NATIVE 输出直接写入返回的数组。这样每次推理省去所有输入和输出各一次完整拷贝，对 I/O 达到数十 MB 的模型（例如 KV-cache 张量）效果明显。需要转换的输入（float32 数据对应量化张量）以及 `QNNContextProc` 的共享内存输出仍按原方式处理。设置环境变量 `QAI_APPBUILDER_ZERO_COPY_IO=0` 可关闭该功能。
+
 ##### 模型信息查询方法
 
 ```python

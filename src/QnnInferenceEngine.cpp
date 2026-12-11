@@ -9,7 +9,10 @@
 #include <inttypes.h>
 #include <atomic>
 
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <fstream>
 #include <iostream>
 
@@ -47,6 +50,30 @@ static const int sg_lowerLatency  = 40;    // Should be used on V66 and above on
 static const int sg_lowLatency    = 100;   // This will limit sleep modes available while running
 static const int sg_highLatency   = 2000;
 static std::set<uint32_t> sg_powerConfigIds = {};
+
+// Zero-copy I/O of executeGraphsBuffers(): QNN reads the inputs from, and writes the outputs to, the
+// caller's buffers directly instead of AppBuilder copying them into / out of the tensors' own buffers
+// (a full extra copy of every input and output per inference; tens of MB for large models).
+// On by default. Set QAI_APPBUILDER_ZERO_COPY_IO=0 (or off/false/no) to go back to the copying path.
+static bool zeroCopyIoEnabled() {
+  static const bool enabled = []() {
+    const char* env = getenv("QAI_APPBUILDER_ZERO_COPY_IO");
+    if (nullptr == env) {
+      return true;
+    }
+    std::string value(env);
+    for (auto& c : value) {
+      c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+    }
+    return !(value == "0" || value == "off" || value == "false" || value == "no");
+  }();
+  return enabled;
+}
+
+// True when messages of INFO level (or more verbose) are printed.
+static inline bool infoLoggingActive() {
+  return log::isLogInitialized() && log::getLogLevel() >= QNN_LOG_LEVEL_INFO;
+}
 
 // Externs from LibAppBuilder.cpp for deferred perf profile support.
 extern std::mutex sg_perf_mutex;
@@ -2161,7 +2188,38 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
       //while (!inputFileList[0].empty()) 
       {
           // size_t startIdx = 0;  // (totalCount - inputFileList[0].size());
-          if (iotensor::StatusCode::SUCCESS !=
+
+          // Zero-copy I/O (see zeroCopyIoEnabled()). The tensors are RAW client-buffer tensors, so QNN
+          // can read the inputs from, and write the outputs to, the caller's memory directly. The
+          // bindings point the tensors at that memory for this call only and are undone right after
+          // graphExecute() (or on any early exit), so the tensors always end up owning their own
+          // buffers again.
+          const bool zeroCopyIo = zeroCopyIoEnabled();
+
+          // Output buffers QNN writes into directly (zero-copy outputs). Declared before 'binding' so
+          // it is destroyed after it: a buffer is never released while a tensor still points at it.
+          // An entry is cleared once ownership moved to 'outputBuffers'; whatever is left when this
+          // scope is left (failure paths) is released here.
+          std::vector<uint8_t*> directOutputs(graphInfo.numOutputTensors, nullptr);
+          struct DirectOutputsReleaser {
+            std::vector<uint8_t*>& buffers;
+            bool pooled;
+            ~DirectOutputsReleaser() {
+              for (uint8_t* p : buffers) {
+                if (p) { if (pooled) QNN_OutputPoolRelease(p); else free(p); }
+              }
+            }
+          } directOutputsReleaser{directOutputs, pooledOutputs};
+
+          iotensor::ClientBufferBinding binding(static_cast<size_t>(graphInfo.numInputTensors) +
+                                                static_cast<size_t>(graphInfo.numOutputTensors));
+
+          if (zeroCopyIo) {
+            if (iotensor::StatusCode::SUCCESS !=
+              m_ioTensor.bindInputTensors((uint32_t)graphIdx, inputBuffers, inputs, graphInfo, m_inputDataType, binding)) {
+              returnStatus = StatusCode::FAILURE;
+            }
+          } else if (iotensor::StatusCode::SUCCESS !=
             m_ioTensor.populateInputTensors((uint32_t)graphIdx, inputBuffers, inputs, graphInfo, m_inputDataType)) {
             returnStatus = StatusCode::FAILURE;
           }
@@ -2175,6 +2233,80 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
 
         if (StatusCode::SUCCESS == returnStatus) {
           QNN_DEBUG("Successfully populated input tensors for graphIdx: %d", graphIdx);
+
+          // Pre-calc each output write size once, then:
+          // 1) use it for the single shared-memory size validation
+          // 2) use it to advance offset during output packing
+          // 3) use it to allocate the destination buffers QNN writes the outputs into (zero-copy)
+          std::vector<size_t> outNativeBytes(graphInfo.numOutputTensors, 0);
+          std::vector<size_t> outFloatBytes(graphInfo.numOutputTensors, 0);
+          std::vector<size_t> outBytesToWrite(graphInfo.numOutputTensors, 0);
+          std::vector<Qnn_DataType_t> outDtypes(graphInfo.numOutputTensors, QNN_DATATYPE_UNDEFINED);
+          for (size_t outputIdx = 0; outputIdx < graphInfo.numOutputTensors; outputIdx++) {
+            std::vector<size_t> dims;
+            m_ioTensor.fillDims(dims, QNN_TENSOR_GET_DIMENSIONS(outputs[outputIdx]), QNN_TENSOR_GET_RANK(outputs[outputIdx]));
+            const Qnn_DataType_t outDtype = QNN_TENSOR_GET_DATA_TYPE(outputs[outputIdx]);
+            outDtypes[outputIdx] = outDtype;
+
+            datautil::StatusCode duStatus;
+            std::tie(duStatus, outNativeBytes[outputIdx]) = datautil::calculateLength(dims, outDtype);
+            if (datautil::StatusCode::SUCCESS != duStatus || outNativeBytes[outputIdx] == 0) {
+              QNN_ERROR("Failed to calculate native output size for outputIdx: %d", outputIdx);
+              return StatusCode::FAILURE;
+            }
+            outFloatBytes[outputIdx] = datautil::calculateElementCount(dims) * sizeof(float);
+
+            if (outDtype != QNN_DATATYPE_FLOAT_32 && m_outputDataType == OutputDataType::FLOAT_ONLY) {
+              outBytesToWrite[outputIdx] = outFloatBytes[outputIdx];
+            } else {
+              outBytesToWrite[outputIdx] = outNativeBytes[outputIdx];
+            }
+          }
+
+          // Output buffer allocation. Non-shared outputs are handed to the caller, who owns them:
+          //  - pooledOutputs == false: plain malloc, caller free()s (legacy contract).
+          //  - pooledOutputs == true : taken from the output pool, caller returns them with
+          //                            QNN_OutputPoolRelease() so large blocks are recycled instead
+          //                            of paying page faults / decommit on every inference.
+          // Either way each buffer is fully overwritten below, so it is never zero-filled.
+          auto allocOutput = [&](size_t bytes) -> uint8_t* {
+            return static_cast<uint8_t*>(pooledOutputs ? QNN_OutputPoolAlloc(bytes) : malloc(bytes));
+          };
+          auto releaseOutput = [&](void* p) {
+            if (pooledOutputs) QNN_OutputPoolRelease(p); else free(p);
+          };
+          // On failure the callers treat the call as "no outputs" and never free what we pushed,
+          // so give back the buffers produced by this call (shared memory is not ours to free).
+          const size_t outputsBefore = outputBuffers.size();
+          const size_t sizesBefore   = outputSize.size();
+          auto discardOutputs = [&]() {
+            if (!shareMemory) {
+              for (size_t k = outputsBefore; k < outputBuffers.size(); k++) releaseOutput(outputBuffers[k]);
+            }
+            outputBuffers.resize(outputsBefore);
+            outputSize.resize(sizesBefore);
+          };
+
+          // Zero-copy outputs: an output whose bytes need no conversion (float32 tensor, or NATIVE_ONLY)
+          // is written by QNN straight into the buffer that is handed to the caller, which removes one
+          // full copy of the output data (36 MB per call for a 18 layer KV-cache output). Outputs that
+          // are converted (FLOAT_ONLY with a non-float32 tensor) and shared-memory outputs (packed
+          // into the caller's region) keep going through the tensor's own buffer.
+          if (zeroCopyIo && !shareMemory) {
+            for (size_t outputIdx = 0; outputIdx < graphInfo.numOutputTensors; outputIdx++) {
+              if (outDtypes[outputIdx] != QNN_DATATYPE_FLOAT_32 && m_outputDataType != OutputDataType::NATIVE_ONLY) {
+                continue;
+              }
+              uint8_t* direct = allocOutput(outNativeBytes[outputIdx]);
+              if (!direct) {
+                QNN_ERROR("Failed to allocate output buffer for outputIdx: %d", outputIdx);
+                return StatusCode::FAILURE;  // 'directOutputsReleaser' gives back what was allocated
+              }
+              directOutputs[outputIdx] = direct;
+              binding.bind(&outputs[outputIdx], direct);
+            }
+          }
+
           Qnn_ErrorHandle_t executeStatus = QNN_GRAPH_NO_ERROR;
 
           executeStatus =
@@ -2185,6 +2317,9 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
                                                               graphInfo.numOutputTensors,
                                                               m_profileBackendHandle,
                                                               nullptr);
+
+          // QNN is done with the caller's memory: give every tensor its own buffer back.
+          binding.restore();
 
           // The per-call perf profile is ignored: boost/reset around a single graphExecute costs
           // 4 synchronous RPCs, cannot reach full clock in time, and its reset overwrites a held
@@ -2200,7 +2335,9 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
             }
           }
 
-          if (ProfilingLevel::OFF != m_profilingLevel) {
+          // The profile events are only read to be logged at INFO level (getProfilingEvent() reads
+          // them on demand), so skip walking them after every inference when INFO is not enabled.
+          if (ProfilingLevel::OFF != m_profilingLevel && infoLoggingActive()) {
             extractBackendProfilingInfo(m_profileBackendHandle);
           }
 
@@ -2210,34 +2347,6 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
 
           if (StatusCode::SUCCESS == returnStatus) {
             QNN_DEBUG("Successfully executed graphIdx: %d ", graphIdx);
-
-            // Pre-calc each output write size once, then:
-            // 1) use it for the single shared-memory size validation
-            // 2) use it to advance offset during output packing
-            std::vector<size_t> outNativeBytes(graphInfo.numOutputTensors, 0);
-            std::vector<size_t> outFloatBytes(graphInfo.numOutputTensors, 0);
-            std::vector<size_t> outBytesToWrite(graphInfo.numOutputTensors, 0);
-            std::vector<Qnn_DataType_t> outDtypes(graphInfo.numOutputTensors, QNN_DATATYPE_UNDEFINED);
-            for (size_t outputIdx = 0; outputIdx < graphInfo.numOutputTensors; outputIdx++) {
-              std::vector<size_t> dims;
-              m_ioTensor.fillDims(dims, QNN_TENSOR_GET_DIMENSIONS(outputs[outputIdx]), QNN_TENSOR_GET_RANK(outputs[outputIdx]));
-              const Qnn_DataType_t outDtype = QNN_TENSOR_GET_DATA_TYPE(outputs[outputIdx]);
-              outDtypes[outputIdx] = outDtype;
-
-              datautil::StatusCode duStatus;
-              std::tie(duStatus, outNativeBytes[outputIdx]) = datautil::calculateLength(dims, outDtype);
-              if (datautil::StatusCode::SUCCESS != duStatus || outNativeBytes[outputIdx] == 0) {
-                QNN_ERROR("Failed to calculate native output size for outputIdx: %d", outputIdx);
-                return StatusCode::FAILURE;
-              }
-              outFloatBytes[outputIdx] = datautil::calculateElementCount(dims) * sizeof(float);
-
-              if (outDtype != QNN_DATATYPE_FLOAT_32 && m_outputDataType == OutputDataType::FLOAT_ONLY) {
-                outBytesToWrite[outputIdx] = outFloatBytes[outputIdx];
-              } else {
-                outBytesToWrite[outputIdx] = outNativeBytes[outputIdx];
-              }
-            }
 
             // When using shared memory output, validate share_memory_size before writing any output.
             // NOTE: Only validate when share_memory_size > 0. If share_memory_size == 0, treat it as "unknown/unlimited".
@@ -2259,30 +2368,6 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
               QNN_DEBUG("share memory size(%zu) is enough for outputs. required=%zu bytes, graphIdx=%zu", share_memory_size, requiredBytesTotal, graphIdx);
             }
 
-            // Output buffer allocation. Non-shared outputs are handed to the caller, who owns them:
-            //  - pooledOutputs == false: plain malloc, caller free()s (legacy contract).
-            //  - pooledOutputs == true : taken from the output pool, caller returns them with
-            //                            QNN_OutputPoolRelease() so large blocks are recycled instead
-            //                            of paying page faults / decommit on every inference.
-            // Either way each buffer is fully overwritten below, so it is never zero-filled.
-            auto allocOutput = [&](size_t bytes) -> uint8_t* {
-              return static_cast<uint8_t*>(pooledOutputs ? QNN_OutputPoolAlloc(bytes) : malloc(bytes));
-            };
-            auto releaseOutput = [&](void* p) {
-              if (pooledOutputs) QNN_OutputPoolRelease(p); else free(p);
-            };
-            // On failure the callers treat the call as "no outputs" and never free what we pushed,
-            // so give back the buffers produced by this call (shared memory is not ours to free).
-            const size_t outputsBefore = outputBuffers.size();
-            const size_t sizesBefore   = outputSize.size();
-            auto discardOutputs = [&]() {
-              if (!shareMemory) {
-                for (size_t k = outputsBefore; k < outputBuffers.size(); k++) releaseOutput(outputBuffers[k]);
-              }
-              outputBuffers.resize(outputsBefore);
-              outputSize.resize(sizesBefore);
-            };
-
             // populate output buffer directly
             size_t offset = 0;
             for (size_t outputIdx = 0; outputIdx < graphInfo.numOutputTensors; outputIdx++) {
@@ -2301,7 +2386,13 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
                 //   sequentially into it. We must advance offset by the *actual* bytes we write.
                 // - For FLOAT_ONLY we write floatBytes; for NATIVE_ONLY we write nativeBytes.
 
-                if (outDtype == QNN_DATATYPE_FLOAT_32) {
+                if (directOutputs[outputIdx] != nullptr) {
+                    // Zero-copy output: QNN already wrote the bytes into this buffer (see above).
+                    // It is released by 'directOutputsReleaser' until it is pushed to outputBuffers.
+                    QNN_DEBUG("Output %d was written directly by the backend", outputIdx);
+                    buffer = directOutputs[outputIdx];
+                }
+                else if (outDtype == QNN_DATATYPE_FLOAT_32) {
                     QNN_DEBUG("Writing in output->dataType == QNN_DATATYPE_FLOAT_32");
                     // For float output tensor, outputDataType has no effect (same behavior as IOTensor::writeOutputTensors). 
                     if (shareMemory) {
@@ -2372,6 +2463,7 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
 
                 if (buffer) {
                     outputBuffers.push_back(buffer);
+                    directOutputs[outputIdx] = nullptr;  // ownership moved to 'outputBuffers'
                     // Report the exact bytes of this output buffer.
                     // - FLOAT_ONLY: floatBytes
                     // - NATIVE_ONLY / float32 tensor: nativeBytes
