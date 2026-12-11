@@ -9,8 +9,8 @@ arrays and write the output arrays in place. These tests check that it gives exa
 outputs as the copying path, for every kind of input array (contiguous, strided, float64,
 unaligned, NATIVE dtype), and that inputs/outputs keep their usual ownership semantics.
 
-They need a real model and an accelerator, so they are skipped unless the environment variable
-QAI_APPBUILDER_TEST_MODEL points to a model (.bin / .dlc / .so / .dll) that loads on this host:
+The model tests need a real model and an accelerator, so they are skipped unless the environment
+variable QAI_APPBUILDER_TEST_MODEL points to a model (.bin / .dlc / .so / .dll) that loads on this host:
 
     set QAI_APPBUILDER_TEST_MODEL=C:\\models\\real_esrgan_x4plus.bin
     set QAI_APPBUILDER_TEST_RUNTIME=HTP        (optional: HTP (default) or CPU)
@@ -19,6 +19,10 @@ QAI_APPBUILDER_TEST_MODEL points to a model (.bin / .dlc / .so / .dll) that load
 QAI_APPBUILDER_ZERO_COPY_IO is read once per process, so every configuration runs in its own
 child process (this file run as a script); the parent compares the saved outputs bit for bit.
 A quantized model (uint8/uint16 tensors) also covers the FLOAT-input conversion path.
+
+The engine tests (test_engine_*: dynamic output shapes) need neither a model nor a
+device: they build tests/native with CMake against the QNN SDK headers (QNN_SDK_ROOT), where a fake
+backend stands in for QNN, and are skipped when CMake or the SDK is not available.
 """
 
 from __future__ import annotations
@@ -259,6 +263,66 @@ def test_qnncontextproc_matches_in_process(tmp_path: Path) -> None:
     ref = _run_child(tmp_path, "copy_float", "float", zero_copy=False)
     got = _run_child(tmp_path, "proc_float", "float", zero_copy=True, proc=True)
     _assert_same_outputs(ref, got)
+
+
+# ---------------------------------------------------------------------------
+# Engine tests without a model (tests/native): dynamic output shapes.
+# ---------------------------------------------------------------------------
+
+NATIVE_DIR = Path(__file__).resolve().parent / "native"
+NATIVE_EXE = "zero_copy_io_engine_test"
+NATIVE_BUILD_TIMEOUT_S = 1800
+
+
+def _run_logged(cmd, timeout: int, env=None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+
+@pytest.fixture(scope="module")
+def native_engine_test(tmp_path_factory) -> Path:
+    """Builds tests/native once (needs CMake, a C++20 compiler and QNN_SDK_ROOT)."""
+    import shutil
+
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("CMake not found: it builds the native engine tests (tests/native)")
+    sdk = os.environ.get("QNN_SDK_ROOT", "").strip().strip('"')  # tolerate set QNN_SDK_ROOT="..."
+    if not sdk or not (Path(sdk) / "include" / "QNN" / "QnnTypes.h").is_file():
+        pytest.skip("set QNN_SDK_ROOT to a QNN/QAIRT SDK to build the native engine tests (tests/native)")
+    env = dict(os.environ, QNN_SDK_ROOT=sdk)
+    build = tmp_path_factory.mktemp("native_tests")
+    steps = (("configure", [cmake, "-S", str(NATIVE_DIR), "-B", str(build)]),
+             ("build", [cmake, "--build", str(build), "--config", "Release", "--parallel"]))
+    for step, cmd in steps:
+        res = _run_logged(cmd, NATIVE_BUILD_TIMEOUT_S, env=env)
+        if res.returncode != 0:
+            log = (res.stdout + res.stderr)[-6000:]
+            if step == "configure" and "CMAKE_CXX_COMPILER" in log:
+                pytest.skip("CMake found no C++ compiler for the native engine tests (tests/native)")
+            pytest.fail(f"native engine tests: CMake {step} failed\n{log}")
+    exe_name = NATIVE_EXE + (".exe" if sys.platform == "win32" else "")
+    for candidate in (build / "Release" / exe_name, build / exe_name):
+        if candidate.is_file():
+            return candidate
+    pytest.fail(f"native engine tests: {exe_name} not found under {build}")
+
+
+def _run_native(exe: Path, case: str, zero_copy: bool) -> None:
+    env = dict(os.environ)
+    if zero_copy:
+        env.pop(ZERO_COPY_ENV, None)  # default: on
+    else:
+        env[ZERO_COPY_ENV] = "0"
+    res = _run_logged([str(exe), case], 300, env=env)
+    assert res.returncode == 0, (f"{exe.name} {case} failed ({res.returncode})\n"
+                                 f"--- stdout ---\n{res.stdout[-6000:]}\n--- stderr ---\n{res.stderr[-4000:]}")
+
+
+@pytest.mark.parametrize("zero_copy", [True, False], ids=["zero_copy", "copy"])
+def test_engine_dynamic_output_shapes(native_engine_test: Path, zero_copy: bool) -> None:
+    """Outputs whose shape changes between calls (100 -> 40 -> 100 ... elements) come back with exactly the
+    elements of each call, and no buffer smaller than the tensor's dataSize is ever bound to an output."""
+    _run_native(native_engine_test, "dynamic-output", zero_copy)
 
 
 if __name__ == "__main__":
