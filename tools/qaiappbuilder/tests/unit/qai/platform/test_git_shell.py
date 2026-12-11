@@ -83,17 +83,36 @@ def test_localappdata_portable_git_wins_over_system(tmp_path):
     assert gs.resolve_git_shell("bash") == str(portable)
 
 
-def test_prefers_arch_matching_front_end(tmp_path, monkeypatch):
+def test_portable_git_prefers_arch_matching_front_end(tmp_path, monkeypatch):
+    # PortableGit's tool dirs are put on PATH by _build_exec_env, so either
+    # front-end works and the arch-matching one is preferred.
     monkeypatch.setattr(gs, "current_pe_machine", lambda: 0xAA64)
-    root = tmp_path / "pf" / "Git"
+    root = tmp_path / "local" / "QAIModelBuilder" / "git"
     _pe(root / "bin" / "bash.exe", 0x8664)
     arm = root / "usr" / "bin" / "bash.exe"
     _pe(arm, 0xAA64)
     assert gs.resolve_git_shell("bash") == str(arm)
 
 
-def test_falls_back_to_first_when_no_arch_match(tmp_path):
+def test_system_git_never_uses_usr_bin_even_if_arch_matches(tmp_path, monkeypatch):
+    # usr\bin\bash.exe starts with the inherited PATH and cannot find ls/sed/git;
+    # only the bin\ wrapper sets up /usr/bin + /mingw64/bin (verified on Git 2.55).
+    monkeypatch.setattr(gs, "current_pe_machine", lambda: 0xAA64)
     root = tmp_path / "pf" / "Git"
+    wrapper = root / "bin" / "bash.exe"
+    _pe(wrapper, 0x8664)  # x64 Git on an ARM64 process: arch differs
+    _pe(root / "usr" / "bin" / "bash.exe", 0xAA64)
+    assert gs.resolve_git_shell("bash") == str(wrapper)
+
+
+def test_system_git_with_only_usr_bin_is_not_usable(tmp_path):
+    _pe(tmp_path / "pf" / "Git" / "usr" / "bin" / "bash.exe", 0x8664)
+    assert gs.resolve_git_shell("bash") is None
+    assert gs.git_bash_available() is False
+
+
+def test_falls_back_to_first_when_no_arch_match(tmp_path):
+    root = tmp_path / "local" / "QAIModelBuilder" / "git"
     first = root / "bin" / "bash.exe"
     _pe(first, 0x014C)
     _pe(root / "usr" / "bin" / "bash.exe", 0x014C)

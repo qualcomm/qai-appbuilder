@@ -5128,6 +5128,13 @@ class OrchestrateDiscussionUseCase:
                 continue
             if name in effective_set:
                 out.append(dict(s))
+        # Same Git-bash hint the main agent's `exec` gets (shared helper).
+        try:
+            from qai.platform.process.git_shell import apply_exec_hint
+
+            out = apply_exec_hint(out)
+        except Exception:  # noqa: BLE001 - a hint must never break a turn
+            pass
         return out
 
     # ------------------------------------------------------------------

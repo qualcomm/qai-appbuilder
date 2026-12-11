@@ -60,14 +60,15 @@ __all__ = [
 # tool-call quality; do NOT truncate it to a summary.
 
 AVAILABLE_TOOLS_SECTION: str = (
-    "AVAILABLE TOOLS: This environment includes PortableGit with Unix "
-    "tools. You can use: git, bash, sh, grep, sed, awk, find, diff, "
-    "patch, curl, tar, gzip, xargs, sort, uniq, wc, head, tail, cut, tr, "
-    "tee, cat, ls, cp, mv, rm, mkdir, touch, chmod, ssh, scp. These are "
-    "native ARM64 binaries and work without WSL. "
+    "AVAILABLE TOOLS: When Git for Windows (Git Bash) is installed, this "
+    "environment has Unix tools. You can use: git, bash, sh, grep, sed, awk, "
+    "find, diff, patch, curl, tar, gzip, xargs, sort, uniq, wc, head, tail, "
+    "cut, tr, tee, cat, ls, cp, mv, rm, mkdir, touch, chmod, ssh, scp. They "
+    "work without WSL. "
     "IMPORTANT: To use Unix tools (ls, grep, cat, etc.), you MUST "
     "explicitly set shell='sh' — they do NOT work under shell='cmd' or "
-    "shell='auto' (which may resolve to cmd.exe)."
+    "shell='auto' (which may resolve to cmd.exe). If shell='sh' reports "
+    "that no Git bash is available, use shell='cmd' / 'powershell' instead."
 )
 
 
@@ -89,7 +90,7 @@ SHELL_ALIAS_ENUM: tuple[str, ...] = ("auto", "cmd", "powershell", "sh", "bash")
 SHELL_ALIAS_DESCRIPTION: str = (
     "Shell interpreter: 'auto' (default, auto-detect based on syntax / "
     "platform default), 'cmd' (force cmd.exe), 'powershell' (force "
-    "PowerShell 5.1 — powershell.exe), or 'sh' / 'bash' (force PortableGit "
+    "PowerShell 5.1 — powershell.exe), or 'sh' / 'bash' (force Git Bash "
     "bash — required for POSIX tools like ls, grep, cat, mv, rm, for shell "
     "scripts with a #!/bin/bash shebang, AND for any MULTI-LINE POSIX "
     "payload such as a heredoc (`<<'EOF' … EOF`) or a herestring (`<<<`). "

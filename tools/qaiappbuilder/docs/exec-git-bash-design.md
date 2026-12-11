@@ -1,6 +1,13 @@
 # exec 工具的 Git Bash 支持:设计文档(草案)
 
-状态:草案,未实施。日期:2026-12-11。
+状态:A 层已实施(分支 feat/exec-git-bash-detect);B 层(安装器自动安装 Git)暂不做。日期:2026-12-11。
+
+实施中根据 review 做的调整:
+- 系统 Git 只认 `bin\{sh,bash}.exe`,不选 `usr\bin`:实测 `usr\bin\bash.exe` 启动时不补 PATH,`ls`/`sed`/`git` 全部找不到;架构匹配只用于 `%LOCALAPPDATA%\QAIModelBuilder\git`(那里的 PATH 由 `_build_exec_env` 补)。
+- 提示通过 `git_shell.apply_exec_hint` 在主会话、子代理、讨论发言人三处追加,避免各写一份。
+- 工具描述、Host Environment、`AVAILABLE_TOOLS` 里的 “PortableGit” 统一改为 “Git Bash”。
+- `background_process` 现在也按 PE 架构挑选 PortableGit 目录里的 bash(以前取第一个存在的),这是行为变化。
+- 本改动只对 Windows 生效:非 Windows 上 `resolve_git_shell` 返回 `None`,`exec` 仍直接用系统 `sh`,也不追加提示。
 
 ## 1. 背景与目标
 

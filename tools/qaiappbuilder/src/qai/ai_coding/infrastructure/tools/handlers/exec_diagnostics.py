@@ -684,11 +684,11 @@ def format_exit_diagnostics(
     ):
         return (
             "\n[hint] msys2/Cygwin tool failed to initialise. Possible causes:\n"
-            "  • PortableGit not installed or not on PATH (Setup.bat installs PortableGit "
-            "and configures PATH; an external shell may not inherit it)\n"
+            "  • Git for Windows (Git Bash) not installed, or its tools not on PATH "
+            "(an external shell may not inherit it)\n"
             "  • Tool/runtime architecture mismatch (e.g. loading x64 msys2 libs on ARM64)\n"
             "  • System-level Job Object / global named-object limits (enterprise EDR / group policy)\n"
-            "Affected PortableGit tools: bash, tail, head, grep, sed, awk, wc, "
+            "Affected Git Bash tools: bash, tail, head, grep, sed, awk, wc, "
             "cat, ls, cp, mv, rm, find, sort, uniq, tr, tee, xargs, etc.\n"
             "Alternatives:\n"
             "  • Text tail (tail -N): Python `subprocess.run(..., capture_output=True).stdout.splitlines()[-N:]` "

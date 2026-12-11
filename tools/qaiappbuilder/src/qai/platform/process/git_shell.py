@@ -9,17 +9,28 @@ Single source of truth shared by the ``exec`` tool, the chat-streaming exec
 path and ``background_process`` (previously three copies that only looked in
 ``%LOCALAPPDATA%\QAIModelBuilder\git``).
 
-Candidate order (first group that has an existing file wins; inside a group the
-front-end whose PE machine matches the running process is preferred):
+Windows only: on Linux / macOS this returns ``None`` and callers keep using
+the OS's own ``/bin/sh`` (``_select_shell`` runs ``[shell, "-c", cmd]``).
+
+Candidate order (first group that has an existing file wins):
 
 1. ``%LOCALAPPDATA%\QAIModelBuilder\git`` — only present when the user ran
    ``Setup.bat --git``. Kept first so existing installs behave as before.
+   Both ``bin\`` and ``usr\bin\`` are candidates and the front-end whose PE
+   machine matches the running process is preferred: ``_build_exec_env``
+   puts this directory's tool dirs on PATH, so either front-end works.
 2. The system Git for Windows: registry ``GitForWindows\InstallPath``
    (HKLM then HKCU), then ``%ProgramFiles%\Git`` / ``%ProgramFiles(x86)%\Git`` /
-   ``%LOCALAPPDATA%\Programs\Git``.
+   ``%LOCALAPPDATA%\Programs\Git``. ONLY ``bin\{sh,bash}.exe`` qualifies, never
+   ``usr\bin``: the ``bin\`` wrapper makes bash put ``/usr/bin`` and
+   ``/mingw64/bin`` on PATH, whereas ``usr\bin\bash.exe`` starts with the
+   inherited PATH and cannot find ``ls`` / ``sed`` / ``git``. We do not touch
+   the system Git's PATH, so choosing ``usr\bin`` would break every command.
+   Architecture is NOT used to choose between candidates here (there is one).
 
-The system Git's PATH is deliberately NOT touched by callers: ``bash.exe``
-adds ``/usr/bin`` and ``/mingw64/bin`` itself.
+Shared by ``qai.ai_coding`` (exec tool), ``qai.platform.background_process`` and
+the chat context (tool-description hint). ``qai/tools/infrastructure/exec_env.py``
+only builds PATH and does not resolve bash, so it does not use this module.
 
 Lives in ``qai.platform`` (the shared kernel) so every bounded context may use
 it without breaking the ``context-isolation`` contract.
@@ -36,6 +47,7 @@ from pathlib import Path
 
 __all__ = [
     "GIT_BASH_HINT",
+    "apply_exec_hint",
     "clear_cache",
     "exec_tool_hint",
     "current_pe_machine",
@@ -94,24 +106,35 @@ def _registry_install_paths() -> list[Path]:
         return []
     found: list[Path] = []
     for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        try:
-            with winreg.OpenKey(hive, r"SOFTWARE\GitForWindows") as key:
-                value, _ = winreg.QueryValueEx(key, "InstallPath")
-        except OSError:
-            continue
-        if isinstance(value, str) and value:
-            found.append(Path(value))
+        # Read the 64-bit view so a 32-bit interpreter does not land in
+        # WOW6432Node; also try the default view for per-user / 32-bit Git.
+        for view in (winreg.KEY_WOW64_64KEY, 0):
+            try:
+                with winreg.OpenKey(
+                    hive,
+                    r"SOFTWARE\GitForWindows",
+                    0,
+                    winreg.KEY_READ | view,
+                ) as key:
+                    value, _ = winreg.QueryValueEx(key, "InstallPath")
+            except OSError:
+                continue
+            if isinstance(value, str) and value:
+                path = Path(value)
+                if path not in found:
+                    found.append(path)
     return found
 
 
-def _candidate_groups(shell_name: str) -> list[list[Path]]:
+def _candidate_groups(shell_name: str) -> list[tuple[list[Path], bool]]:
+    """Candidate groups as ``(paths, arch_match)``; see the module docstring."""
     exe = f"{shell_name}.exe"
-    groups: list[list[Path]] = []
+    groups: list[tuple[list[Path], bool]] = []
 
     local = os.environ.get("LOCALAPPDATA", "")
     if local:
         root = Path(local) / "QAIModelBuilder" / "git"
-        groups.append([root / "bin" / exe, root / "usr" / "bin" / exe])
+        groups.append(([root / "bin" / exe, root / "usr" / "bin" / exe], True))
 
     system_roots = _registry_install_paths()
     for env_name, sub in (
@@ -127,14 +150,14 @@ def _candidate_groups(shell_name: str) -> list[list[Path]]:
     seen: set[str] = set()
     system: list[Path] = []
     for root in system_roots:
-        for rel in (("bin", exe), ("usr", "bin", exe)):
-            cand = root.joinpath(*rel)
-            key = str(cand).lower()
-            if key not in seen:
-                seen.add(key)
-                system.append(cand)
+        # ``bin\`` only — see the module docstring (PATH is set by that wrapper).
+        cand = root / "bin" / exe
+        key = str(cand).lower()
+        if key not in seen:
+            seen.add(key)
+            system.append(cand)
     if system:
-        groups.append(system)
+        groups.append((system, False))
     return groups
 
 
@@ -162,10 +185,10 @@ def resolve_git_shell(shell_name: str) -> str | None:
         if until is not None and now < until:
             return None
     chosen: str | None = None
-    for group in _candidate_groups(shell_name):
+    for group, arch_match in _candidate_groups(shell_name):
         existing = [c for c in group if c.is_file()]
         if existing:
-            chosen = _pick(existing)
+            chosen = _pick(existing) if arch_match else str(existing[0])
             break
     with _lock:
         if chosen is not None:
@@ -199,6 +222,29 @@ GIT_BASH_HINT = (
 def exec_tool_hint() -> str:
     """Text to append to the ``exec`` description, or ``""`` without Git bash."""
     return GIT_BASH_HINT if git_bash_available() else ""
+
+
+def apply_exec_hint(schemas: list[dict]) -> list[dict]:
+    """Return *schemas* with the Git-bash hint appended to ``exec``'s description.
+
+    Shared by every place that advertises tools to a model (main chat turn,
+    sub-agent, discussion speaker) so they cannot drift. Returns the input
+    object unchanged when no Git bash exists; never mutates the input or the
+    shared tool registry. Evaluated per call, so installing Git mid-session
+    takes effect without a restart.
+    """
+    hint = exec_tool_hint()
+    if not hint:
+        return schemas
+    out: list[dict] = []
+    for schema in schemas:
+        fn = schema.get("function") if isinstance(schema, dict) else None
+        if isinstance(fn, dict) and fn.get("name") == "exec":
+            desc = fn.get("description") or ""
+            out.append({**schema, "function": {**fn, "description": f"{desc}\n\n{hint}"}})
+        else:
+            out.append(schema)
+    return out
 
 
 def clear_cache() -> None:

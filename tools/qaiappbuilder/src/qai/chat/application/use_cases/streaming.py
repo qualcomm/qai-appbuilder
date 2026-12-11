@@ -838,7 +838,7 @@ def _build_local_env_facts() -> str:
         "- `exec` picks its shell per command. It switches to PowerShell for "
         "a leading `& `, a Verb-Noun cmdlet (e.g. `Get-ChildItem`), a "
         "`$variable` or PowerShell operators/pipelines; to POSIX sh (when "
-        "PortableGit is installed) for heredocs, `&&`/`||` chains, `$(...)` "
+        "Git Bash is installed) for heredocs, `&&`/`||` chains, `$(...)` "
         "or `/c/...` paths; otherwise it runs cmd.exe. Never mix syntax from "
         "different shells in one command."
     )
@@ -1168,32 +1168,6 @@ def _apply_cloud_tool_description_overrides(
                     new_params["properties"] = new_props
                 new_fn["parameters"] = new_params
         out.append({**schema, "function": new_fn})
-    return out
-
-
-def _apply_git_bash_exec_hint(
-    schemas: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Append the Git-Bash guidance to ``exec``'s description when bash exists.
-
-    Evaluated per request (the probe is cached and re-validated), so installing
-    Git mid-session takes effect without a restart. Returns the input
-    unchanged when no Git bash is found, so such machines see today's text.
-    Never mutates the input or the shared registry.
-    """
-    from qai.platform.process.git_shell import exec_tool_hint
-
-    hint = exec_tool_hint()
-    if not hint:
-        return schemas
-    out: list[dict[str, Any]] = []
-    for schema in schemas:
-        fn = schema.get("function") if isinstance(schema, dict) else None
-        if isinstance(fn, dict) and fn.get("name") == "exec":
-            desc = fn.get("description") or ""
-            out.append({**schema, "function": {**fn, "description": f"{desc}\n\n{hint}"}})
-        else:
-            out.append(schema)
     return out
 
 
@@ -9841,7 +9815,9 @@ class StreamChatUseCase:
 
         if base:
             try:
-                base = _apply_git_bash_exec_hint(base)
+                from qai.platform.process.git_shell import apply_exec_hint
+
+                base = apply_exec_hint(base)
             except Exception:  # noqa: BLE001 — a hint must never break a turn
                 pass
             extra["tools_schemas"] = base

@@ -266,13 +266,14 @@ def _resolve_portable_git_shell(shell_name: str) -> str | None:
 
     return git_shell.resolve_git_shell(shell_name)
 
+
 def _resolve_shell_alias(alias: str | None) -> str:
     """Map the LLM-facing shell alias to a concrete shell path.
 
     Aliases (mirrors the ``exec`` tool for a consistent LLM UX):
 
     * ``None`` / ``"auto"`` — :func:`shell.acceptable` auto-select.
-    * ``"sh"`` / ``"bash"``  — PortableGit ``bash.exe`` (POSIX tools such
+    * ``"sh"`` / ``"bash"``  — Git Bash ``bash.exe`` (POSIX tools such
                               as ``ls`` / ``grep`` / ``mv`` require it).
     * ``"powershell"``      — ``powershell.exe`` (PowerShell 5.1) on
                               PATH, else ``pwsh.exe``, else fallback.
@@ -280,15 +281,15 @@ def _resolve_shell_alias(alias: str | None) -> str:
 
     Falls back to :func:`shell.acceptable` when a specific alias cannot
     be resolved on the current platform (e.g. ``"sh"`` on a machine
-    without PortableGit). The caller (``start``) uses the returned path
+    without Git Bash). The caller (``start``) uses the returned path
     directly; :func:`shell.build_argv` dispatches on its basename.
     """
     if alias in (None, "", "auto"):
         return shell_module.acceptable()
     if alias in ("sh", "bash"):
-        # LLM-facing ``sh``/``bash`` map to PortableGit's ``bash.exe`` (the
+        # LLM-facing ``sh``/``bash`` map to Git Bash's ``bash.exe`` (the
         # kind ``build_argv`` dispatches on is bash — MSYS bash is the
-        # canonical POSIX shell on this platform). If PortableGit is
+        # canonical POSIX shell on this platform). If Git Bash is
         # missing, fall back to the platform default so we still spawn.
         resolved = _resolve_portable_git_shell("bash")
         if resolved is not None:
