@@ -1171,6 +1171,32 @@ def _apply_cloud_tool_description_overrides(
     return out
 
 
+def _apply_git_bash_exec_hint(
+    schemas: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Append the Git-Bash guidance to ``exec``'s description when bash exists.
+
+    Evaluated per request (the probe is cached and re-validated), so installing
+    Git mid-session takes effect without a restart. Returns the input
+    unchanged when no Git bash is found, so such machines see today's text.
+    Never mutates the input or the shared registry.
+    """
+    from qai.platform.process.git_shell import exec_tool_hint
+
+    hint = exec_tool_hint()
+    if not hint:
+        return schemas
+    out: list[dict[str, Any]] = []
+    for schema in schemas:
+        fn = schema.get("function") if isinstance(schema, dict) else None
+        if isinstance(fn, dict) and fn.get("name") == "exec":
+            desc = fn.get("description") or ""
+            out.append({**schema, "function": {**fn, "description": f"{desc}\n\n{hint}"}})
+        else:
+            out.append(schema)
+    return out
+
+
 def _takeover_turn_wire_blocks(
     state: "_TurnBodyState",
 ) -> list[dict[str, Any]]:
@@ -9814,6 +9840,10 @@ class StreamChatUseCase:
                     base = _apply_cloud_tool_description_overrides(base, _overrides)
 
         if base:
+            try:
+                base = _apply_git_bash_exec_hint(base)
+            except Exception:  # noqa: BLE001 — a hint must never break a turn
+                pass
             extra["tools_schemas"] = base
 
     async def _resolve_code_persona(self, extra: dict[str, Any]) -> None:

@@ -254,44 +254,17 @@ class Active:
 
 
 def _resolve_portable_git_shell(shell_name: str) -> str | None:
-    r"""Resolve PortableGit's ``sh.exe`` / ``bash.exe`` to an absolute path.
+    r"""Resolve a Git ``sh.exe`` / ``bash.exe`` to an absolute path.
 
-    Mirrors the resolver used by the ``exec`` tool
-    (``qai.ai_coding.infrastructure.tools.handlers.exec._resolve_portable_git_shell``)
-    so ``background_process`` and ``exec`` present a consistent shell
-    surface to the LLM. Kept local (not imported from ai_coding) to avoid a
-    cross-module import (``background_process`` is a
-    ``qai.platform`` bounded context; it must not depend on
-    ``qai.ai_coding``).
-
-    State-Truth-First: Windows has no ``sh`` on PATH; the anchor is
-    ``%LOCALAPPDATA%\QAIModelBuilder\git``, matching Setup.bat / the
-    exec-tool env builder. Returns None when PortableGit is absent or
-    ``LOCALAPPDATA`` is empty; callers fall back to the shell auto-picker.
-
-    Architecture: PortableGit ships both ``bin\`` and ``usr\bin\``; on
-    WoS these can differ in PE machine (ARM64 vs x86-64). We return the
-    first existing candidate — we do NOT try to arch-match the current
-    process here because the caller path is a background daemon that may
-    be a different arch from the eventual child; the child surfacing a
-    normal spawn error is preferable to us pre-emptively disabling a
-    working shell.
+    Delegates to :func:`qai.platform.process.git_shell.resolve_git_shell`, the
+    single resolver shared with the ``exec`` tool, so ``background_process`` and
+    ``exec`` present a consistent shell surface: ``%LOCALAPPDATA%\QAIModelBuilder\git``
+    (only after ``Setup.bat --git``) first, then the system Git for Windows.
+    Returns None when none is found; callers fall back to the shell auto-picker.
     """
-    if sys.platform != "win32":
-        return None
-    if shell_name not in ("sh", "bash"):
-        return None
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if not local_app_data:
-        return None
-    git_root = Path(local_app_data) / "QAIModelBuilder" / "git"
-    exe = f"{shell_name}.exe"
-    candidates = [git_root / "bin" / exe, git_root / "usr" / "bin" / exe]
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    from qai.platform.process import git_shell
 
+    return git_shell.resolve_git_shell(shell_name)
 
 def _resolve_shell_alias(alias: str | None) -> str:
     """Map the LLM-facing shell alias to a concrete shell path.

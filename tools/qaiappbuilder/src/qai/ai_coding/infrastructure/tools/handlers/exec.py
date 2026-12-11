@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import platform
 import re
 import sys
 import tempfile
@@ -58,6 +57,7 @@ from qai.platform.process import (
     no_window_creationflags,
     terminate_process_tree,
 )
+from qai.platform.process import git_shell as _git_shell
 from qai.platform.process.ports import (
     ProcessExecutionRequest,
     ProcessRunnerPort,
@@ -454,115 +454,26 @@ def _write_powershell_script_temp(wrapped_command: str) -> Path:
 
 
 def _pe_machine(path: Path) -> int | None:
-    """Return the PE ``Machine`` value of a Windows executable, or ``None``.
-
-    Reads the COFF header machine field (offset ``e_lfanew + 4``). Used to
-    verify a PortableGit ``sh.exe`` / ``bash.exe`` (and its real MSYS backend)
-    matches the CURRENT process architecture BEFORE spawning it — a mismatched
-    binary (e.g. an x86-64 backend spawned from an ARM64-native parent, with
-    x64 emulation disabled) fails to load with ``0xC000007B``
-    (STATUS_INVALID_IMAGE_FORMAT), not a clean error. Any read failure returns
-    ``None``.
-
-    PE machine constants: ``0x8664`` = x86-64, ``0xAA64`` = ARM64,
-    ``0x014C`` = x86-32.
-    """
-    try:
-        with path.open("rb") as fh:
-            if fh.read(2) != b"MZ":
-                return None
-            fh.seek(0x3C)
-            e_lfanew = int.from_bytes(fh.read(4), "little")
-            fh.seek(e_lfanew)
-            if fh.read(4) != b"PE\x00\x00":
-                return None
-            return int.from_bytes(fh.read(2), "little")
-    except OSError:
-        return None
+    """PE ``Machine`` of an executable (shared impl: ``qai.platform.process.git_shell``)."""
+    return _git_shell.pe_machine(path)
 
 
 def _current_pe_machine() -> int | None:
-    """PE ``Machine`` value matching the current Python process architecture.
-
-    Uses ``platform.machine()`` (the running interpreter's arch) so we only
-    accept a PortableGit shell the OS can actually run in THIS process. Returns
-    ``None`` for an unrecognised arch (then no PE-arch check is applied).
-    """
-    machine = platform.machine().upper()
-    if machine in ("AMD64", "X86_64", "EM64T"):
-        return 0x8664
-    if machine in ("ARM64", "AARCH64"):
-        return 0xAA64
-    if machine in ("X86", "I386", "I686"):
-        return 0x014C
-    return None
+    """PE ``Machine`` matching the current process (shared impl)."""
+    return _git_shell.current_pe_machine()
 
 
 def _resolve_portable_git_shell(shell_name: str) -> str | None:
-    r"""Resolve the FULL path to PortableGit's ``sh.exe`` / ``bash.exe``, or None.
+    r"""Resolve the absolute path of a Git ``sh.exe`` / ``bash.exe``, or None.
 
-    State-Truth-First (AGENTS.md 铁律4): Windows has no ``sh`` on PATH, and a
-    bare ``argv[0]="sh"`` cannot be spawned by ``create_subprocess_exec``. We
-    resolve the ABSOLUTE path from the same structural anchor ``_build_exec_env``
-    uses (``%LOCALAPPDATA%\QAIModelBuilder\git``) — never a hard-coded per-user
-    path.
-
-    Architecture selection (2026-07-12): PortableGit ships the shell under both
-    ``bin\`` and ``usr\bin\``, and on a Windows-on-Snapdragon install these can
-    differ (``bin\sh.exe`` = ARM64 native, ``usr\bin\sh.exe`` = x86-64). We
-    prefer the candidate whose PE machine MATCHES the current process (so the
-    front-end we spawn is native and directly loadable). We do NOT try to
-    predict whether the MSYS backend it may fork into can run — that depends on
-    the host's runtime x86 emulation, which is not knowable from the file
-    headers; if it genuinely cannot run, the child surfaces a normal non-zero
-    exit rather than us pre-emptively disabling a working shell.
-
-    Returns the arch-matching front-end path; if none matches the process arch,
-    the first existing candidate; ``None`` when PortableGit is absent /
-    ``LOCALAPPDATA`` is empty (caller raises a friendly ToolError).
+    Thin wrapper over :func:`qai.platform.process.git_shell.resolve_git_shell`
+    (shared with the chat-streaming exec path and ``background_process``).
+    Looks at ``%LOCALAPPDATA%\QAIModelBuilder\git`` (only present after
+    ``Setup.bat --git``) first, then the system Git for Windows (registry
+    ``InstallPath`` / ``Program Files\Git``). The name is kept because callers
+    and tests patch it.
     """
-    if shell_name not in ("sh", "bash"):
-        return None
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if not local_app_data:
-        return None
-    git_root = Path(local_app_data) / "QAIModelBuilder" / "git"
-    exe = f"{shell_name}.exe"
-    # ``bin\`` first: on WoS it holds the ARM64-native front-end; ``usr\bin\``
-    # is the fallback (and the x86-64 build on WoS).
-    candidates = [git_root / "bin" / exe, git_root / "usr" / "bin" / exe]
-    existing = [c for c in candidates if c.is_file()]
-    if not existing:
-        return None
-    want = _current_pe_machine()
-    chosen: str | None = None
-    if want is not None:
-        # Prefer the front-end whose arch matches this process (native, no
-        # cross-arch load of argv[0] itself).
-        for candidate in existing:
-            if _pe_machine(candidate) == want:
-                chosen = str(candidate)
-                break
-    if chosen is None:
-        chosen = str(existing[0])
-    # TEMP DIAGNOSTIC (2026-07-12): capture daemon-side resolution truth.
-    try:
-        import platform as _plat
-        _diag = (
-            f"resolve({shell_name}) LOCALAPPDATA={local_app_data!r} "
-            f"machine={_plat.machine()!r} want=0x{want or 0:X} "
-            f"existing={[(str(c), '0x%X' % (_pe_machine(c) or 0)) for c in existing]} "
-            f"chosen={chosen!r}"
-        )
-        with open(
-            Path(os.environ.get("TEMP", "C:/Windows/Temp")) / "qai_sh_debug.log",
-            "a", encoding="utf-8",
-        ) as _fh:
-            import datetime as _dt
-            _fh.write(f"[{_dt.datetime.now().isoformat()}] pid={os.getpid()} {_diag}\n")
-    except Exception:
-        pass
-    return chosen
+    return _git_shell.resolve_git_shell(shell_name)
 
 
 _WIN_PATH_RE = re.compile(
@@ -718,10 +629,13 @@ def _select_shell(
         resolved = _resolve_portable_git_shell(shell)
         if resolved is None:
             raise ToolError(
-                f"exec: shell='{shell}' 在本机不可用（未找到 PortableGit "
-                f"{shell}.exe）。请运行 Setup.bat --git 安装 PortableGit 到 "
-                "%LOCALAPPDATA%\\QAIModelBuilder\\git，或改用 shell='cmd' / "
-                "shell='powershell' 执行该命令。"
+                f"exec: shell='{shell}' is not available on this machine "
+                f"(no Git for Windows {shell}.exe found in "
+                "%LOCALAPPDATA%\\QAIModelBuilder\\git, the registry "
+                "InstallPath or Program Files\\Git). Do NOT retry shell='sh': "
+                "re-run this command with shell='cmd' or shell='powershell' "
+                "(use native syntax for that shell). If the user wants POSIX "
+                "tools, they can install Git for Windows."
             )
         command = nul_redirects_to_dev_null(_sanitize_win_paths_for_bash(command))
         return [resolved, "-c", command], False
@@ -1993,23 +1907,6 @@ async def _run_via_process_runner(
         output_byte_cap=EXEC_MAX_OUTPUT_BYTES,
         ask_pending_probe=ask_pending_probe,
     )
-    # TEMP DIAGNOSTIC (2026-07-12): capture the EXACT argv + PATH the daemon
-    # hands to the runner, so a spawn crash (0xC000007B) can be diagnosed.
-    try:
-        _env = _build_exec_env(guard_token=guard_token, allow_x86=allow_x86)
-        with open(
-            Path(os.environ.get("TEMP", "C:/Windows/Temp")) / "qai_sh_debug.log",
-            "a", encoding="utf-8",
-        ) as _fh:
-            import datetime as _dt
-            _fh.write(
-                f"[{_dt.datetime.now().isoformat()}] pid={os.getpid()} "
-                f"RUNNER argv={list(argv)} cwd={cwd!r} "
-                f"runner={type(runner).__name__} "
-                f"PATH_head={_env.get('PATH','')[:400]!r}\n"
-            )
-    except Exception:
-        pass
     # D2-B: sample wall-clock BEFORE the runner spawns the child so the
     # post-run audit query can filter to denies triggered by THIS subprocess.
     spawn_started_at = datetime.now(tz=timezone.utc)
