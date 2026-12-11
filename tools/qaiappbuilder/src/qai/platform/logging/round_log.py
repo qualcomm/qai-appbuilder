@@ -72,6 +72,26 @@ def tool_names(tool_calls: Iterable[Mapping[str, Any]] | None) -> list[str]:
     return out
 
 
+def _agent_call_args(tool_calls: Iterable[Mapping[str, Any]] | None) -> list[str]:
+    """Truncated raw arguments of ``agent`` / ``sub_agent`` calls (diagnostics only)."""
+    out: list[str] = []
+    for call in tool_calls or ():
+        if not isinstance(call, Mapping):
+            continue
+        fn = call.get("function")
+        fn = fn if isinstance(fn, Mapping) else {}
+        name = call.get("tool_name") or call.get("name") or fn.get("name")
+        if name not in ("agent", "sub_agent"):
+            continue
+        raw = (
+            call.get("arguments")
+            if call.get("arguments") is not None
+            else call.get("args", call.get("input", fn.get("arguments")))
+        )
+        out.append(f"{name}:{str(raw)[:200]}")
+    return out[:6]
+
+
 def log_round(
     *,
     round_no: int,
@@ -104,6 +124,9 @@ def log_round(
         }
         if selected_model and selected_model != model:
             fields["selected_model"] = selected_model
+        agent_args = _agent_call_args(tool_calls)
+        if agent_args:
+            fields["agent_args"] = agent_args
         for key, value in (extra or {}).items():
             fields.setdefault(key, value)
         _log.info(event, **fields)

@@ -76,6 +76,18 @@ def log_llm_request(
             "tools": _count(payload.get("tools")),
             "stream": bool(payload.get("stream", False)),
         }
+        # Diagnostics: is the spawn tool (``agent``) / the observer (``sub_agent``)
+        # actually advertised on this request?
+        tool_list = payload.get("tools")
+        if isinstance(tool_list, list | tuple):
+            advertised = set()
+            for t in tool_list:
+                fn = t.get("function") if isinstance(t, Mapping) else None
+                nm = fn.get("name") if isinstance(fn, Mapping) else None
+                if nm in ("agent", "sub_agent"):
+                    advertised.add(nm)
+            fields["has_agent"] = "agent" in advertised
+            fields["has_sub_agent"] = "sub_agent" in advertised
         if requested_model and requested_model != sent:
             fields["requested_model"] = requested_model
         _log.info("llm.request", **fields)
