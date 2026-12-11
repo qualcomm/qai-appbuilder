@@ -55,6 +55,7 @@ static std::set<uint32_t> sg_powerConfigIds = {};
 // caller's buffers directly instead of AppBuilder copying them into / out of the tensors' own buffers
 // (a full extra copy of every input and output per inference; tens of MB for large models).
 // On by default. Set QAI_APPBUILDER_ZERO_COPY_IO=0 (or off/false/no) to go back to the copying path.
+// The variable is read once, at the first inference of the process; later changes have no effect.
 static bool zeroCopyIoEnabled() {
   static const bool enabled = []() {
     const char* env = getenv("QAI_APPBUILDER_ZERO_COPY_IO");
@@ -2195,6 +2196,11 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
           // graphExecute() (or on any early exit), so the tensors always end up owning their own
           // buffers again.
           const bool zeroCopyIo = zeroCopyIoEnabled();
+          // Inputs are bound in place only for in-process calls. A non-zero 'share_memory_size' means
+          // the inputs live in a QNNContextProc shared-memory mapping (QAIAppSvc ModelRun()): those
+          // are still copied into the tensors' own buffers, so QNN never reads the cross-process
+          // mapping directly. The outputs of such calls go to private buffers first either way.
+          const bool zeroCopyInputs = zeroCopyIo && !shareMemory && 0 == share_memory_size;
 
           // Output buffers QNN writes into directly (zero-copy outputs). Declared before 'binding' so
           // it is destroyed after it: a buffer is never released while a tensor still points at it.
@@ -2214,7 +2220,7 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
           iotensor::ClientBufferBinding binding(static_cast<size_t>(graphInfo.numInputTensors) +
                                                 static_cast<size_t>(graphInfo.numOutputTensors));
 
-          if (zeroCopyIo) {
+          if (zeroCopyInputs) {
             if (iotensor::StatusCode::SUCCESS !=
               m_ioTensor.bindInputTensors((uint32_t)graphIdx, inputBuffers, inputs, graphInfo, m_inputDataType, binding)) {
               returnStatus = StatusCode::FAILURE;

@@ -27,6 +27,7 @@ QNNContext::QNNContext(const std::string& model_name,
                        bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs) {
     m_model_name = model_name;
 
+    dropInputMeta(model_name);  // a re-created model may have new metadata
     g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
 }
 
@@ -48,6 +49,7 @@ QNNContext::QNNContext(const std::string& model_name,
     m_model_name = model_name;
     m_lora_adapters = lora_adapters;
 
+    dropInputMeta(model_name);  // a re-created model may have new metadata
     g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
 }
 
@@ -120,9 +122,10 @@ uint64_t QNNContext::getProfilingEvent(uint32_t eventType){
 }
 
 QNNContext::~QNNContext() {
-    if (m_proc_name.empty())
+    if (m_proc_name.empty()) {
+        dropInputMeta(m_model_name);
         g_LibAppBuilder.ModelDestroy(m_model_name);
-    else {
+    } else {
         dropNativeInputMeta_P(m_model_name, m_proc_name);
         g_LibAppBuilder.ModelDestroy(m_model_name, m_proc_name);
     }

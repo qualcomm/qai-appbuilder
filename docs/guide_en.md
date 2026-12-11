@@ -480,7 +480,13 @@ OutputPool.GetIdleBytes()    # bytes currently kept idle by the pool
 
 The limit can also be set with the environment variable `QAI_APPBUILDER_OUTPUT_POOL_MB` before the first inference (`0` disables the pool). `QNNContextProc` does not use the pool.
 
-💡 **Zero-copy I/O**: for `QNNContext`, `Inference()` hands your input arrays to QNN in place (a C-contiguous float32 array, or a NATIVE-mode array, aligned to 16 bytes, is not copied first) and QNN writes float32/NATIVE outputs straight into the returned arrays. This removes one full copy of every input and output per call, which matters for models with tens of MB of I/O (e.g. KV-cache tensors). Inputs that need conversion (float32 data for a quantized tensor) and `QNNContextProc` shared-memory outputs are handled as before. Set the environment variable `QAI_APPBUILDER_ZERO_COPY_IO=0` to turn it off.
+💡 **Zero-copy I/O**: for `QNNContext`, `Inference()` hands your input arrays to QNN in place (a C-contiguous float32 array, or a NATIVE-mode array, aligned to 16 bytes, is not copied first) and QNN writes float32/NATIVE outputs straight into the returned arrays. This removes one full copy of every input and output per call, which matters for models with tens of MB of I/O (e.g. KV-cache tensors). Inputs that need conversion (float32 data for a quantized tensor) are copied as before.
+
+- Because QNN reads the input arrays during the call, do not modify them (e.g. from another thread) until `Inference()` has returned.
+- `QNNContextProc`: the inputs in shared memory are still copied in the service process; outputs that need no conversion are written by QNN into a buffer of the service process and then copied into shared memory as before.
+- Set the environment variable `QAI_APPBUILDER_ZERO_COPY_IO=0` to turn it off. The variable is read once, at the first inference of the process (for `QNNContextProc`, of the service process), so set it before that; changing it later has no effect.
+
+In FLOAT mode (the default `input_data_type`), every input must have at least as many elements as the model tensor (see `getInputShapes()`): a smaller array raises `ValueError`, a larger one gives a `RuntimeWarning` and only its first elements are used.
 
 ##### Model Information Query Methods
 

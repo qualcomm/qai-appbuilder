@@ -481,7 +481,13 @@ OutputPool.GetIdleBytes()    # 当前池中空闲保留的字节数
 
 也可以在首次推理前通过环境变量 `QAI_APPBUILDER_OUTPUT_POOL_MB` 设置上限（`0` 表示禁用）。`QNNContextProc` 不使用该内存池。
 
-💡 **零拷贝 I/O**：对 `QNNContext`，`Inference()` 会把输入数组原地交给 QNN（C 连续、16 字节对齐的 float32 数组或 NATIVE 模式数组不再先拷贝一份），并让 QNN 把 float32/NATIVE 输出直接写入返回的数组。这样每次推理省去所有输入和输出各一次完整拷贝，对 I/O 达到数十 MB 的模型（例如 KV-cache 张量）效果明显。需要转换的输入（float32 数据对应量化张量）以及 `QNNContextProc` 的共享内存输出仍按原方式处理。设置环境变量 `QAI_APPBUILDER_ZERO_COPY_IO=0` 可关闭该功能。
+💡 **零拷贝 I/O**：对 `QNNContext`，`Inference()` 会把输入数组原地交给 QNN（C 连续、16 字节对齐的 float32 数组或 NATIVE 模式数组不再先拷贝一份），并让 QNN 把 float32/NATIVE 输出直接写入返回的数组。这样每次推理省去所有输入和输出各一次完整拷贝，对 I/O 达到数十 MB 的模型（例如 KV-cache 张量）效果明显。需要转换的输入（float32 数据对应量化张量）仍按原方式拷贝。
+
+- 由于 QNN 在推理过程中直接读取输入数组，在 `Inference()` 返回之前不要修改这些数组（例如在其他线程中修改）。
+- `QNNContextProc`：共享内存中的输入在服务进程中仍会拷贝；无需转换的输出由 QNN 写入服务进程的缓冲区，然后像以前一样拷贝到共享内存。
+- 设置环境变量 `QAI_APPBUILDER_ZERO_COPY_IO=0` 可关闭该功能。该变量只在进程首次推理时读取一次（对 `QNNContextProc` 而言是服务进程），因此需在此之前设置，之后再修改不会生效。
+
+在 FLOAT 模式（默认的 `input_data_type`）下，每个输入的元素个数不能少于模型张量的元素个数（见 `getInputShapes()`）：元素更少会抛出 `ValueError`，元素更多会给出 `RuntimeWarning`，并且只使用前面的元素。
 
 ##### 模型信息查询方法
 
