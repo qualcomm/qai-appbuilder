@@ -89,6 +89,8 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
         "name": "sub_agent",
         "description": (
             "Observe and steer sub-agents you have spawned.\n\n"
+            "This tool does NOT start sub-agents — to start one, call the "
+            "``agent`` tool.\n\n"
             "A sub-agent is spawned via the ``agent`` tool, which returns "
             "IMMEDIATELY (t=0) with a handle naming the sub-agent id — it "
             "never blocks on the sub-agent's work.  **Its result is "
@@ -422,7 +424,9 @@ class SubAgentToolHandler:
             return await self._stop(request)
         return (
             f"[sub_agent error] unknown action '{action}'. "
-            "Valid actions: list, status, inspect, wait, wait_any, stop."
+            "Valid actions: list, status, inspect, wait, wait_any, stop. "
+            "This tool only observes/controls existing sub-agents; to "
+            "START or resume one, call the ``agent`` tool instead."
         )
 
     # ------------------------------------------------------------------
