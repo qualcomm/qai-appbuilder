@@ -75,23 +75,12 @@ def test_registry_value_without_file_is_ignored(tmp_path, monkeypatch):
     assert gs.resolve_git_shell("bash") is None
 
 
-def test_localappdata_portable_git_wins_over_system(tmp_path):
-    portable = tmp_path / "local" / "QAIModelBuilder" / "git" / "bin" / "bash.exe"
-    system = tmp_path / "pf" / "Git" / "bin" / "bash.exe"
-    _pe(portable, 0x8664)
-    _pe(system, 0x8664)
-    assert gs.resolve_git_shell("bash") == str(portable)
-
-
-def test_portable_git_prefers_arch_matching_front_end(tmp_path, monkeypatch):
-    # PortableGit's tool dirs are put on PATH by _build_exec_env, so either
-    # front-end works and the arch-matching one is preferred.
-    monkeypatch.setattr(gs, "current_pe_machine", lambda: 0xAA64)
+def test_localappdata_portable_git_dir_is_not_looked_up(tmp_path):
+    # The exe installer never creates it, so it is intentionally not a source.
     root = tmp_path / "local" / "QAIModelBuilder" / "git"
     _pe(root / "bin" / "bash.exe", 0x8664)
-    arm = root / "usr" / "bin" / "bash.exe"
-    _pe(arm, 0xAA64)
-    assert gs.resolve_git_shell("bash") == str(arm)
+    _pe(root / "usr" / "bin" / "bash.exe", 0x8664)
+    assert gs.resolve_git_shell("bash") is None
 
 
 def test_system_git_never_uses_usr_bin_even_if_arch_matches(tmp_path, monkeypatch):
@@ -109,14 +98,6 @@ def test_system_git_with_only_usr_bin_is_not_usable(tmp_path):
     _pe(tmp_path / "pf" / "Git" / "usr" / "bin" / "bash.exe", 0x8664)
     assert gs.resolve_git_shell("bash") is None
     assert gs.git_bash_available() is False
-
-
-def test_falls_back_to_first_when_no_arch_match(tmp_path):
-    root = tmp_path / "local" / "QAIModelBuilder" / "git"
-    first = root / "bin" / "bash.exe"
-    _pe(first, 0x014C)
-    _pe(root / "usr" / "bin" / "bash.exe", 0x014C)
-    assert gs.resolve_git_shell("bash") == str(first)
 
 
 def test_sh_and_bash_resolve_independently(tmp_path):

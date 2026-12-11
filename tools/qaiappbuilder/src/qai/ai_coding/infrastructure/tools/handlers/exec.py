@@ -468,10 +468,9 @@ def _resolve_portable_git_shell(shell_name: str) -> str | None:
 
     Thin wrapper over :func:`qai.platform.process.git_shell.resolve_git_shell`
     (shared with the chat-streaming exec path and ``background_process``).
-    Looks at ``%LOCALAPPDATA%\QAIModelBuilder\git`` (only present after
-    ``Setup.bat --git``) first, then the system Git for Windows (registry
-    ``InstallPath`` / ``Program Files\Git``). The name is kept because callers
-    and tests patch it.
+    Looks for the system Git for Windows (registry ``InstallPath`` /
+    ``Program Files\Git``, ``bin\`` wrapper only). The name is kept because
+    callers and tests patch it.
     """
     return _git_shell.resolve_git_shell(shell_name)
 
@@ -630,8 +629,7 @@ def _select_shell(
         if resolved is None:
             raise ToolError(
                 f"exec: shell='{shell}' is not available on this machine "
-                f"(no Git for Windows {shell}.exe found in "
-                "%LOCALAPPDATA%\\QAIModelBuilder\\git, the registry "
+                f"(Git for Windows {shell}.exe not found via the registry "
                 "InstallPath or Program Files\\Git). Do NOT retry shell='sh': "
                 "re-run this command with shell='cmd' or shell='powershell' "
                 "(use native syntax for that shell). If the user wants POSIX "

@@ -5,28 +5,27 @@
 
 r"""Locate a usable Git-for-Windows ``bash.exe`` / ``sh.exe``.
 
-Single source of truth shared by the ``exec`` tool, the chat-streaming exec
-path and ``background_process`` (previously three copies that only looked in
-``%LOCALAPPDATA%\QAIModelBuilder\git``).
+Single source of truth shared by the ``exec`` tool and ``background_process``
+(previously two copies that only looked in
+``%LOCALAPPDATA%\QAIModelBuilder\git``, a directory the exe installer never
+creates). Only the system Git for Windows is looked up now.
 
 Windows only: on Linux / macOS this returns ``None`` and callers keep using
 the OS's own ``/bin/sh`` (``_select_shell`` runs ``[shell, "-c", cmd]``).
 
-Candidate order (first group that has an existing file wins):
+Lookup order (first existing file wins): registry
+``GitForWindows\InstallPath`` (HKLM then HKCU), then ``%ProgramFiles%\Git`` /
+``%ProgramFiles(x86)%\Git`` / ``%LOCALAPPDATA%\Programs\Git``. ONLY
+``bin\{sh,bash}.exe`` qualifies, never ``usr\bin``: the ``bin\`` wrapper makes
+bash put ``/usr/bin`` and ``/mingw64/bin`` on PATH, whereas
+``usr\bin\bash.exe`` starts with the inherited PATH and cannot find ``ls`` /
+``sed`` / ``git``. We do not touch the system Git's PATH, so choosing
+``usr\bin`` would break every command.
 
-1. ``%LOCALAPPDATA%\QAIModelBuilder\git`` — only present when the user ran
-   ``Setup.bat --git``. Kept first so existing installs behave as before.
-   Both ``bin\`` and ``usr\bin\`` are candidates and the front-end whose PE
-   machine matches the running process is preferred: ``_build_exec_env``
-   puts this directory's tool dirs on PATH, so either front-end works.
-2. The system Git for Windows: registry ``GitForWindows\InstallPath``
-   (HKLM then HKCU), then ``%ProgramFiles%\Git`` / ``%ProgramFiles(x86)%\Git`` /
-   ``%LOCALAPPDATA%\Programs\Git``. ONLY ``bin\{sh,bash}.exe`` qualifies, never
-   ``usr\bin``: the ``bin\`` wrapper makes bash put ``/usr/bin`` and
-   ``/mingw64/bin`` on PATH, whereas ``usr\bin\bash.exe`` starts with the
-   inherited PATH and cannot find ``ls`` / ``sed`` / ``git``. We do not touch
-   the system Git's PATH, so choosing ``usr\bin`` would break every command.
-   Architecture is NOT used to choose between candidates here (there is one).
+Existence of the file is the only check; the shell is not launched to probe it.
+Results are cached in memory for this process: a hit is re-validated with
+``is_file`` on every call, a miss is reused for 30 s, so installing Git while
+the app runs takes effect within 30 s with no restart.
 
 Shared by ``qai.ai_coding`` (exec tool), ``qai.platform.background_process`` and
 the chat context (tool-description hint). ``qai/tools/infrastructure/exec_env.py``
@@ -126,15 +125,11 @@ def _registry_install_paths() -> list[Path]:
     return found
 
 
-def _candidate_groups(shell_name: str) -> list[tuple[list[Path], bool]]:
-    """Candidate groups as ``(paths, arch_match)``; see the module docstring."""
+def _candidates(shell_name: str) -> list[Path]:
+    """``bin\\<shell>.exe`` of every known Git for Windows root, in lookup order."""
     exe = f"{shell_name}.exe"
-    groups: list[tuple[list[Path], bool]] = []
 
     local = os.environ.get("LOCALAPPDATA", "")
-    if local:
-        root = Path(local) / "QAIModelBuilder" / "git"
-        groups.append(([root / "bin" / exe, root / "usr" / "bin" / exe], True))
 
     system_roots = _registry_install_paths()
     for env_name, sub in (
@@ -156,19 +151,7 @@ def _candidate_groups(shell_name: str) -> list[tuple[list[Path], bool]]:
         if key not in seen:
             seen.add(key)
             system.append(cand)
-    if system:
-        groups.append((system, False))
-    return groups
-
-
-def _pick(existing: list[Path]) -> str:
-    """Prefer the front-end matching the process arch, else the first one."""
-    want = current_pe_machine()
-    if want is not None:
-        for cand in existing:
-            if pe_machine(cand) == want:
-                return str(cand)
-    return str(existing[0])
+    return system
 
 
 def resolve_git_shell(shell_name: str) -> str | None:
@@ -185,10 +168,9 @@ def resolve_git_shell(shell_name: str) -> str | None:
         if until is not None and now < until:
             return None
     chosen: str | None = None
-    for group, arch_match in _candidate_groups(shell_name):
-        existing = [c for c in group if c.is_file()]
-        if existing:
-            chosen = _pick(existing) if arch_match else str(existing[0])
+    for cand in _candidates(shell_name):
+        if cand.is_file():
+            chosen = str(cand)
             break
     with _lock:
         if chosen is not None:
