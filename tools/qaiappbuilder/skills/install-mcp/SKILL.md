@@ -1,8 +1,8 @@
 ---
 name: install-mcp
-description: Install, register, test and manage MCP (Model Context Protocol) servers, including installing a local Python .whl file as an MCP server. Use the mcp_manage tool.
-tags: mcp, install, wheel, whl, server, model context protocol
-use_for: Installing an MCP server from a local .whl file, adding or removing an MCP server, enabling or disabling an MCP server, checking why an MCP server is not connected, turning the MCP master switch on
+description: Install, register, test and manage MCP (Model Context Protocol) servers: a local Python .whl, or a prebuilt program (an .exe, or a .zip / .tar archive that contains one). Use the mcp_manage tool.
+tags: mcp, install, wheel, whl, exe, zip, tar, server, model context protocol
+use_for: Installing an MCP server from a local .whl file or from a downloaded .exe / .zip / .tar package, adding or removing an MCP server, enabling or disabling an MCP server, checking why an MCP server is not connected, turning the MCP master switch on
 ---
 
 # Install / manage an MCP server
@@ -12,13 +12,28 @@ do NOT `pip install` into the host environment yourself, and do NOT call the
 `/api/chat/mcp/...` HTTP endpoints with `exec` / `web_fetch` — `mcp_manage` does all of
 that correctly (own venv, entry-point lookup, registration, connection test).
 
+## Do not ask what the user already told you
+
+A file the user names, together with "install it", **is** the authorization. Do not use the
+`question` tool to re-confirm its path, the server name, the launch arguments, or "shall I
+install it?". Decide them yourself, say what you chose in your reply, and carry on. Derive the
+name from the package (letters / digits / `_` `.` `-` only; add the product when the package is
+per-product, e.g. `qualcomm-skills-mcp-sm8975`) so it does not clash with a server already
+registered (`mcp_manage(action="status")`).
+
+Ask (`question`) only when you genuinely cannot decide from the files:
+- the MCP master switch is OFF (turning it on is the user's call);
+- the package offers several different products or programs and nothing says which one;
+- a path is blocked (`[FileGuard]`), or an error you cannot fix yourself.
+
+Never install a file the user did not name.
+
 ## Installing a local `.whl` as an MCP server
 
-1. **Confirm with the user** (use the `question` tool) before installing anything:
-   - the full path of the `.whl` file, and
-   - the server name to register it under (suggest one derived from the package name,
-     letters / digits / `_` `.` `-` only, e.g. `quts_skill_validator`).
-   Installing a package runs third-party code on the user's machine — never skip this.
+1. **Take the path from the user's request** and pick the server name yourself (derived from
+   the package name, e.g. `quts_skill_validator`) — see the rule above; do not ask for either.
+   Installing a package runs third-party code on the user's machine, which is why it must be a
+   file the user named.
 2. **Find the documented launch command.** Look for a README next to the `.whl`
    (`read` the folder / `README*.md`) and note the `command` + `args` of its MCP config
    example. Many stdio servers only work when started with a flag — typically
@@ -65,6 +80,39 @@ that correctly (own venv, entry-point lookup, registration, connection test).
 7. Tell the user the result. **A newly connected server's tools become callable from the
    NEXT turn**, not this one — say so, and use them in the following message.
 
+## Installing a prebuilt program (`.exe`, or a `.zip` / `.tar` that contains one)
+
+Many MCP servers ship as a program, not a wheel. Do the whole job without asking (see the rule
+above):
+
+1. **Unpack it where it can stay**, e.g. `<working directory>/mcp/<name>` — not a temp folder.
+   The registration points at the program where it sits, and these packages usually keep data
+   files (a database, `manifest.json`) next to it and need that layout unchanged. Archives are
+   often nested (a zip inside a zip, or a `.tar`): keep unpacking until you can see the
+   README / QUICKSTART and the programs. Use `exec` with what the machine has (`unzip`, `tar`,
+   or PowerShell `Expand-Archive`).
+2. **Pick the program for this machine.** `system_info` gives the CPU architecture; folders are
+   usually named like `windows_x64` / `windows_arm64` / `linux_x64`.
+3. **Read the package's README / QUICKSTART** for the stdio launch command, its arguments
+   (commonly `serve` or `--stdio`) and any environment variable. Use `<program> --help` only to
+   confirm a subcommand.
+   **The README often describes the launch *after* the package's own setup has run** (the setup
+   copies the data to a central folder and sets a variable such as `QUALCOMM_MCP_PATH`, so a
+   bare `serve` finds it). Since you do not run that setup, run `<program> serve --help` and
+   point the server at the data files that sit in the unpacked package with the option it lists
+   (for example `--database <alias>=<path to the .sqlite3>`), with absolute paths.
+4. **Do NOT run the package's own setup** — `configure`, `install`, `harness add ...` or
+   anything like it. Those typically add the program to the user's `PATH`, create folders in
+   the user profile and write into other clients' configs (Claude Code, Codex): nothing the
+   user asked for, since this app registers the server itself. Read-only commands such as
+   `--help`, `--version` and `doctor` are fine; skip `harness ...` entirely.
+5. **Register it**: `mcp_manage(action="add", name="<name>", transport="stdio",
+   command="<absolute path of the program>", args=[...], env={...})`. The result already says
+   whether it connected and lists its tools.
+6. If the result says the master switch is OFF, follow step 5 of the wheel flow above (ask,
+   then `set_global_enabled`). Otherwise `mcp_manage(action="test", name="<name>")`, and
+   tell the user the tools become callable from the NEXT turn.
+
 ## Other actions
 
 | Goal | Call |
@@ -106,3 +154,9 @@ that correctly (own venv, entry-point lookup, registration, connection test).
   already have done part of its work. Tell the user, ask whether to check the result or run it
   again, and do not re-run it on your own.
 - **Status shows `(disabled)`** — the per-server switch is off: `action="enable"`.
+- **A registered program does not connect, or its search/list tools return nothing** — check
+  the `args` against the README (a missing subcommand such as `serve` is the usual cause) and
+  that its data files (database, `manifest.json`) are still next to it. A bare `serve` that
+  prints `database ... not found` is looking for data the package's setup would have installed:
+  pass the data path explicitly (see `serve --help`, e.g. `--database <alias>=<path>`). Fix with
+  `add` using the same name; do not run the package's `configure`.
