@@ -36,6 +36,7 @@ __all__ = [
     "ProcessNotFound",
     "Ready",
     "ReadyPortInUse",
+    "ShellUnavailable",
     "StartInput",
     "Status",
     "TERMINAL_STATUSES",
@@ -280,14 +281,14 @@ class StartInput:
     # the LLM-facing aliases exposed by ``tool_schemas``:
     #
     #   ``"auto"``       — same as None (auto-select).
-    #   ``"sh"``         — force PortableGit bash.exe (bash back-end;
+    #   ``"sh"``         — force Git Bash bash.exe (bash back-end;
     #                      required for POSIX tools like ``ls`` / ``grep`` /
     #                      ``mv`` / ``rm`` / ``git`` scripts).
     #   ``"powershell"`` — force PowerShell 5.1 (``powershell.exe``).
     #   ``"cmd"``        — force ``cmd.exe``.
     #
     # The manager resolves this to an absolute executable path via the same
-    # PortableGit-aware lookup that the ``exec`` tool uses, so the LLM sees a
+    # Git-Bash-aware lookup that the ``exec`` tool uses, so the LLM sees a
     # consistent shell-selection surface across both tools.
     shell: str | None = None
     # 2026-07-09: opt-in flag for native FileGuard guard-token injection.
@@ -335,7 +336,7 @@ class StartInput:
         # None / "auto" for auto-select). The enum is shared with the
         # ``exec`` tool via :data:`qai.platform.tool_docs.SHELL_ALIAS_ENUM`
         # so both tools present a consistent surface to the LLM. The
-        # manager resolves each alias to a concrete PortableGit / system
+        # manager resolves each alias to a concrete Git Bash / system
         # shell path.
         if self.shell is not None:
             if not isinstance(self.shell, str):
@@ -378,6 +379,16 @@ class InvalidReadyPattern(ManagerError):
 
     Raised synchronously by :meth:`BackgroundProcessManagerPort.start`
     BEFORE the child process is spawned.
+    """
+
+
+class ShellUnavailable(ManagerError):
+    """An explicit ``shell='sh'`` / ``'bash'`` was requested but no Git Bash exists.
+
+    Raised synchronously BEFORE the child is spawned (Windows only: on POSIX
+    the OS's own ``sh`` / ``bash`` is used). Mirrors the ``exec`` tool, which
+    also refuses instead of silently running a POSIX command under cmd /
+    PowerShell.
     """
 
 

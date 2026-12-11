@@ -618,7 +618,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "name": "exec",
             # V1 parity (backend/tools/_exec.py:1556-1575): keep the FULL
             # operator-manual description verbatim. On-device models rely on
-            # the PortableGit Unix-tool catalogue and the "prefer Unix tools /
+            # the Git Bash Unix-tool catalogue and the "prefer Unix tools /
             # dedicated tools over cmd built-ins" guidance to generate commands
             # that actually run cleanly in this environment; the prior 1-line
             # summary dropped all of it and made the model reach for less
@@ -631,7 +631,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             # The AppContainer / LPAC sandbox execution chain was removed
             # (see ``docs/85-tasks/windows-acl-sandbox-cleanup-2026-07-01.md``);
             # cmd built-ins now work, but we still steer the model toward
-            # PortableGit Unix tools / dedicated file tools because they are
+            # Git Bash Unix tools / dedicated file tools because they are
             # cross-shell portable, produce better output, and are the
             # long-term safe defaults.
             #
@@ -645,11 +645,12 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "description": (
                 "Execute a one-shot command on the Windows system and wait "
                 "for it to finish, returning its full output. Supports "
-                "cmd.exe, PowerShell 5.1, and the PortableGit Unix shell "
-                "(sh/bash). The shell is auto-detected by default: commands "
+                "cmd.exe, PowerShell 5.1, and the Git Bash Unix shell "
+                "(sh/bash, when Git for Windows is installed). The shell is "
+                "auto-detected by default: commands "
                 "with PowerShell syntax (& call operator, cmdlets like "
                 "Get-ChildItem, $variables) use powershell.exe; otherwise "
-                "cmd.exe is used. Set shell='sh' to use the PortableGit "
+                "cmd.exe is used. Set shell='sh' to use the Git Bash "
                 "Unix shell explicitly.\n\n"
                 "Slowness is fine here. A command that runs to completion "
                 "belongs in this tool however long it takes — builds, "
@@ -1572,7 +1573,7 @@ CLOUD_TOOL_DESCRIPTION_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
     },
     "exec": {
-        # Cloud variant: keep the PortableGit Unix-tool catalogue + the
+        # Cloud variant: keep the Git Bash Unix-tool catalogue + the
         # "prefer Unix tools / dedicated tools" guidance (shared with the
         # on-device variant), then APPEND cloud-only procedural steering
         # (prefer dedicated file tools, PowerShell 5.1 has no ``&&``,
@@ -1584,7 +1585,7 @@ CLOUD_TOOL_DESCRIPTION_OVERRIDES: dict[str, dict[str, Any]] = {
         # AppContainer / LPAC sandbox execution chain was removed (see
         # ``docs/85-tasks/windows-acl-sandbox-cleanup-2026-07-01.md``);
         # cmd built-ins now work, but we still steer the cloud model toward
-        # PortableGit Unix tools / dedicated file tools for the same
+        # Git Bash Unix tools / dedicated file tools for the same
         # portability + output-quality reasons as the on-device variant.
         #
         # 2026-07-13: rebuilt on top of the shared ``qai.platform.tool_docs``
@@ -1597,11 +1598,12 @@ CLOUD_TOOL_DESCRIPTION_OVERRIDES: dict[str, dict[str, Any]] = {
         "description": (
             "Execute a one-shot command on Windows and wait for it to "
             "finish, returning its full output. Supports cmd.exe, "
-            "PowerShell 5.1, and the PortableGit Unix shell (sh/bash). The "
+            "PowerShell 5.1, and the Git Bash Unix shell (sh/bash, when Git "
+            "for Windows is installed). The "
             "shell is auto-detected by default: commands with PowerShell "
             "syntax (& call operator, cmdlets like Get-ChildItem, "
             "$variables) will automatically use powershell.exe; otherwise "
-            "cmd.exe is used. Set shell='sh' to use the PortableGit Unix "
+            "cmd.exe is used. Set shell='sh' to use the Git Bash Unix "
             "shell explicitly.\n\n"
             "Slowness is fine here. A command that runs to completion "
             "belongs in this tool however long it takes — builds, installs, "

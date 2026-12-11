@@ -838,7 +838,7 @@ def _build_local_env_facts() -> str:
         "- `exec` picks its shell per command. It switches to PowerShell for "
         "a leading `& `, a Verb-Noun cmdlet (e.g. `Get-ChildItem`), a "
         "`$variable` or PowerShell operators/pipelines; to POSIX sh (when "
-        "PortableGit is installed) for heredocs, `&&`/`||` chains, `$(...)` "
+        "Git Bash is installed) for heredocs, `&&`/`||` chains, `$(...)` "
         "or `/c/...` paths; otherwise it runs cmd.exe. Never mix syntax from "
         "different shells in one command."
     )
@@ -9814,6 +9814,12 @@ class StreamChatUseCase:
                     base = _apply_cloud_tool_description_overrides(base, _overrides)
 
         if base:
+            try:
+                from qai.platform.process.git_shell import apply_exec_hint
+
+                base = apply_exec_hint(base, is_local=is_local)
+            except Exception:  # noqa: BLE001 — a hint must never break a turn
+                pass
             extra["tools_schemas"] = base
 
     async def _resolve_code_persona(self, extra: dict[str, Any]) -> None:
