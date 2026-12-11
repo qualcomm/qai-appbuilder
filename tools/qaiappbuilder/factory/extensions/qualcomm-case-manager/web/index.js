@@ -166,8 +166,8 @@ export function activate(api) {
   const labelOf = (key) => (FIELD_LABELS[key] ? FIELD_LABELS[key]() : key);
   // The text behind the small (i) next to the field: what the number is for, and what is filled in.
   const TRACKING_HINT = () => tr(
-    "客户跟踪号是客户内部问题跟踪系统里的编号，可以用来跟踪高通的 case。默认自动填入“用户名_年月日时分秒毫秒”；如果你有真实的内部编号，请改成真实值。",
-    "The customer tracking number is the number in the customer's own issue-tracking system and can be used to follow the Qualcomm case. It is filled in automatically as \"user name_yyyymmddhhmmssfff\"; if you have a real internal number, replace it with that.",
+    "客户跟踪号是客户内部问题跟踪系统里的编号，可以用来跟踪高通的 case。选填；没有就留空，发送时自动填 None。如果你有真实的内部编号，请填真实值。",
+    "The customer tracking number is the number in the customer's own issue-tracking system and can be used to follow the Qualcomm case. Optional: leave it empty and None is sent. If you have a real internal number, enter it.",
   );
   const WIRELESS_PA1 = ["Modem Software", "RF Software"];
   const TELAF_PA2 = ["TelAF", "TelAF (Telematics Application Framework)"];
@@ -302,12 +302,8 @@ export function activate(api) {
             case_number: source.case_number || "", comment: source.comment || "", contact_email: source.contact_email || "",
             missing: source.missing || [],
           }));
-          // A new case needs its own tracking number: the template's would repeat the old case's.
-          if (copy.mode === "new") {
-            const fresh = generatedTracking();
-            if (fresh) copy.fields.CustomerTrackingNumber = fresh;
-            else delete copy.fields.CustomerTrackingNumber;
-          }
+          // A new case does not inherit the template's tracking number (left empty, it becomes "None").
+          if (copy.mode === "new") delete copy.fields.CustomerTrackingNumber;
           const attachments = files.value.map((f) => ({ path: f.path, size: f.size || 0, purpose: f.purpose || "" }));
           adopt({ ...copy, id: "", status: "unsubmitted", submitted_case: "", attachments });
           dirty.value = true; // not saved yet
@@ -373,18 +369,9 @@ export function activate(api) {
             error.value = message(err);
           }
         }
-        // `<Case API user name>_<yyyymmddhhmmssfff>` in local time: the same value the server makes when a
-        // draft is saved without one. Empty when no account is saved yet.
-        function generatedTracking() {
-          if (!accountName.value) return "";
-          const d = new Date();
-          const p = (n) => String(n).padStart(2, "0");
-          return `${accountName.value}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${String(d.getMilliseconds()).padStart(3, "0")}`;
-        }
         function newDraft(mode) {
           resetMessages();
-          const fields = mode === "new" && generatedTracking() ? { CustomerTrackingNumber: generatedTracking() } : {};
-          adopt({ mode, fields, attachments: [], project_type: "", case_number: "", comment: "", contact_email: "" });
+          adopt({ mode, fields: {}, attachments: [], project_type: "", case_number: "", comment: "", contact_email: "" });
           dirty.value = true;
         }
         async function back() {
@@ -649,7 +636,7 @@ export function activate(api) {
             selectField(labelOf("CaseType"), f.CaseType, fixed("case_types"), (v) => { f.CaseType = v; }, "case-f-CaseType"),
             textField("ContactEmail", { ph: "name@company.com" }),
             textField("AMSSDMSSBuildID", { ph: tr("你使用的 Qualcomm 软件 Build ID，最多 75 个字符", "The Qualcomm software build ID you use, at most 75 characters") }),
-            textField("CustomerTrackingNumber", { hint: TRACKING_HINT() }),
+            textField("CustomerTrackingNumber", { required: false, placeholder: "None", hint: TRACKING_HINT() }),
           ];
         };
         const fixedTypes = () => (((options.value && options.value.project_types) || ["other", "wireless-device"]).map((v) => ({ value: v, label: v })));

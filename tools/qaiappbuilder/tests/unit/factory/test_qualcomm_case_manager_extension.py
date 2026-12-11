@@ -379,7 +379,7 @@ def test_saving_accepts_an_incomplete_draft_and_reports_what_is_missing(world) -
     assert "`question`" not in out and "You cannot submit it" in out
     draft_id = _draft_id(out)
     found = _route(world, "GET", f"drafts/{draft_id}")
-    assert found["fields"] == {"subject": "x", "description": "d"}
+    assert found["fields"] == {"subject": "x", "description": "d", "CustomerTrackingNumber": "None"}
     assert {"CustomerProjectId", "priority", "CaseType", "ContactEmail"} <= set(found["missing"])
     assert world.api.calls == []
 
@@ -417,8 +417,9 @@ def test_the_skill_marks_every_required_field_as_required(world) -> None:
     pay = sys.modules[f"{world.prefix}.payload"]
     text = _skill_text()
     rows = {ln.split("|")[1].strip(): ln for ln in text.splitlines() if ln.startswith("| ") and "|" in ln[2:]}
-    for label in ("软件 Build ID", "客户跟踪号", "联系人邮箱"):
+    for label in ("软件 Build ID", "联系人邮箱"):
         assert "**必填**" in rows[label], f"{label} is not marked required"
+    assert "**选填**" in rows["客户跟踪号"], "the tracking number is optional (None when empty)"
     for label in ("FieldTest、TelAFReleaseID、TestCase",):
         assert "可留空" in rows[label]
     # the list of required fields in the skill covers what the code requires
@@ -435,9 +436,9 @@ def test_the_skill_marks_every_required_field_as_required(world) -> None:
         "CaseType": "Case 类型",
         "ContactEmail": "联系人邮箱",
         "AMSSDMSSBuildID": "Build ID",
-        "CustomerTrackingNumber": "客户跟踪号",
     }
-    assert set(covered) == set(pay.REQUIRED), "a required field is not listed in this test"
+    # the tracking number is sent always, but is optional for the user ("None" when empty)
+    assert set(covered) == set(pay.REQUIRED) - {"CustomerTrackingNumber"}, "a required field is not listed in this test"
     for field, token in covered.items():
         assert token in named, f"the skill's required list lacks {token} ({field})"
     # no wording that invites leaving a required field blank
@@ -454,7 +455,7 @@ def test_check_is_where_the_strict_validation_happens(world) -> None:
         ({"subject": "x"}, "Missing required fields"),
         (_fields(CaseType="Whatever"), "documented value"),
         (_fields(AMSSDMSSBuildID="b" * 76), "75"),
-        # (a missing tracking number is filled in on save when there is an account)
+        # (a missing tracking number is filled in with "None" on save)
     ]:
         draft_id = _draft_id(h(**base, fields=fields))
         out = _route(world, "POST", "write/prepare", {"draft_id": draft_id})
@@ -481,7 +482,7 @@ def test_the_skill_text_agrees_with_the_rules_in_the_code(world) -> None:
         named = set(re.findall(r"`([^`]+)`", row(key)))
         assert named and named <= accepted, f"{key}: {sorted(named - accepted)}"
     # the required text fields the skill collects are required by the code, and nothing else is
-    assert "CustomerTrackingNumber" in pay.REQUIRED and "客户跟踪号 | **必填**" in text
+    assert "CustomerTrackingNumber" in pay.REQUIRED and "客户跟踪号 | **选填**" in text
     assert "75" in text and "4000" in text, "the Build ID and comment limits are stated"
     for optional in sorted(pay.OPTIONAL):
         assert optional in text, f"the conditional field {optional} is not explained"
@@ -540,15 +541,6 @@ def test_the_case_command_opens_the_panels_and_explains_itself(world) -> None:
     # it is a slash command, not a button, and the command is declared for the app
     (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
     assert "case" in json.dumps(entry)
-
-
-def test_a_draft_without_a_tracking_number_reports_it_as_missing_when_there_is_no_account(
-    world,
-) -> None:
-    # with an account the extension fills it in (see the tests below); without one nothing can be
-    fields = {k: v for k, v in _fields().items() if k != "CustomerTrackingNumber"}
-    out = _call_tool(world, "case_save_draft", mode="new", project_type="other", fields=fields)
-    assert "CustomerTrackingNumber" in out
 
 
 def test_conditional_fields_are_reported_for_wireless_device(world) -> None:
@@ -1189,40 +1181,33 @@ def test_the_dialog_has_no_find_existing_cases_route_any_more(world) -> None:
     assert "tracking_number" in sys.modules[world.prefix]._QUERY_DESCRIPTION
 
 
-# -- the customer tracking number is filled in by the extension ----------------------------------
-
-STAMP = re.compile(r"^svc-account_\d{17}$")
-
+# -- the customer tracking number is optional: empty becomes "None" ----------------------------------
 
 def _no_tracking(**over) -> dict:
     return {k: v for k, v in _fields(**over).items() if k != "CustomerTrackingNumber"}
 
 
-def test_a_new_draft_without_a_tracking_number_gets_user_and_time(world) -> None:
-    _creds(world)
-    out = _tool_save(world, mode="new", project_type="other", fields=_no_tracking())
-    draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
-    assert STAMP.match(draft["fields"]["CustomerTrackingNumber"]), draft["fields"]
-    assert "CustomerTrackingNumber" not in draft["missing"]
+def test_a_new_draft_without_a_tracking_number_gets_none(world) -> None:
+    for creds in (True, False):  # with or without a saved account
+        if creds:
+            _creds(world)
+        out = _tool_save(world, mode="new", project_type="other", fields=_no_tracking())
+        draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
+        assert draft["fields"]["CustomerTrackingNumber"] == "None", draft["fields"]
+        assert "CustomerTrackingNumber" not in draft["missing"]
     # the form's own save does the same
     saved = _route(
         world, "POST", "drafts/save", {"mode": "new", "project_type": "other", "fields": {}}
     )
-    assert STAMP.match(saved["draft"]["fields"]["CustomerTrackingNumber"])
-
-
-def test_the_time_part_is_the_local_time_of_the_save(world) -> None:
-    _creds(world)
-    drafts_mod = sys.modules[f"{world.prefix}.drafts"]
-    whole = time.mktime((2026, 12, 8, 14, 5, 9, 0, 0, -1))
-    # milliseconds are part of it, and short ones are zero-padded (0.25 s and 0.005 s are exact)
-    assert drafts_mod.default_tracking_number(whole + 0.25) == "svc-account_20261208140509250"
-    assert drafts_mod.default_tracking_number(whole) == "svc-account_20261208140509000"
-    assert drafts_mod.default_tracking_number(whole + 0.5).endswith("500")
-    # two saves a millisecond apart do not collide
-    assert drafts_mod.default_tracking_number(whole + 0.25) != drafts_mod.default_tracking_number(
-        whole + 0.251
+    assert saved["draft"]["fields"]["CustomerTrackingNumber"] == "None"
+    # a blank one counts as empty too
+    blank = _route(
+        world,
+        "POST",
+        "drafts/save",
+        {"mode": "new", "project_type": "other", "fields": {"CustomerTrackingNumber": "  "}},
     )
+    assert blank["draft"]["fields"]["CustomerTrackingNumber"] == "None"
 
 
 def test_a_value_the_user_typed_is_never_replaced(world) -> None:
@@ -1252,11 +1237,20 @@ def test_a_re_save_keeps_the_number_the_draft_already_has(world) -> None:
     assert edited["draft"]["fields"]["CustomerTrackingNumber"] == "MY-1"
 
 
-def test_without_an_account_nothing_is_made_up(world) -> None:
-    out = _tool_save(world, mode="new", project_type="other", fields=_no_tracking())
-    draft = _route(world, "GET", f"drafts/{_draft_id(out)}")
-    assert "CustomerTrackingNumber" not in draft["fields"]
-    assert "CustomerTrackingNumber" in draft["missing"]
+def test_clearing_the_tracking_number_in_the_form_resets_it_to_none(world) -> None:
+    _creds(world)
+    out = _tool_save(world, mode="new", fields=_fields(CustomerTrackingNumber="OLD-1"))
+    draft_id = _draft_id(out)
+    assert _route(world, "GET", f"drafts/{draft_id}")["fields"]["CustomerTrackingNumber"] == "OLD-1"
+    # the form sends the field, now empty: the user wants no number
+    cleared = _route(
+        world,
+        "POST",
+        "drafts/save",
+        {"id": draft_id, "mode": "new", "fields": _fields(CustomerTrackingNumber="")},
+    )
+    assert cleared["draft"]["fields"]["CustomerTrackingNumber"] == "None"
+    assert _route(world, "GET", f"drafts/{draft_id}")["fields"]["CustomerTrackingNumber"] == "None"
 
 
 def test_an_existing_case_draft_gets_no_tracking_number(world) -> None:

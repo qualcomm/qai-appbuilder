@@ -33,11 +33,11 @@ Select the extension. Three buttons appear under the chat box: **Get started**, 
    The project box filters as you type. Click **Check**, read what will be sent, then **Confirm**. You can
    also start a draft yourself with **New case draft**.
 
-The **customer tracking number is required**: the Qualcomm service answers HTTP 500 when it is missing
-(the API document marks it optional). Because most people have no number to give, the extension fills it in when a
-new-case draft is saved: `<Case API user name>_<yyyymmddhhmmssfff>` (local time with milliseconds, for example `svc-account_20261208140509123`).
-The small (i) next to the field says what the number is for and that you can replace it with the real number of your
-own issue-tracking system (for example a Jira ID). A value you typed is never replaced; "New from this template" gets a fresh one. The dialog shows the remaining API calls once the service has reported them (it does so on
+The **customer tracking number is optional in the dialog**, but the Qualcomm service answers HTTP 500 when it is missing
+(the API document marks it optional). If you leave it empty, the extension fills in `None` when a
+new-case draft is saved (the service accepts repeated values).
+The small (i) next to the field says what the number is for and that you can enter the real number of your
+own issue-tracking system (for example a Jira ID). A value you typed is never replaced; "New from this template" starts empty (so `None`). The dialog shows the remaining API calls once the service has reported them (it does so on
 some responses only; until then the line is simply not shown; the base limit is about 500 a day).
 
 ## What it can do

@@ -52,7 +52,7 @@ _DRAFT_DESCRIPTION = (
     "popup), save at once. REQUIRED for a case: subject, "
     "description, CustomerProjectId, ProblemArea1/2/3, priority, CaseType, ContactEmail "
     "(a real address, never 'unknown'), AMSSDMSSBuildID and CustomerTrackingNumber (the "
-    "extension fills that one in itself: leave it out, never ask for it or invent it, pass it "
+    "extension sends None when it is empty: leave it out, never ask for it or invent it, pass it "
     "only when the user gave a real number); never "
     "suggest a required value may be left blank. Check a contact e-mail with "
     "case_query contacts before saving it. project_type is 'wireless-device' only for a "
