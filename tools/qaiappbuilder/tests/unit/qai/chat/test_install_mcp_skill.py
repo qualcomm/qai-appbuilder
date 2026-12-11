@@ -62,13 +62,21 @@ def test_skill_is_found_for_a_prebuilt_program_not_only_a_wheel() -> None:
     assert "exe" in [t.lower() for t in s.tags]
 
 
-def test_skill_tells_the_agent_not_to_re_ask_what_the_user_already_said() -> None:
+def test_wheel_flow_still_confirms_the_path_and_name_first() -> None:
     body = _body()
-    assert "Do not ask what the user already told you" in body
-    # the old rule made the agent stop and ask for the path and the name
-    assert "**Confirm with the user**" not in body
-    # ... but the master switch stays the user's decision
-    assert "Never turn it on without asking" in body
+    wheel = body[body.index("## Installing a local `.whl`"):body.index("## Installing a prebuilt program")]
+    assert "1. **Confirm with the user** (use the `question` tool) before installing anything:" in wheel
+    assert "never skip this" in wheel
+    assert "Never turn it on without asking" in wheel
+
+
+def test_exe_flow_confirms_once_then_stops_asking() -> None:
+    body = _body()
+    exe = body[body.index("## Installing a prebuilt program"):body.index("## Other actions")]
+    assert "confirm once" in exe
+    assert "in ONE question" in exe
+    assert "do **not** ask again" in exe
+    assert "Never turn it on without asking" in exe
 
 
 def test_skill_has_a_recipe_for_exe_packages_that_does_not_run_their_setup() -> None:
@@ -77,19 +85,21 @@ def test_skill_has_a_recipe_for_exe_packages_that_does_not_run_their_setup() -> 
     assert 'action="add"' in body and 'transport="stdio"' in body
     assert "system_info" in body  # pick the x64 / arm64 program for this machine
     # the package's own installer edits PATH, the user profile and other clients' configs
-    assert "Do NOT run the package's own setup" in body
+    assert "Do NOT run the program's own setup" in body
     assert "configure" in body and "harness" in body
     # without that setup a bare `serve` finds no data: the recipe must say how to point it at the package's files
     assert "serve --help" in body and "--database" in body
+    # it must be proven to work: data checked before, connected-with-tools after
+    assert "doctor --database" in body
+    assert "connected, with its tools listed" in body
 
 
-def test_tool_description_only_requires_asking_for_the_master_switch() -> None:
+def test_tool_description_still_asks_before_installing_and_before_the_switch() -> None:
     desc = MCP_MANAGE_TOOL_SCHEMA["function"]["description"]
+    assert "before install_wheel" in desc
     assert "before set_global_enabled" in desc
-    assert "before install_wheel" not in desc
-    assert "already authorized" in desc
 
 
-def test_main_agent_prompt_says_a_named_file_is_already_authorized() -> None:
+def test_main_agent_prompt_covers_exe_packages_and_forbids_their_own_setup() -> None:
     assert ".exe" in TOOL_USE_PHILOSOPHY_GUIDANCE
-    assert "already authorized" in TOOL_USE_PHILOSOPHY_GUIDANCE
+    assert "configure" in TOOL_USE_PHILOSOPHY_GUIDANCE

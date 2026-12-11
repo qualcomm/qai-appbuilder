@@ -22,8 +22,7 @@ Security stance (secure-by-default is a product decision, not the tool's):
   so plainly; the agent must ask the user and then call ``set_global_enabled``.
 * Installing a package runs third-party code. The tool validates its inputs
   (a real ``.whl`` file, a legal server name) but the *decision* to install is
-  the user's: the ``install-mcp`` skill only installs a file the user named and
-  does not make the agent re-confirm its path, name or arguments.
+  the user's -- the ``install-mcp`` skill makes the agent confirm first.
 * This tool is main-agent only (see ``tool_advertise.SUB_AGENT_EXCLUDED_TOOLS``).
 
 Best-effort like the other harness tools: errors come back as short diagnostic
@@ -106,8 +105,8 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
             "list tools), 'enable'/'disable' (one server), 'remove', "
             "'set_global_enabled' (the master switch). IMPORTANT: the master "
             "switch is a security setting -- ask the user (question tool) before "
-            "set_global_enabled. A file the user named and asked you to install "
-            "is already authorized: do not re-confirm its path, name or arguments."
+            "install_wheel (and before installing a downloaded program with add) "
+            "and before set_global_enabled."
         ),
         "parameters": {
             "type": "object",

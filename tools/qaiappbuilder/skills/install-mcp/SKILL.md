@@ -12,28 +12,13 @@ do NOT `pip install` into the host environment yourself, and do NOT call the
 `/api/chat/mcp/...` HTTP endpoints with `exec` / `web_fetch` — `mcp_manage` does all of
 that correctly (own venv, entry-point lookup, registration, connection test).
 
-## Do not ask what the user already told you
-
-A file the user names, together with "install it", **is** the authorization. Do not use the
-`question` tool to re-confirm its path, the server name, the launch arguments, or "shall I
-install it?". Decide them yourself, say what you chose in your reply, and carry on. Derive the
-name from the package (letters / digits / `_` `.` `-` only; add the product when the package is
-per-product, e.g. `qualcomm-skills-mcp-sm8975`) so it does not clash with a server already
-registered (`mcp_manage(action="status")`).
-
-Ask (`question`) only when you genuinely cannot decide from the files:
-- the MCP master switch is OFF (turning it on is the user's call);
-- the package offers several different products or programs and nothing says which one;
-- a path is blocked (`[FileGuard]`), or an error you cannot fix yourself.
-
-Never install a file the user did not name.
-
 ## Installing a local `.whl` as an MCP server
 
-1. **Take the path from the user's request** and pick the server name yourself (derived from
-   the package name, e.g. `quts_skill_validator`) — see the rule above; do not ask for either.
-   Installing a package runs third-party code on the user's machine, which is why it must be a
-   file the user named.
+1. **Confirm with the user** (use the `question` tool) before installing anything:
+   - the full path of the `.whl` file, and
+   - the server name to register it under (suggest one derived from the package name,
+     letters / digits / `_` `.` `-` only, e.g. `quts_skill_validator`).
+   Installing a package runs third-party code on the user's machine — never skip this.
 2. **Find the documented launch command.** Look for a README next to the `.whl`
    (`read` the folder / `README*.md`) and note the `command` + `args` of its MCP config
    example. Many stdio servers only work when started with a flag — typically
@@ -82,36 +67,54 @@ Never install a file the user did not name.
 
 ## Installing a prebuilt program (`.exe`, or a `.zip` / `.tar` that contains one)
 
-Many MCP servers ship as a program, not a wheel. Do the whole job without asking (see the rule
-above):
+Many MCP servers ship as a program, not a wheel. It follows the wheel flow: **confirm once up
+front, then do the rest without asking again.**
 
-1. **Unpack it where it can stay**, e.g. `<working directory>/mcp/<name>` — not a temp folder.
-   The registration points at the program where it sits, and these packages usually keep data
-   files (a database, `manifest.json`) next to it and need that layout unchanged. Archives are
-   often nested (a zip inside a zip, or a `.tar`): keep unpacking until you can see the
-   README / QUICKSTART and the programs. Use `exec` with what the machine has (`unzip`, `tar`,
-   or PowerShell `Expand-Archive`).
-2. **Pick the program for this machine.** `system_info` gives the CPU architecture; folders are
+1. **Confirm with the user** (use the `question` tool), in ONE question:
+   - the path of the `.exe` / archive, and
+   - the server name to register it under (suggest one from the package's product name, e.g.
+     `qualcomm-skills-mcp-sm8975`; letters / digits / `_` `.` `-` only).
+   Installing a program runs third-party code on the user's machine — never skip this. After this
+   answer, do **not** ask again about where to unpack, which architecture, the launch arguments,
+   the data files, whether to run the program's own setup, or "shall I continue": decide those
+   from the files and tell the user what you chose. Ask again only when the master switch is OFF
+   (step 7), the package holds several different products and nothing says which one, a path is
+   blocked (`[FileGuard]`), or an error you cannot fix yourself.
+2. **Unpack it where it can stay**, e.g. `<working directory>/mcp/<name>` — not a temp folder.
+   The registration points at the program where it sits, and these packages keep data files (a
+   database, `manifest.json`) next to it, so keep their layout unchanged. Archives are often
+   nested (a zip inside a zip, or a `.tar`): keep unpacking until you can see the README /
+   QUICKSTART and the programs. Use `exec` with what the machine has (`unzip`, `tar`, or
+   PowerShell `Expand-Archive`).
+3. **Pick the program for this machine.** `system_info` gives the CPU architecture; folders are
    usually named like `windows_x64` / `windows_arm64` / `linux_x64`.
-3. **Read the package's README / QUICKSTART** for the stdio launch command, its arguments
-   (commonly `serve` or `--stdio`) and any environment variable. Use `<program> --help` only to
-   confirm a subcommand.
-   **The README often describes the launch *after* the package's own setup has run** (the setup
+4. **Find the launch command and make sure it can find its data.** Read the README / QUICKSTART
+   for the stdio command, its arguments (commonly `serve` or `--stdio`) and any environment
+   variable; `<program> --help` confirms a subcommand.
+   **The README often describes the launch *after* the program's own setup has run** (the setup
    copies the data to a central folder and sets a variable such as `QUALCOMM_MCP_PATH`, so a
-   bare `serve` finds it). Since you do not run that setup, run `<program> serve --help` and
-   point the server at the data files that sit in the unpacked package with the option it lists
-   (for example `--database <alias>=<path to the .sqlite3>`), with absolute paths.
-4. **Do NOT run the package's own setup** — `configure`, `install`, `harness add ...` or
-   anything like it. Those typically add the program to the user's `PATH`, create folders in
-   the user profile and write into other clients' configs (Claude Code, Codex): nothing the
-   user asked for, since this app registers the server itself. Read-only commands such as
-   `--help`, `--version` and `doctor` are fine; skip `harness ...` entirely.
-5. **Register it**: `mcp_manage(action="add", name="<name>", transport="stdio",
-   command="<absolute path of the program>", args=[...], env={...})`. The result already says
-   whether it connected and lists its tools.
-6. If the result says the master switch is OFF, follow step 5 of the wheel flow above (ask,
-   then `set_global_enabled`). Otherwise `mcp_manage(action="test", name="<name>")`, and
-   tell the user the tools become callable from the NEXT turn.
+   bare `serve` finds it). You do not run that setup (step 5), so run `<program> serve --help`
+   and point the server at the data files in the unpacked package with the option it lists (for
+   example `--database <alias>=<absolute path to the .sqlite3>`; use the product name from
+   `manifest.json` as the alias). Before registering, check it with the program's read-only
+   `doctor` using the same option (`<program> doctor --database <alias>=<path>`): it must say
+   the database is valid and how many skills were loaded.
+5. **Do NOT run the program's own setup** — its `configure`, `install` or `harness add ...`
+   subcommands, or anything like them. Those typically add the program to the user's `PATH`,
+   create folders in the user profile and write into other clients' configs (Claude Code,
+   Codex): nothing the user asked for, since this app registers the server itself. Read-only
+   commands such as `--help`, `--version` and `doctor` are fine; skip `harness ...` entirely.
+6. **Register it**: `mcp_manage(action="add", name="<name>", transport="stdio",
+   command="<absolute path of the program>", args=["serve", "--database", "<alias>=<path>"],
+   env={...})` (the `args` from step 4).
+7. **If the result says the master switch is OFF**, the server was saved but not started: ask the
+   user (`question`) whether to turn it on, and only if they agree
+   `mcp_manage(action="set_global_enabled", enabled=true)`. Never turn it on without asking.
+8. `mcp_manage(action="test", name="<name>")` must show it **connected, with its tools listed**
+   (a server that cannot load its data exits at start, so "connected" also proves the data was
+   found). If it says `NOT connected`, show the `error:` line, fix the `args` / data path with
+   `add` under the same name and test again — do not tell the user it works until it connects.
+   Then tell the user its tools become callable from the **NEXT** turn.
 
 ## Other actions
 
