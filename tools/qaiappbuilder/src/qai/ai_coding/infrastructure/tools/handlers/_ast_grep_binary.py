@@ -73,8 +73,8 @@ _FALLBACK_ADVICE: dict[str, str] = {
 def pe_machine(path: Path) -> int | None:
     """Return the PE ``Machine`` value of a Windows executable, or ``None``.
 
-    Same reader as ``exec.py``'s PortableGit arch check (COFF machine field at
-    ``e_lfanew + 4``): spawning a binary the current process cannot load fails
+    Same reader as ``qai.platform.process.git_shell.pe_machine`` (COFF machine
+    field at ``e_lfanew + 4``): spawning a binary the current process cannot load fails
     with ``0xC000007B`` (STATUS_INVALID_IMAGE_FORMAT) rather than a clean
     error, so the arch is verified from the file header BEFORE the spawn. Any
     read failure returns ``None`` (no arch check applied).

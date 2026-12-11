@@ -104,6 +104,7 @@ from qai.platform.background_process.ports import (
     ManagerError,
     Ready,
     ReadyPortInUse,
+    ShellUnavailable,
     StartInput,
     Status,
     TERMINAL_STATUSES,
@@ -279,21 +280,36 @@ def _resolve_shell_alias(alias: str | None) -> str:
                               PATH, else ``pwsh.exe``, else fallback.
     * ``"cmd"``             — ``cmd.exe`` (``%COMSPEC%`` fallback).
 
-    Falls back to :func:`shell.acceptable` when a specific alias cannot
-    be resolved on the current platform (e.g. ``"sh"`` on a machine
-    without Git Bash). The caller (``start``) uses the returned path
-    directly; :func:`shell.build_argv` dispatches on its basename.
+    ``"sh"`` / ``"bash"`` on Windows with no Git Bash raises
+    :class:`ShellUnavailable` (same contract as the ``exec`` tool) instead of
+    silently running a POSIX command under cmd / PowerShell. Other aliases that
+    cannot be resolved fall back to :func:`shell.acceptable`. The caller
+    (``start``) uses the returned path directly; :func:`shell.build_argv`
+    dispatches on its basename.
     """
     if alias in (None, "", "auto"):
         return shell_module.acceptable()
     if alias in ("sh", "bash"):
         # LLM-facing ``sh``/``bash`` map to Git Bash's ``bash.exe`` (the
         # kind ``build_argv`` dispatches on is bash — MSYS bash is the
-        # canonical POSIX shell on this platform). If Git Bash is
-        # missing, fall back to the platform default so we still spawn.
+        # canonical POSIX shell on this platform).
         resolved = _resolve_portable_git_shell("bash")
         if resolved is not None:
             return resolved
+        if sys.platform == "win32":
+            # Windows has no system sh/bash. Falling back to cmd / PowerShell
+            # would run POSIX syntax (``&&``, heredoc, ``grep``) under the
+            # wrong shell and "succeed" at starting a doomed process, whereas
+            # ``exec`` refuses. Refuse here too, with the same guidance.
+            raise ShellUnavailable(
+                f"background_process: shell='{alias}' is not available on this "
+                "machine (Git for Windows bash.exe not found via the registry "
+                "InstallPath or Program Files\\Git). Do NOT retry shell='sh': "
+                "start the command again with shell='cmd' or "
+                "shell='powershell' (use native syntax for that shell). If the "
+                "user wants POSIX tools, they can install Git for Windows."
+            )
+        # POSIX: the OS provides sh/bash; ``acceptable()`` picks it.
         return shell_module.acceptable()
     if alias == "powershell":
         if sys.platform == "win32":

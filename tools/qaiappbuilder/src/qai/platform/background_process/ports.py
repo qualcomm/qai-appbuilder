@@ -36,6 +36,7 @@ __all__ = [
     "ProcessNotFound",
     "Ready",
     "ReadyPortInUse",
+    "ShellUnavailable",
     "StartInput",
     "Status",
     "TERMINAL_STATUSES",
@@ -378,6 +379,16 @@ class InvalidReadyPattern(ManagerError):
 
     Raised synchronously by :meth:`BackgroundProcessManagerPort.start`
     BEFORE the child process is spawned.
+    """
+
+
+class ShellUnavailable(ManagerError):
+    """An explicit ``shell='sh'`` / ``'bash'`` was requested but no Git Bash exists.
+
+    Raised synchronously BEFORE the child is spawned (Windows only: on POSIX
+    the OS's own ``sh`` / ``bash`` is used). Mirrors the ``exec`` tool, which
+    also refuses instead of silently running a POSIX command under cmd /
+    PowerShell.
     """
 
 

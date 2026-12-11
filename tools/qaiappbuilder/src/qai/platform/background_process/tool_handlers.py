@@ -48,6 +48,7 @@ from .ports import (
     ManagerError,
     Ready,
     ReadyPortInUse,
+    ShellUnavailable,
     StartInput,
 )
 from .tool_schemas import validate_params
@@ -188,6 +189,12 @@ async def handle_background_process(
             return {
                 "ok": False,
                 "error_code": "ready_port_in_use",
+                "message": str(e),
+            }
+        except ShellUnavailable as e:
+            return {
+                "ok": False,
+                "error_code": "shell_unavailable",
                 "message": str(e),
             }
         except ManagerError as e:
