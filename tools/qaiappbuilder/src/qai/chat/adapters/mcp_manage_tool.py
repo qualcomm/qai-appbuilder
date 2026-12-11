@@ -101,11 +101,12 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
             "yourself. Actions: 'status' (global switch + servers), "
             "'install_wheel' (install a local .whl as a stdio MCP server in its "
             "own venv and register it), 'add' (register a stdio/sse/http server "
-            "by hand), 'test' (reconnect + list tools), 'enable'/'disable' "
-            "(one server), 'remove', 'set_global_enabled' (the master switch). "
-            "IMPORTANT: installing a package runs third-party code and the "
-            "master switch is a security setting -- ask the user (question "
-            "tool) before install_wheel and before set_global_enabled."
+            "by hand -- e.g. a prebuilt .exe: command + args), 'test' (reconnect + "
+            "list tools), 'enable'/'disable' (one server), 'remove', "
+            "'set_global_enabled' (the master switch). IMPORTANT: the master "
+            "switch is a security setting -- ask the user (question tool) before "
+            "install_wheel (and before installing a downloaded program with add) "
+            "and before set_global_enabled."
         ),
         "parameters": {
             "type": "object",
