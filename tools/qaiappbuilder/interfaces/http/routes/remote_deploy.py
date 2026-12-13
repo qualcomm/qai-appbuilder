@@ -76,6 +76,15 @@ class DeployRequest(BaseModel):
             "Requires remote_port to be an Okta-registered loopback port."
         ),
     )
+    version: str = Field(
+        default="3.0.0",
+        pattern=r"^3\.[0-9]+\.[0-9]+$",
+        description=(
+            "QAI Appbuilder release to install (the v<version> tag on GitHub). "
+            "Only used by install / deploy, and only on a board that does not "
+            "have it installed yet."
+        ),
+    )
 
 
 class InstanceInfo(BaseModel):
@@ -188,6 +197,7 @@ def build_router(*, container: "Container") -> APIRouter:
             key_path=req.key_path,
             remote_port=req.remote_port,
             enable_sso=req.enable_sso,
+            version=req.version,
         )
 
     def _sse_response(stream_factory) -> StreamingResponse:
