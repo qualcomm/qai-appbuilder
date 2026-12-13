@@ -446,6 +446,9 @@ const index = {
   sshPassword: "Password",
   sshPort: "SSH Port",
   sshRemotePort: "Remote App Port",
+  sshVersion: "QAI Appbuilder version",
+  sshVersionHint:
+    "Used by Install. If ~/qaiappbuilder already exists on the board the download is skipped and this choice has no effect — remove that folder first to switch versions.",
   sshEnableSso: "Enable SSO login (Okta)",
   sshEnableSsoHint:
     "Starts the remote service behind the Okta login gate. The tunnel binds the same port locally, which is what lets the login callback reach the board. Only the ports listed above are registered with Okta.",
