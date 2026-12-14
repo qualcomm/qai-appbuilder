@@ -520,6 +520,9 @@ class Aria2cDaemon:
             "--file-allocation=none",
             "--quiet=true",
             "--log-level=warn",
+            # Temporarily skip SSL cert check — aidevhome.com cert expired
+            # (2026-12-14). Remove once the upstream cert is renewed.
+            "--check-certificate=false",
         ]
         logger.info("starting aria2c daemon: %s", " ".join(cmd))
         try:
