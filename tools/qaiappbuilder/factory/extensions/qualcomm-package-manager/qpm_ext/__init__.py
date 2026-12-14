@@ -24,6 +24,8 @@ retried, and is refused if the check is older than the confirm gate's time limit
 from __future__ import annotations
 
 import re
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +51,12 @@ _QUERY_DESCRIPTION = (
     "`params`. Intents: list_st_crs(st_id); get_cr_detail(cr_ids) = CR descriptions and "
     "subsystem details, not a workflow status lookup; get_st_build(st_id); "
     "get_download_link(st_id, build_id); list_my_srs(status, sp); get_sr_crs(sr_id); "
+    "get_st(st_id) = ST record (subject, builds, owners); list_sts(sp, subject, max_items, page, "
+    "filters, contains) = list STs; "
     "find_tool(tool_name, platform, version); check_license(feature_id, tool_name); "
-    "search_cr(cr_ids, build_id) = is each CR already fixed in this build; "
+    "search_cr(cr_ids, build_id, item_type) = is each CR already fixed in this build; item_type is "
+    "auto (default: product build first, image build if QSC answers 404), ProductBuild, or "
+    "ImageBuild (name like MPSS.DE.9.0-02004.5-KAANAPALI_GEN_PACK-1, no ST suffix); "
     "build_delta(old_build, new_build) = CRs between two builds; "
     "known_issues(st_id) or known_issues(sp_name, release_tag); "
     "check_released(st_id, cr_ids); diff_status(base_build, target_build); "
@@ -115,10 +121,16 @@ def _run(intent: str, params: dict[str, Any], groups: frozenset[str], conversati
     if dispatcher.resolve_intent(intent) == "search_cr":
         # The tool owns polling, not the model; aliases and explicit false cannot bypass it.
         params["wait"] = True
+    started = time.monotonic()
     result = dispatcher.dispatch(
         intent, allowed_groups=groups, conversation_id=conversation_id, **params
     )
-    log.info("tool intent=%s ok=%s", dispatcher.resolve_intent(intent), bool(result.ok))
+    log.info(
+        "tool intent=%s ok=%s duration_ms=%d",
+        dispatcher.resolve_intent(intent),
+        bool(result.ok),
+        round((time.monotonic() - started) * 1000),
+    )
     return _text(result)
 
 
@@ -174,10 +186,46 @@ def _line(body: dict[str, Any], key: str, label: str, limit: int = 200) -> str:
     return value
 
 
+_ST_SUBJECT_MAX = 500
+_ST_OPTIONAL = (
+    ("sp", "the software product"),
+    ("base_build", "the base build"),
+    ("base_build_tag", "the base build tag"),
+    ("base_build_spf", "the base SPF"),
+    ("base_build_spf_tag", "the base SPF tag"),
+    ("subject", "the subject"),
+    ("customer_case_id", "the customer case ID"),
+)
+
+
+def _create_st_params(body: dict[str, Any]) -> dict[str, Any]:
+    """Validated parameters to create an ST (all optional; the skill checks the combination)."""
+    params: dict[str, Any] = {}
+    for key, label in _ST_OPTIONAL:
+        if str(body.get(key) or "").strip():
+            params[key] = _line(body, key, label, _ST_SUBJECT_MAX if key == "subject" else 200)
+    if body.get("cr_ids") not in (None, "", []):
+        params["cr_ids"] = _cr_numbers(body.get("cr_ids"), _ADD_CR_MAX)
+    return params
+
+
 def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """The intent and the validated parameters for a form the user submitted."""
     kind = str(body.get("kind") or "")
+    if kind == "create_st":
+        return "prepare_create_st", _create_st_params(body)
+    if kind == "update_st":
+        st_id = _line(body, "st_id", "the ST number", 12)
+        if not _NUMBER_RE.fullmatch(st_id):
+            raise ExtensionError("The ST number must be digits only.")
+        return "prepare_update_st", {
+            "st_id": int(st_id),
+            "subject": _line(body, "subject", "the new subject", _ST_SUBJECT_MAX),
+        }
     base_build = _line(body, "base_build", "the baseline build")
+    item_type = str(body.get("item_type") or "auto").strip()
+    if item_type not in ("auto", "ProductBuild", "ImageBuild"):
+        raise ExtensionError("item_type must be auto, ProductBuild or ImageBuild.")
     if kind == "add_cr":
         if (
             "st_id" in body
@@ -192,12 +240,14 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             "st_id": int(st_id),
             "cr_ids": _cr_numbers(body.get("cr_ids"), _ADD_CR_MAX),
             "base_build": base_build,
+            "item_type": item_type,
         }
     if kind == "create_sr":
         params: dict[str, Any] = {
             "sp": _line(body, "sp", "the software product"),
             "cr_ids": _cr_numbers(body.get("cr_ids"), _CREATE_SR_MAX),
             "base_build": base_build,
+            "item_type": item_type,
         }
         comments = str(body.get("comments") or "").strip()
         if len(comments) > _COMMENTS_MAX:
@@ -215,9 +265,11 @@ _CHECK_DESCRIPTION = (
     "Check a request to change QSC BEFORE anything is sent. Changes nothing in QSC. "
     "kind=add_cr: add CRs to an existing ST (needs st_id, cr_ids, base_build). "
     "kind=create_sr: create a Standard Request (needs sp, cr_ids, base_build; optional "
-    "comments, family). Use only values the user gave you; if one is missing, ask the user "
+    "comments, family). (ST create / update are NOT done here: use qpm_draft_st.) "
+    "Use only values the user gave you; if one is missing, ask the user "
     "and do not call this tool. st_id is the ST number, never a Standard Request ID. "
-    "Every CR must be Not Fixed in the baseline build. On success the result is a summary: "
+    "Every CR must be Not Fixed or Upon Request in the baseline build. "
+    "On success the result is a summary: "
     "show it to the user and ask them to answer yes to submit. On failure report the reasons "
     "word for word and ask what to change. Do not call qpm_submit_write in the same turn."
 )
@@ -239,6 +291,11 @@ _CHECK_SCHEMA = _obj(
     cr_ids={"type": "array", "items": {"type": "integer"}, "description": "The CR numbers."},
     base_build={"type": "string", "description": "The baseline build the CRs are checked in."},
     comments={"type": "string", "description": "create_sr: optional comments."},
+    item_type={
+        "type": "string",
+        "enum": ["auto", "ProductBuild", "ImageBuild"],
+        "description": "Type of base_build. Default auto: ProductBuild, then ImageBuild on 404.",
+    },
 )
 _CHECK_SCHEMA["required"] = ["kind", "cr_ids", "base_build"]
 _SUBMIT_SCHEMA = _obj(
@@ -251,9 +308,90 @@ _SUBMIT_SCHEMA["required"] = ["user_reply"]
 _pending_by_conversation: dict[str, str] = {}
 
 
+_DRAFT_KINDS = ("create_st", "update_st")
+_DRAFT_MAX = 50  # drafts kept in memory; the oldest is dropped first
+_drafts: dict[str, dict[str, Any]] = {}
+
+_DRAFT_DESCRIPTION = (
+    "Save a Service Task (ST) form for the user and OPEN the 'Request CR delivery' window "
+    "pre-filled with it. Nothing is sent to QSC: the user checks the values in the window and "
+    "clicks Check, then Confirm there; you cannot submit it. kind=create_st: create an ST "
+    "(fields: sp, base_build, base_build_tag, base_build_spf, base_build_spf_tag, subject, "
+    "customer_case_id, cr_ids). kind=update_st: change the subject of an ST (st_id, subject). "
+    "ST = Service Task = QSC Service Request; this is NOT a Standard Request (SR). Adding CRs to an "
+    "EXISTING ST is NOT done here: use qpm_check_write kind=add_cr. Call this at once "
+    "when the user wants to create a new ST or change an ST subject: do not ask for the fields first. The form may be "
+    "INCOMPLETE: save what the user said and leave the rest out; never guess or "
+    "invent a value. When you change a form you saved earlier, pass its form_id. Afterwards "
+    "tell the user the window has opened for them to review and confirm."
+)
+_DRAFT_SCHEMA = _obj(
+    kind={"type": "string", "enum": list(_DRAFT_KINDS)},
+    form_id={"type": "string", "description": "The id of the earlier save, when updating it."},
+    st_id={"type": "integer", "description": "update_st: the ST number."},
+    subject={"type": "string"},
+    sp={"type": "string", "description": "create_st: the software product."},
+    base_build={"type": "string"},
+    base_build_tag={"type": "string"},
+    base_build_spf={"type": "string"},
+    base_build_spf_tag={"type": "string"},
+    customer_case_id={"type": "string"},
+    cr_ids={"type": "array", "items": {"type": "integer"}},
+)
+_DRAFT_SCHEMA["required"] = ["kind"]
+_DRAFT_FIELDS = (
+    "st_id",
+    "subject",
+    "sp",
+    "base_build",
+    "base_build_tag",
+    "base_build_spf",
+    "base_build_spf_tag",
+    "customer_case_id",
+)
+
+
+def _draft_st(call: ToolCall) -> str:
+    """``qpm_draft_st``: keep an ST form in memory; the host then opens the dialog on it."""
+    args = dict(call.arguments)
+    kind = str(args.get("kind") or "")
+    if kind not in _DRAFT_KINDS:
+        return "ERROR: kind must be create_st or update_st."
+    form: dict[str, Any] = {"kind": kind}
+    for key in _DRAFT_FIELDS:
+        value = str(args.get(key) or "").strip()
+        if value:
+            form[key] = value[:_ST_SUBJECT_MAX]
+    raw = args.get("cr_ids")
+    if raw not in (None, "", []):
+        try:
+            form["cr_ids"] = ", ".join(str(n) for n in _cr_numbers(raw, _ADD_CR_MAX))
+        except ExtensionError as exc:
+            return f"ERROR: {exc}"
+    form_id = str(args.get("form_id") or "")
+    if form_id not in _drafts:
+        form_id = uuid.uuid4().hex[:16]
+    _drafts[form_id] = form
+    while len(_drafts) > _DRAFT_MAX:
+        _drafts.pop(next(iter(_drafts)))
+    log.info("st form saved kind=%s", kind)
+    shown = ", ".join(f"{k}={v}" for k, v in form.items() if k != "kind") or "(empty)"
+    return (
+        f"Saved the {kind} form: {shown}\n"
+        "Nothing has been sent to QSC. The Request CR delivery window has opened with this form: "
+        "tell the user to review it there, click Check and then Confirm.\n"
+        f"form_id: {form_id}"
+    )
+
+
 def _check_write(call: ToolCall) -> str:
     """``qpm_check_write``: validate, check against QSC, register the write. Sends nothing."""
     conversation = str(call.conversation_id or "")
+    if str(call.arguments.get("kind") or "") in _DRAFT_KINDS:
+        return (
+            "ERROR: ST changes are confirmed by the user in the Request CR delivery window. "
+            "Call qpm_draft_st instead."
+        )
     try:
         intent, params = _write_params(dict(call.arguments))
     except ExtensionError as exc:
@@ -333,7 +471,15 @@ def _register_routes(ctx: ExtensionContext) -> None:
         result = confirm_gate.cancel(token)
         return {"ok": bool(result.ok), "message": _text(result)}
 
+    def get_form(req: RouteRequest) -> dict[str, Any]:
+        """The ST form the assistant saved, for the dialog to pre-fill."""
+        form = _drafts.get(str(req.params.get("form_id", "")))
+        if form is None:
+            raise ExtensionError("This form no longer exists. Ask the assistant to save it again.")
+        return {"form": dict(form)}
+
     ctx.register_route("GET", "status", status)
+    ctx.register_route("GET", "forms/{form_id}", get_form)
     ctx.register_route("POST", "write/prepare", write_prepare)
     ctx.register_route("POST", "write/confirm", write_confirm)
     ctx.register_route("POST", "write/cancel", write_cancel)
@@ -516,6 +662,9 @@ def activate(ctx: ExtensionContext) -> None:
         _check_write,
         description=_CHECK_DESCRIPTION,
         parameters=_CHECK_SCHEMA,
+    )
+    ctx.register_tool(
+        "qpm_draft_st", _draft_st, description=_DRAFT_DESCRIPTION, parameters=_DRAFT_SCHEMA
     )
     ctx.register_tool(
         "qpm_submit_write",

@@ -120,6 +120,7 @@ from qai.chat.application.use_cases._single_agent_turn import (
     SingleAgentTurnKernel,
     ToolExecutionItem,
 )
+from qai.chat.application.use_cases._turn_notices import explore_needs_runtime_hint
 from qai.chat.application.use_cases._workspace_context import (
     resolve_workspace_context_files as _resolve_workspace_context_files,
 )
@@ -152,6 +153,7 @@ from qai.chat.adapters.agent_notice_inbox import format_notice_batch
 from qai.chat.application.use_cases._streaming_helpers import (
     SYSTEM_NOTICE_WIRE_PREFIX as _SYSTEM_NOTICE_WIRE_PREFIX,
     classify_error_frame as _classify_error_frame,
+    is_length_truncation as _is_length_truncation,
     rebuild_history_wire_messages as _rebuild_history_wire_messages,
     repair_orphan_tool_messages as _repair_orphan_tool_messages,
     wire_to_structured_messages as _wire_to_structured_messages,
@@ -1023,6 +1025,7 @@ class AgentToolHandler:
 
     async def _spawn_via_bridge(self, request: ToolInvocationRequest) -> str:
         """Admit a background sub-agent; return the handle text for the model."""
+        spawn_request = self._build_spawn_request(request.arguments)
         try:
             handle = await self._bridge.spawn(
                 conv_id=request.conversation_id.value,
@@ -1036,15 +1039,16 @@ class AgentToolHandler:
                 # re-enters ``iter_events`` from ``_execute_tool_call`` — so
                 # there is no sub-agent type to guard against self-spawn.
                 parent_agent_type=None,
-                spawn_request=self._build_spawn_request(request.arguments),
+                spawn_request=spawn_request,
             )
         except SubAgentError as err:
             return err.render_for_llm()
+        hint = explore_needs_runtime_hint(spawn_request.agent_type, spawn_request.prompt)
         return (
             f"[Started sub-agent {handle.subagent_id}. It runs in the "
             f"background; call sub_agent(action=wait, id={handle.subagent_id}) "
             f"to get its result or sub_agent(action=stop, "
-            f"id={handle.subagent_id}) to cancel it.]"
+            f"id={handle.subagent_id}) to cancel it.{hint or ''}]"
         )
 
     @staticmethod
@@ -1915,6 +1919,16 @@ class AgentToolHandler:
             disabled_tools=disabled_tools,
             enable_skill=False,
         )
+        # Same Git-bash hint the main agent's `exec` gets (shared helper, so
+        # the sub-agent - the heaviest `exec` user - cannot drift from it).
+        try:
+            from qai.platform.process.git_shell import apply_exec_hint
+
+            sub_tools = apply_exec_hint(
+                sub_tools, is_local=_is_local_model_hint(model_hint)
+            )
+        except Exception:  # noqa: BLE001 - a hint must never break a run
+            pass
         # Does this run have EXECUTION capability? Reuse the SHARED
         # ``_has_execution_tools`` (single source of truth — main agent, sub-agent
         # and discussion speaker all decide identically; if the execution-tool set
@@ -2740,6 +2754,7 @@ class AgentToolHandler:
                         _ok = not (
                             isinstance(slot.raw, BaseException)
                             or _result_text.startswith("[tool_error]")
+                            or _result_text.startswith("[mcp error]")
                             or _result_text.startswith("[guardrail_blocked]")
                         )
                         _cancelled = False
@@ -3202,8 +3217,12 @@ class AgentToolHandler:
                 usage=_usage if isinstance(_usage, dict) else None,
                 finish=(
                     "length"
-                    if end_payload.get("truncated")
-                    else ("tool_calls" if tool_calls else "stop")
+                    if _is_length_truncation(end_payload)
+                    else (
+                        "interrupted"
+                        if end_payload.get("truncated")
+                        else ("tool_calls" if tool_calls else "stop")
+                    )
                 ),
             )
             # Task ledger: exactly once per ended sub-agent round, attributed

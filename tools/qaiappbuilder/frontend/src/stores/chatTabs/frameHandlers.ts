@@ -28,6 +28,7 @@
  */
 import type { ChatStreamFrame } from "@/types/streaming";
 import { IS_INTERNAL } from "@/edition";
+import { queuePanelForToolResult } from "@/composables/extensionToolPanels";
 import type {
   ChatMessage,
   ChatTab,
@@ -1484,6 +1485,20 @@ const handleToolResult: FrameHandler = (tab, frame, ctx) => {
 
   const output = stringifyToolResult(payload.result);
   const isError = isToolErrorOutput(output);
+  // An extension tool may ask for one of its panels (manifest `tools[].opens_panel`), e.g. the
+  // Qualcomm Case Manager form once the assistant saved a draft. It is only QUEUED here and opens
+  // when the turn ends (`confirmDone`), so it never covers the assistant's closing words. A
+  // replayed frame (reconnect / reload) is history, not a new result. Never lets a bad result break
+  // the card below.
+  try {
+    if (ctx.isBackfill !== true) {
+      queuePanelForToolResult(tab.id, tool, output, isError || payload.error_code !== undefined, () =>
+        ctx.setActiveMode(null),
+      );
+    }
+  } catch {
+    /* the panel is a convenience; the tool card must still settle */
+  }
   // Structured, user-fixable failure code (e.g. TLS-untrusted from web_search).
   // The backend now carries it as a dedicated `tool_result` frame field
   // (`payload.error_code`, a string) because the rendered `result` text drops

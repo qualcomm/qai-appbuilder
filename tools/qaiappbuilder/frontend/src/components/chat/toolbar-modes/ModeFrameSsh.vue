@@ -25,6 +25,8 @@ import {
   useSshRemote,
   DEFAULT_REMOTE_PORT,
   OKTA_REGISTERED_PORTS,
+  SSH_DEPLOY_VERSIONS,
+  DEFAULT_SSH_DEPLOY_VERSION,
   type SshDeployParams,
   type DeployHooks,
 } from "@/composables/useSshRemote";
@@ -57,6 +59,8 @@ interface ServerDraft {
   sshPort: number;
   remotePort: number;
   enableSso: boolean;
+  /** QAI Appbuilder release installed by the Install button. */
+  version: string;
   showLog: boolean;
   expanded: boolean;
   saved: boolean;
@@ -121,6 +125,7 @@ function newDraft(): ServerDraft {
     sshPort: 22,
     remotePort: DEFAULT_REMOTE_PORT,
     enableSso: true,
+    version: DEFAULT_SSH_DEPLOY_VERSION,
     showLog: false,
     expanded: true,
     saved: false,
@@ -151,6 +156,11 @@ function loadSavedServers(): void {
       // Servers saved before the SSO switch existed have no flag; default on
       // so an upgrade keeps the login gate rather than silently dropping it.
       enableSso: p.enableSso ?? true,
+      // Servers saved before the version could be chosen have none; an
+      // unknown value (a list entry that was removed) falls back too.
+      version: (SSH_DEPLOY_VERSIONS as readonly string[]).includes(String(p.version))
+        ? String(p.version)
+        : DEFAULT_SSH_DEPLOY_VERSION,
       authRef: "",
       saved: true,
     }));
@@ -284,6 +294,7 @@ async function runPhase(
         key_path: s.keyPath,
         remote_port: s.remotePort,
         enable_sso: s.enableSso,
+        version: s.version,
       },
       {
         // Route each SSE frame into THIS card's state. The composable's own
@@ -516,6 +527,21 @@ watch(
                     <option v-for="p in OKTA_REGISTERED_PORTS" :key="p" :value="p">{{ p }}</option>
                   </select>
                 </div>
+              </div>
+
+              <!-- Release to install. Only a fresh board uses it: an existing
+                   ~/qaiappbuilder is kept, which the hint says. -->
+              <div class="ssh-field">
+                <label class="ssh-label" :for="`ssh-version-${s.id}`">{{ t("index.sshVersion") }}</label>
+                <select
+                  :id="`ssh-version-${s.id}`"
+                  v-model="s.version"
+                  class="config-input"
+                  :data-testid="`ssh-version-${s.id}`"
+                >
+                  <option v-for="v in SSH_DEPLOY_VERSIONS" :key="v" :value="v">{{ v }}</option>
+                </select>
+                <p class="ssh-hint">{{ t("index.sshVersionHint") }}</p>
               </div>
 
               <!-- SSO gate. Only the Okta-registered loopback ports above can

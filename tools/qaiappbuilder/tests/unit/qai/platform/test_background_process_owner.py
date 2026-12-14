@@ -188,7 +188,13 @@ async def test_stop_owner_with_nothing_running_is_a_noop(manager) -> None:
 
 @pytest.mark.asyncio
 async def test_stop_owner_stops_its_processes_concurrently(tmp_path: Path, monkeypatch) -> None:
-    """Each kill may wait out a grace period; the owner's run is held open until they are all done."""
+    """Each kill may wait out a grace period; the owner's run is held open until they are all done.
+
+    Asserts how many kills are IN FLIGHT at once, not wall-clock time: a real ``taskkill``
+    alone takes 0.2-0.6 s here and more on a loaded CI runner, so a time budget made this
+    flaky. Every stop reaches ``kill_session`` before its first await, so a concurrent
+    implementation has all three inside the (held) kill together; a sequential one, one.
+    """
     import qai.platform.background_process.manager as mod
 
     mgr = SubprocessBackgroundProcessManager(events=EventBus(), data_root=tmp_path)
@@ -198,17 +204,20 @@ async def test_stop_owner_stops_its_processes_concurrently(tmp_path: Path, monke
         await asyncio.sleep(0.2)
 
         real_kill = mod.kill_module.kill_session
+        in_flight = {"now": 0, "peak": 0}
 
-        async def slow_kill(**kw):  # noqa: ANN003, ANN202
-            await asyncio.sleep(0.5)
-            return await real_kill(**kw)
+        async def held_kill(**kw):  # noqa: ANN003, ANN202
+            in_flight["now"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["now"])
+            try:
+                await asyncio.sleep(0.3)  # the "grace period": the others must enter meanwhile
+                return await real_kill(**kw)  # really kill: no process leaks out of the test
+            finally:
+                in_flight["now"] -= 1
 
-        monkeypatch.setattr(mod.kill_module, "kill_session", slow_kill)
-        loop = asyncio.get_running_loop()
-        t0 = loop.time()
+        monkeypatch.setattr(mod.kill_module, "kill_session", held_kill)
         stopped = await mgr.stop_owner(_CONV, "SUBAGENT1")
-        elapsed = loop.time() - t0
         assert len(stopped) == 3
-        assert elapsed < 1.2, f"stops ran one after another ({elapsed:.2f}s for 3 x 0.5s)"
+        assert in_flight["peak"] == 3, f"stops ran one after another (peak {in_flight['peak']})"
     finally:
         await mgr.shutdown()

@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request
 
-from . import config, net
+from . import config, net, quota
 from .errors import CaseError, redact
 from .messages import Msg
 from .payload import case_number
@@ -108,6 +108,8 @@ class CaseClient:
             finally:
                 exc.close()
             detail.update(_error_detail(raw))
+            if exc.code == 429:
+                quota.record_limited(detail.get("RetryAfter"))
             read_only = request.get_method() == "GET"
             guidance = {
                 400: "Check the fields and conditional requirements.",
@@ -154,6 +156,8 @@ class CaseClient:
             response = json.loads(raw)
         except (ValueError, UnicodeError):
             raise CaseError("The API returned an unreadable response.", uncertain=True) from None
+        if isinstance(response, dict):
+            quota.record(response.get("RemainingAPICalls"))
         if not isinstance(response, dict) or not isinstance(response.get("IsSuccess"), bool):
             raise CaseError("The API response lacks a boolean IsSuccess.", uncertain=True)
         if not response["IsSuccess"]:

@@ -97,6 +97,9 @@ def _get_cr_titles(client: QSCClient, cr_ids: list[int]) -> dict[int, str]:
     return titles
 
 
+# Baseline verdicts that allow a request: Fixed is skipped, the other two may be added.
+_WRITABLE_STATUSES = frozenset({"Fixed", "Not Fixed", "Upon Request"})
+
 # Maximum CRs per batch (the QSC API limit)
 _ADD_CR_BATCH_SIZE = 30
 
@@ -104,7 +107,7 @@ _ADD_CR_BATCH_SIZE = 30
 # ------------------------------------------------------------------------------
 # S11 - add CRs to an ST (two stages)
 # ------------------------------------------------------------------------------
-def _search_fixed(client, cr_ids, base_build):
+def _search_fixed(client, cr_ids, base_build, item_type="auto"):
     """
     Pre-request check: POST /chipSoftware/changeRequests/search tells whether each CR is already
     fixed in the baseline.
@@ -117,7 +120,9 @@ def _search_fixed(client, cr_ids, base_build):
     allst = {}
     for i in range(0, len(cr_ids), 20):  # search takes at most 20 CRs per call
         chunk = cr_ids[i : i + 20]
-        res = search_cr_in_build(chunk, base_build, wait=True, client=client)
+        res = search_cr_in_build(
+            chunk, base_build, wait=True, client=client, item_type=item_type
+        )
         if not res.ok:
             return {}, f"The CR inclusion check failed: {res.message}"
         result = (res.data or {}).get("result") or {}
@@ -135,6 +140,7 @@ def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
     base_build: str | None = None,
     conversation_id: str = "",
     *,
+    item_type: str = "auto",
     st_id: int | None = None,
 ) -> SkillResult:
     """
@@ -177,19 +183,20 @@ def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
             "A baseline build is required before adding CRs, to check whether they are already "
             "included."
         )
-    status_map, err = _search_fixed(c, [int(x) for x in cr_ids], base_build)
+    status_map, err = _search_fixed(c, [int(x) for x in cr_ids], base_build, item_type)
     if err:
         return _err(err)
     unresolved = {
         int(cid): status_map.get(int(cid), "No result")
         for cid in cr_ids
-        if status_map.get(int(cid)) not in {"Fixed", "Not Fixed"}
+        if status_map.get(int(cid)) not in _WRITABLE_STATUSES
     }
     if unresolved:
         return _err(
-            "The CR inclusion check did not give a clear Not Fixed; stopped to avoid a wrong "
-            "submission. "
-            f"Review these results first: {unresolved}"
+            "The CR inclusion check did not give a clear Not Fixed / Upon Request; stopped to "
+            "avoid a wrong submission. "
+            f"Review these results first: {unresolved}. To continue, leave these CRs out and "
+            "check again with the remaining ones."
         )
     fixed_ids = [cid for cid in cr_ids if status_map.get(int(cid)) == "Fixed"]
     cr_ids = [cid for cid in cr_ids if cid not in fixed_ids]
@@ -500,6 +507,7 @@ def prepare_create_sr(
     client: QSCClient | None = None,
     title: str = "",
     conversation_id: str = "",
+    item_type: str = "auto",
 ) -> SkillResult:
     """
     S12 stage one: prepare creating a Standard Request (an Official Release request) and return the
@@ -531,19 +539,20 @@ def prepare_create_sr(
             "A baseline build is required before creating an SR, to check whether the CRs are "
             "already included."
         )
-    status_map, err = _search_fixed(c, cr_ids, base_build)
+    status_map, err = _search_fixed(c, cr_ids, base_build, item_type)
     if err:
         return _err(err)
     unresolved = {
         cid: status_map.get(cid, "No result")
         for cid in cr_ids
-        if status_map.get(cid) not in {"Fixed", "Not Fixed"}
+        if status_map.get(cid) not in _WRITABLE_STATUSES
     }
     if unresolved:
         return _err(
-            "The CR inclusion check did not give a clear Not Fixed; stopped to avoid a wrong "
-            "submission. "
-            f"Review these results first: {unresolved}"
+            "The CR inclusion check did not give a clear Not Fixed / Upon Request; stopped to "
+            "avoid a wrong submission. "
+            f"Review these results first: {unresolved}. To continue, leave these CRs out and "
+            "check again with the remaining ones."
         )
     fixed_ids = [cid for cid in cr_ids if status_map.get(cid) == "Fixed"]
     cr_ids = [cid for cid in cr_ids if cid not in fixed_ids]

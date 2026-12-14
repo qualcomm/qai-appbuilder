@@ -184,7 +184,12 @@ PROMPT_WHEN: Final[frozenset[str]] = frozenset({"always", "active"})
 #: every turn's context.
 PROMPT_MAX_CHARS: Final[int] = 8000
 _REQUIRED_TOP: Final[tuple[str, ...]] = ("manifest_version", "name", "version", "description")
-_TOOL_KEYS: Final[frozenset[str]] = frozenset({"name", "group"})
+_TOOL_KEYS: Final[frozenset[str]] = frozenset(
+    {"name", "group", "opens_panel", "opens_panel_key"}
+)
+#: A panel id (``api.panel({id})``) and the result key that tells one opening from another.
+_PANEL_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_PANEL_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _SKILLS_KEYS: Final[frozenset[str]] = frozenset({"dir", "default_modes"})
 
 
@@ -198,6 +203,11 @@ class ToolDeclaration:
 
     name: str
     group: str | None
+    #: The extension's front-end panel to open when this tool succeeded ("" = none). The chat
+    #: front end opens it and hands it the tool's ``key: value`` result lines.
+    opens_panel: str = ""
+    #: A result key (e.g. ``draft_id``): the panel opens once per distinct value of it.
+    opens_panel_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -978,7 +988,19 @@ def _parse_tools(raw: Any) -> tuple[ToolDeclaration, ...]:
         group = entry["group"]
         if group not in _GROUPS:
             raise ManifestError(f"{where}.group {group!r} must be one of read, edit, command, null")
-        out.append(ToolDeclaration(name=name, group=group))
+        panel = entry.get("opens_panel", "")
+        key = entry.get("opens_panel_key", "")
+        if not isinstance(panel, str) or (panel and not _PANEL_ID_RE.match(panel)):
+            raise ManifestError(
+                f"{where}.opens_panel must be a panel id (lower-case letters, digits, _ and -)"
+            )
+        if not isinstance(key, str) or (key and not _PANEL_KEY_RE.match(key)):
+            raise ManifestError(f"{where}.opens_panel_key must be a lower-case result key")
+        if key and not panel:
+            raise ManifestError(f"{where}.opens_panel_key needs opens_panel")
+        out.append(
+            ToolDeclaration(name=name, group=group, opens_panel=panel, opens_panel_key=key)
+        )
     return tuple(out)
 
 

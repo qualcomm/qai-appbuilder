@@ -250,11 +250,16 @@ def get_st_crs(
         crs.append(cr)
 
     # Build the summary text
+    # QSC's ST CR list carries no status field; count only the statuses actually returned.
     status_counts: dict[str, int] = {}
     for cr in crs:
-        s = cr["status"] or "Unknown"
-        status_counts[s] = status_counts.get(s, 0) + 1
-    status_summary = ", ".join(f"{s} {n}" for s, n in status_counts.items())
+        if cr["status"]:
+            status_counts[cr["status"]] = status_counts.get(cr["status"], 0) + 1
+    status_summary = (
+        f" ({', '.join(f'{s} {n}' for s, n in status_counts.items())})"
+        if status_counts
+        else " (this list carries no CR status; use search_cr for fix status in a build)"
+    )
 
     build_note = ""
     if build_to_cr_ids:
@@ -264,10 +269,10 @@ def get_st_crs(
         )
 
     message = (
-        f"ST {sid} has {len(crs)} CR(s) ({status_summary}).\n"
+        f"ST {sid} has {len(crs)} CR(s){status_summary}.\n"
         + "\n".join(
             f"  - CR {cr['changeRequestId']}: Title: {cr['title'] or '(not returned)'}"
-            f"  Status: {cr['status'] or '(not returned)'}"
+            + (f"  Status: {cr['status']}" if cr["status"] else "")
             + (
                 f"\n    Problem description: {cr['problemDescription']}"
                 if cr["problemDescription"]
@@ -438,6 +443,40 @@ def get_cr_details(
 # ------------------------------------------------------------------------------
 # S03 - the latest successful builds of an ST
 # ------------------------------------------------------------------------------
+def _latest_from_st_list(c: QSCClient, sid: int, err: QSCError) -> SkillResult | None:
+    """Latest release of an ST from the ST list entry; None when it cannot be read."""
+    try:
+        resp = c.get(
+            "/chipSoftware/serviceRequests",
+            {"filter": f"serviceRequestId:{sid}", "pageSize": 1},
+        )
+    except QSCError:
+        return None
+    rows = resp.get("data") if isinstance(resp, dict) else None
+    row = next((r for r in rows or [] if str(r.get("serviceRequestId")) == str(sid)), None)
+    if not row:
+        return None
+    latest, total = row.get("latestRelease"), row.get("totalReleases")
+    if not latest:
+        return None
+    return SkillResult(
+        ok=True,
+        data={
+            "st_id": sid,
+            "total_successful": total,
+            "builds": [{"buildId": latest, "releaseDate": "", "status": "", "index": 0}],
+            "source": "serviceRequests list entry",
+            "releases_endpoint_error": str(err)[:200],
+        },
+        message=(
+            f"ST {sid}: latest release {latest} (totalReleases: {total}).\n"
+            f"[!] The ST's /releases list answered 404 ({str(err)[:120]}), so this comes from "
+            "the ST list summary (latestRelease). Release dates and older builds are not "
+            "available this way."
+        ),
+    )
+
+
 def get_st_latest_build(
     st_id: int | str,
     count: int = 5,
@@ -475,6 +514,13 @@ def get_st_latest_build(
 
     try:
         resp = c.get(path, {"pageSize": count, "pageNumber": 0})
+    except QSCNotFoundError as e:
+        # QSC answers 404 on /releases for some STs (every master ST seen) although the ST
+        # exists and its list entry carries latestRelease/totalReleases: use that summary.
+        fallback = _latest_from_st_list(c, sid, e)
+        if fallback is not None:
+            return fallback
+        return _handle_qsc_error(e, f"listing the builds of ST {sid}")
     except QSCError as e:
         return _handle_qsc_error(e, f"listing the builds of ST {sid}")
 

@@ -445,6 +445,9 @@ const index = {
   sshPassword: "密码",
   sshPort: "SSH 端口",
   sshRemotePort: "远端应用端口",
+  sshVersion: "QAI Appbuilder 版本",
+  sshVersionHint:
+    "安装时使用。板子上已有 ~/qaiappbuilder 时会跳过下载，此选择不生效——要换版本请先删除该目录。",
   sshEnableSso: "启用 SSO 登录（Okta）",
   sshEnableSsoHint:
     "以 Okta 登录门禁启动远端服务。隧道会在本机绑定同一个端口，这是登录回调能回到板子的前提。只有上面列出的端口在 Okta 注册过。",

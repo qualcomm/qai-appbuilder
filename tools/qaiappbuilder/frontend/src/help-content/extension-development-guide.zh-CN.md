@@ -159,8 +159,137 @@ my-ext/
   - `command`：会执行命令或有副作用
   - `null`：不归任何分组，不受角色的分组开关影响
   
-  强制填写，是为了让你有意识地决定它的权限属性。**如实选择**，不确定就选更严格的一档。
+  强制填写，是为了让你有意识地决定它的权限属性。**如实选择**，不确定就选更严格的一档。写文件、改数据的工具选 `edit`（例如保存一条笔记）。
+  
+  **工具在扩展加载成功时就注册了，宿主这一侧不看用户有没有选中这个扩展。** 选中扩展（Extension 菜单）带来的是 `active` 提示词和工具栏按钮。所以**不要把“必须遵守的规则”只写在 `active` 提示词里**：用户没选中扩展时，模型也可能调用你的工具，而那时它看不到 `active` 提示词。重要的约束写进工具的 `description` 和返回的文字里。
 - 工具名保持你写的样子，不会加前缀。**如果和内置工具、MCP 工具或别的扩展的工具重名，只有这一个工具被拒绝**，并在扩展状态里给出警告，扩展其余部分照常加载。所以名字要有辨识度，例如 `weather_forecast` 而不是 `search`。
+- `opens_panel`、`opens_panel_key`：**可选**。让这个工具**成功后自动打开扩展自己的前端面板**，见下面“工具成功后打开面板”。
+
+#### 工具成功后打开面板：`opens_panel`
+
+有些工具的结果需要用户**马上在界面里看或改**，例如助手保存了一份草稿，用户要在表单里补全。这时不用让助手去提醒用户点按钮，在清单里声明即可：
+
+```json
+"tools": [
+  { "name": "case_save_draft", "group": "edit", "opens_panel": "submit", "opens_panel_key": "draft_id" }
+]
+```
+
+| 字段 | 说明 |
+|---|---|
+| `opens_panel` | 要打开的面板 `id`，即你用 `api.panel({ id })` 注册的那个（§9）。小写字母开头，由小写字母、数字、`_`、`-` 组成，最长 32 |
+| `opens_panel_key` | 可选。小写字母开头，由小写字母、数字、`_` 组成，最长 32。**同一个值只打开一次**，并且这个值会作为属性传给面板。必须同时写了 `opens_panel` |
+
+工具要做的只有一件事：**在返回的文字里单独占一行写 `<key>: <值>`**。这一行的规则（应用就是按它来读的）：
+
+- `<key>` 就是 `opens_panel_key`，**必须从这一行的第 1 列开始**，前面不能有空格或别的文字（`see draft_id: x` 不算）；
+- 冒号后面可以有空格或制表符，然后是**一个不含空白的值**（字母、数字、`-`、`_`、`.` 都可以；值里有空格就只读到第一个空格前）；行尾的空白会被忽略；
+- 整个返回里有多行都符合时，取**第一行**；
+- 值是**字符串**，原样传给面板。建议用不含空格的 id（十六进制、UUID、数字）。
+
+例如：
+
+```python
+return f"Draft saved.\ndraft_id: {draft_id}\n..."
+```
+
+应用在这一行里读出值，规则如下：
+
+- **等这一轮回复结束再打开**，不是工具一返回就打开。助手在工具之后还要说的话（“草稿已保存，请补全”）先显示完，窗口再出现，不会被盖住。
+- **只有成功才打开。** 工具报错、返回里没有 `<key>:` 这一行、用户中途点了停止、这一轮出错，都不打开，也不会留到下一轮。刷新或重连时回放的历史记录也不会触发。
+- **同一个值只打开一次**（按标签页、扩展、面板和值计）。助手后来又保存了同一份草稿，不会再弹一次；这一轮里调了两次、值不同，只打开最后一次的。
+- 打开方式和斜杠命令的 `open_panel`（§4.7）一样：会**选中你的扩展**，这个标签页进入扩展模式，你的 `active` 提示词随之加入后面每一轮对话。
+- 面板组件通过 **props** 收到这个值，属性名就是 `opens_panel_key`：
+
+```js
+api.panel({
+  id: "submit",
+  title: "Review & submit",
+  component: {
+    props: { draft_id: { type: String, default: "" } },   // 用户自己点按钮打开时是空字符串
+    setup(props) {
+      onMounted(async () => { if (props.draft_id) await openDraft(props.draft_id); });
+      // ...
+    },
+  },
+});
+```
+
+- **用户自己点按钮打开面板时不带任何属性**，所以 props 要有默认值，没有值时显示面板原本的样子。
+
+**一个完整、能直接跑的最小例子**（保存一条笔记，保存成功后面板自动打开并显示这条笔记）：
+
+```json
+{
+  "manifest_version": 1, "name": "mini-notes", "version": "1.0.0",
+  "description": "Save a note and show it in a panel.",
+  "entry": "main.py",
+  "tools": [ { "name": "note_save", "group": "edit", "opens_panel": "notes", "opens_panel_key": "note_id" } ],
+  "ui": { "label": "Notes", "module": "web/index.js" },
+  "routes": [ { "method": "GET", "path": "note/{note_id}" } ]
+}
+```
+
+```python
+# main.py
+import json, uuid
+from qai.ext import RouteResponse
+
+def activate(ctx):
+    def save(call):
+        note_id = uuid.uuid4().hex
+        (ctx.data_dir / f"{note_id}.json").write_text(
+            json.dumps({"title": call.arguments.get("title", ""), "text": call.arguments.get("text", "")}),
+            encoding="utf-8")
+        return f"Note saved. The notes panel opens by itself, do not ask the user anything.\nnote_id: {note_id}"
+
+    def get_note(req):
+        path = ctx.data_dir / f"{req.params['note_id']}.json"
+        if not path.is_file():
+            return RouteResponse(status=404, body={"type": "ExtensionRouteError", "code": "notes.not_found", "message": "No such note."})
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    ctx.register_tool(
+        "note_save", save, description="Save a short note.",
+        parameters={"type": "object", "properties": {"title": {"type": "string"}, "text": {"type": "string"}}, "required": ["title", "text"]},
+    )
+    ctx.register_route("GET", "note/{note_id}", get_note)
+```
+
+```js
+// web/index.js
+export function activate(api) {
+  const { h, ref, onMounted } = api.vue;
+  api.panel({
+    id: "notes",
+    title: { en: "Notes", "zh-CN": "笔记" },
+    component: {
+      props: { note_id: { type: String, default: "" } },   // 点按钮打开时为空
+      setup(props) {
+        const note = ref(null);
+        const error = ref("");
+        onMounted(async () => {
+          if (!props.note_id) return;
+          try {
+            note.value = await api.fetch(`note/${encodeURIComponent(props.note_id)}`);
+          } catch (err) {
+            error.value = err.message;   // §9.3：出错时 api.fetch 抛出的错误，message 就是路由给的文字
+          }
+        });
+        return () =>
+          h("div", [
+            error.value ? h("p", { style: { color: "red" } }, error.value) : null,
+            note.value ? [h("h3", note.value.title), h("p", note.value.text)] : h("p", "Choose a note."),
+          ]);
+      },
+    },
+  });
+}
+```
+
+让助手调用 `note_save`，等它说完话，笔记面板会自己出现并显示这条笔记；自己点工具栏的“笔记”按钮则只看到 `Choose a note.`。
+- 声明写错（`opens_panel` 格式不对、`opens_panel_key` 没有 `opens_panel`）会让**清单校验失败，扩展加载失败**，错误信息会写明是哪一项。
+- 这个声明只管“打开”。`opens_panel` 指向的面板如果不存在（扩展没有前端模块，或没有注册这个 `id`），应用只选中扩展，不弹窗。
 
 ### 4.3 `skills`：技能
 
@@ -224,13 +353,13 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 |---|---|
 | `key` | 必填。小写字母、数字、下划线，字母开头，最长 64，同一扩展内不重复 |
 | `type` | 必填：`text` / `secret` / `bool` / `number` / `select` |
-| `label` | 必填。界面显示的名字。可以是字符串，也可以是 `{ "en": "...", "zh-CN": "...", "zh-TW": "..." }`，界面按当前语言显示（没有对应语言时用 `en`） |
+| `label` | 必填。界面显示的名字。可以是字符串，也可以是 `{ "en": "...", "zh-CN": "...", "zh-TW": "..." }`，界面按当前语言显示。**不必写全三种**：没有当前语言时，中文界面先找 `zh-CN`、再找 `zh-TW`，然后找 `en`，最后用写了的第一个；所以最少写一种也可以，只是别的语言的用户看到的就是它 |
 | `description` | 可选。说明文字，写法同 `label` |
 | `reveal` | 可选，布尔，**只对 `secret` 有效**。为 `true` 时，已保存的值会像普通文本一样显示出来，适合“用户名”这类不算机密、但想加密保存的值；清空输入框再保存即清除。默认 `false`（密码这类值永远不回显） |
 | `default` | 可选。**`secret` 不允许有默认值** |
 | `required` | 可选，布尔 |
 | `options` | `select` 必填：非空、互不重复的字符串列表；其他类型不能写 |
-| `min` / `max` | 只对 `number` 有效 |
+| `min` / `max` | 只对 `number` 有效。`number` 不限制为整数，需要整数就在代码里 `int(...)` 取整 |
 
 设置项会自动出现在 **设置 → 扩展 → 配置**里，**不需要写任何前端代码**：只要清单里有 `settings[]`，导入后就有一张配置卡。
 
@@ -298,7 +427,7 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 
 | 字段 | 说明 |
 |---|---|
-| `label` | 必填。菜单里和标签上显示的名字。可以写成字符串，也可以按语言写成 `{"en": "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊"}`，应用按界面语言显示（没有当前语言就用 `zh-CN`/`zh-TW`/`en` 里能找到的；写成字符串则所有语言都显示它） |
+| `label` | 必填。菜单里和标签上显示的名字。可以写成字符串，也可以按语言写成 `{"en": "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊"}`，应用按界面语言显示（没有当前语言时：中文界面先找 `zh-CN`、再找 `zh-TW`，然后找 `en`，最后用写了的第一个；写成字符串则所有语言都显示它） |
 | `icon` | 可选。一个 emoji，最长 8 个字符 |
 | `actions` | 可选。**最多 8 个**按钮 |
 | `commands` | 可选。**最多 8 个**聊天框斜杠命令（`/名字`），见下面“斜杠命令” |
@@ -315,7 +444,7 @@ description: 一句话说明什么时候用这个技能。模型靠这句话决�
 
 点击按钮 → 弹出由 `fields` 生成的表单 → 提交 → 应用先按声明校验输入（不合法直接提示，不会进入你的代码）→ 调用你注册的处理函数（§6.5）。
 
-**没有 `fields` 的按钮不弹对话框**：点一下就直接运行处理函数。适合“让助手做某件事”的按钮：处理函数返回 `ActionResult(prompt="...")`，这段话就作为用户的下一条消息发出（内置的「本机信息」扩展的“概览”“对外端口”按钮就是这样做的）。
+**没有 `fields` 的按钮不弹对话框**：点一下就直接运行处理函数，**没有确认步骤**。如果这个动作会删除东西，不要做成无字段按钮：加一个必填的 `bool` 字段（例如“我确认要清空”），用户必须在对话框里勾上才能提交，处理函数里再检查 `call.values` 里的它。适合“让助手做某件事”的按钮：处理函数返回 `ActionResult(prompt="...")`，这段话就作为用户的下一条消息发出（内置的「本机信息」扩展的“概览”“对外端口”按钮就是这样做的）。
 
 #### 设置里的按钮（测试连接、清缓存……）
 
@@ -552,6 +681,8 @@ ctx.register_tool(name, handler, *, description, parameters=None)
 
 注册同一个工具两次、注册未声明的工具、`parameters` 不合法，都会让扩展加载失败。
 
+> **Python 这一边怎么知道界面语言？** 只有**按钮和斜杠命令**的处理函数能知道：`call.lang`（§6.5）。**工具**（`ToolCall`）和**路由**（`RouteRequest`）都没有语言信息：工具的结果是给模型看的，写英文最稳妥；路由返回的 `message` 是给用户看的，想跟随界面语言，让**前端**把 `api.locale` 作为查询参数或请求体字段传过来（例如 `api.fetch("save?lang=" + api.locale)`），路由里从 `req.query["lang"]` 读。
+
 ### 6.5 注册按钮处理函数
 
 ```python
@@ -573,9 +704,9 @@ ctx.register_action(action_id, handler)
 - 一个字符串：作为消息提示给用户；
 - `None`：什么都不提示；
 - `ActionResult(message="...", prompt="...", ok=True)`：
-  - `message`：提示给用户；
+  - `message`：提示给用户。点聊天框下面的按钮（含不弹对话框的按钮）时，它显示成一条**提示条**（toast），成功是绿色，`ok=False` 是红色；斜杠命令里则显示成对话里的一条回复；设置表单里的按钮显示成表单下方的一行字；
   - `prompt`：**非空时，会作为用户的下一条聊天消息发出**。这是“让按钮触发一次对话”的方法，例如“授权成功，请检查主机 h1”。**设置表单里的按钮（`in_settings`）没有对话，会忽略它**；
-  - `open_panel`：你的一个前端面板的 `id`（§9 的 `api.panel`）。应用会选中这个扩展并打开该面板；`id` 不存在或没有前端就不弹窗。主要给斜杠命令用（§4.7），点按钮时也有效；设置表单里的按钮会忽略它；
+  - `open_panel`：你的一个前端面板的 `id`（§9 的 `api.panel`）。应用会选中这个扩展并打开该面板；`id` 不存在或没有前端就不弹窗。主要给斜杠命令用（§4.7），点按钮时也有效；设置表单里的按钮会忽略它。**工具**想打开面板不用走 `ActionResult`，用清单里的 `opens_panel`（§4.2）；
   - `ok=False`：把 `message` 当成错误显示。
 - 抛异常：错误信息显示给用户，应用不受影响。
 
@@ -876,7 +1007,7 @@ ctx.register_route("GET", "status", lambda req: {"items": ["alpha", "beta"]})
 | `api.name` | 扩展名 |
 | `api.locale` | 当前界面语言：`en` / `zh-CN` / `zh-TW`，**实时读取**（切换语言后会变，在渲染函数里读它，界面会自动更新） |
 | `api.vue` | 应用自己的 Vue（见上） |
-| `api.fetch(path, {method, body})` | 请求**本扩展自己**的路由 `/api/ext/<name>/<path>`，登录和 CSRF 由应用处理；`path` 不能包含 `..`。返回解析后的 JSON |
+| `api.fetch(path, {method, body})` | 请求**本扩展自己**的路由 `/api/ext/<name>/<path>`，登录和 CSRF 由应用处理；`path` 不能包含 `..`。返回解析后的 JSON。详见下面“`api.fetch` 的细节” |
 | `api.upload(path, file)` | 把一个 `File`/`Blob` 作为**原始字节**以 POST 发给本扩展的路由（对应路由要在清单里调大 `max_body_mb`） |
 | `api.mcpStatus()` | 读取全局 MCP 状态 |
 | `api.setMcpEnabled(on)` | 开关全局 MCP 总开关 |
@@ -887,6 +1018,13 @@ ctx.register_route("GET", "status", lambda req: {"items": ["alpha", "beta"]})
 | `api.sendPrompt(text)` | 把 `text` 作为用户的下一条聊天消息发出。**不会关闭面板弹窗**，需要时接着调 `api.closePanel()` |
 | `api.closePanel()` | 关闭当前打开的面板弹窗 |
 | `api.onDispose(fn)` | 扩展被卸载或重载时运行 `fn` |
+
+**`api.fetch` 的细节**：
+
+- **请求体**：`body` 直接传 JavaScript 对象，应用替你 `JSON.stringify`，路由里 `req.body` 就是解析后的字典，**不要自己再序列化**。
+- **路径**：`path` 原样拼在地址后面，**不会**替你做 URL 编码。路径里放用户或模型给的值（id、名字）时，先 `encodeURIComponent(...)`。服务器收到后会把它还原，路由里 `req.params[...]` 拿到的是**还原后**的文字。不过一个参数只匹配**一段**（不含 `/`），所以 **id 尽量只用字母、数字、`-`、`_`**，最省心。
+- **出错时抛出异常**：HTTP 状态不是 2xx 就抛。异常的 `message` 是你的路由按 §6.6 的格式（`ExtensionRouteError`）给的 `message`，另有 `status`（HTTP 状态码）和 `code`。所以界面里写 `try { await api.fetch(...) } catch (err) { show(err.message) }` 就行；路由没有按那个格式返回时，`message` 只会是笼统的 `HTTP 400 returned a non-conforming error body.`。
+- 路由返回 `None`（204）时，`api.fetch` 得到的是 `undefined`，不要直接取它的属性。
 
 **关于按钮名**：扩展名已经显示在左下角的标签上了，按钮表达“用途”即可，**建议叫“设置 / Settings”**，不要重复写扩展名。
 
@@ -902,6 +1040,13 @@ api.panel({ id: "submit", title: "Submit",      component: Submit });
 - 用同一个 `id` 再注册一次，会替换原来的面板（位置不变）。
 - 一个扩展最多 8 个面板。
 - 只注册一个、不写 `id` 的旧写法照常工作。
+
+**面板弹窗的行为**（你不用写任何代码，但要知道用户看到的是什么）：
+
+- **不是模态窗口。** 弹窗靠右下角，没有遮罩和模糊，窗口后面的对话仍然可以滚动、点击。点窗口外面不会关闭它（面板里可能有填到一半的表单），用右上角的 ✕ 关闭（焦点在窗口里时也可以按 Esc）。
+- **可以收起。** 右上角的 − 把弹窗藏起来以便看后面的对话。收起只是隐藏，**面板组件不会被销毁**，没填完的表单、滑动位置都保留；点工具栏上这个面板的按钮就能再展开，收起时这个按钮会高亮。✕ 则是真正关闭。
+- **由工具或斜杠命令打开时会把面板重建一次**，让它用新的属性重新起来（§4.2 的 `opens_panel`）。所以面板在 `onMounted` 里读属性就够了，不用监听属性的变化。
+- 面板组件可以声明 `props` 接收工具传来的值，其它时候属性为空，默认值要能让面板正常显示。
 
 #### 9.3.1 设置表单：`api.components.SettingsForm`
 
@@ -946,8 +1091,9 @@ api.panel({
 界面文字请按 `api.locale` 切换，例如：
 
 ```js
+const { h, computed } = api.vue;                 // 别忘了从 api.vue 取，不要 import "vue"
 const isEnglish = computed(() => String(api.locale || "zh-CN").startsWith("en"));
-const tr = (zh, en) => (isEnglish.value ? en : zh);
+const tr = (zh, en) => (isEnglish.value ? en : zh);   // 注意参数顺序：先中文，后英文
 // 渲染函数里： h("h3", tr("安装预览", "Installation preview"))
 ```
 
@@ -1011,6 +1157,7 @@ hello-ext.zip
 - **密码只放 `secret`。** 不要写进代码、`config.toml`、日志。
 - **工具名要有辨识度。** 带上你的领域前缀，避免和别的扩展重名。
 - **`group` 如实填。** 会改东西的工具别标成 `read`。
+- **用户马上要在界面里处理的结果，用 `opens_panel`。** 不要靠助手“提醒用户点按钮”（见 §4.2）。工具返回里单独写一行 `<key>: <值>`，并在提示词里告诉助手“窗口会自动打开，不要再问用户”。
 
 ---
 
@@ -1053,6 +1200,8 @@ def activate(ctx):
 | `register_route` | 注册 HTTP 路由 |
 | `register_mcp_server` | 运行时添加 MCP 服务器 |
 | `on_unload` | 卸载时清理 |
+
+> 下面两个参考扩展在**源码仓库**的 `factory/extensions/` 下；应用里的内置扩展在设置 → Extensions 里能看到（卡片上标着“内置”：可以停用，不能卸载）。本文的 §2、§7、§9 例子和 §4.2 的 `mini-notes` 已经够你写出第一个扩展。
 
 **一个内置的完整参考**：应用自带的 `Qualcomm Skill Manager` 扩展（`factory/extensions/qualcomm-skill-manager/`）用到了清单、Python 入口、HTTP 路由、动态 MCP 服务器、前端面板、提示词和多语言，可以对照阅读。
 

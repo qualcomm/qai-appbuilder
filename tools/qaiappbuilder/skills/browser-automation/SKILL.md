@@ -57,14 +57,26 @@ Prefer `web_search` to find pages. Use `browser` when you must *interact*.
 
 `tab` is a small page-side facade, **not Playwright**. It has ONLY:
 `url()`, `title()`, `query(sel)` (returns the element's *name string*, not an
-element), `text(sel?)`, `click(sel)`, `fill(sel, value)`, `type(sel, value)`,
-`check(sel)`, `observe()` (array of `{id, role, tag, name}`).
+element), `queryAll(sel)` (array of `{tag, role, name, text}`), `text(sel?)`,
+`extract(sel?)`, `click(sel)`, `fill(sel, value)`, `type(sel, value)`,
+`check(sel)`, `select(sel, ...values)`, `press(key, sel?)`, `scroll(dx, dy)`,
+`scroll_into_view(sel)`, `wait_for_selector(sel, state?, timeoutS?)`,
+`wait_for_url(pattern, timeoutS?)`, `wait_for_load_state(state?, timeoutS?)`,
+`observe()` (array of `{id, role, tag, name}`).
 
-These do **not** exist inside `code` and fail with `... is not a function`:
-`evaluate`, `locator`, `aria_snapshot`, `extract`, `wait_for_*`, `screenshot`,
-and chaining such as `tab.query(...).click()` or `tab.observe().then(...)`. Use
-the matching `op=` call (`op="aria_snapshot"`, `op="extract"`, ...) instead, or
-plain DOM (`document.querySelector(...)`) in `code`.
+Every action that is also an `op` (`click`, `fill`, `select`, `press`, ...) has
+the same name and argument order in both places, so a multi-step check is one
+`code` call instead of many `op` calls. `queryAll` and the read helpers
+(`query`, `text`, `url`, `title`, `check`) exist only in `code`.
+
+These are only available as `op=` (they need the browser itself, not the page):
+`goto`, `screenshot`, `upload_file`, `drag`, `aria_snapshot`. Inside `code` they
+throw an error that names the op to use.
+
+Not present at all: `evaluate`, `locator`, and chaining such as
+`tab.query(...).click()` or `tab.observe().then(...)`. Use plain DOM
+(`document.querySelector(...)`) in `code`. Calling any unknown `tab.X` throws an
+error listing what `tab` does have.
 
 - `observe()` re-numbers `ref/eN` on every call. After the page changes (a click
   that re-renders), call it again before reusing a ref.

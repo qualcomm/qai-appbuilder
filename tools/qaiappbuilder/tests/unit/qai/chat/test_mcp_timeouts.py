@@ -10,7 +10,8 @@ A server registered with a big ``timeout_s`` (wheel installs use 600s) must:
 * still fail a *handshake* fast when it is alive but not speaking MCP;
 * let a long ``tools/call`` use the whole ``timeout_s``;
 * and when a call DOES time out, NOT be run a second time (a retry would repeat
-  side effects), while a genuinely dead session is still retried once.
+  side effects), while a session that was dead BEFORE the request was sent is
+  still retried once.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from qai.chat.domain.mcp_server import McpServerConfig
 from qai.chat.infrastructure import mcp_client as infra
 from qai.chat.infrastructure.mcp_client import (
     McpConnectionError,
+    McpRequestNotSentError,
     McpTimeoutError,
     McpTransportClient,
 )
@@ -196,7 +198,7 @@ def test_a_timed_out_tool_is_not_run_a_second_time(tmp_path: Any) -> None:
 
 def test_a_dead_session_is_still_retried_exactly_once(tmp_path: Any) -> None:
     reg = _registry(tmp_path)
-    dead = _FakeClient(McpConnectionError("server closed connection"))
+    dead = _FakeClient(McpRequestNotSentError("server closed connection"))
     fresh = _FakeClient("ok")
     seen = _wire(reg, [dead, fresh])
     cfg = McpServerConfig(name="srv", command="x")
@@ -208,6 +210,9 @@ def test_a_dead_session_is_still_retried_exactly_once(tmp_path: Any) -> None:
 
 def test_a_second_dead_session_error_propagates(tmp_path: Any) -> None:
     reg = _registry(tmp_path)
-    _wire(reg, [_FakeClient(McpConnectionError("a")), _FakeClient(McpConnectionError("b"))])
+    _wire(
+        reg,
+        [_FakeClient(McpRequestNotSentError("a")), _FakeClient(McpRequestNotSentError("b"))],
+    )
     with pytest.raises(McpConnectionError, match="b"):
         asyncio.run(reg._pool_call_tool(McpServerConfig(name="srv", command="x"), "t", {}))

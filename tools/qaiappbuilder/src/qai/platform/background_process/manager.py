@@ -104,6 +104,7 @@ from qai.platform.background_process.ports import (
     ManagerError,
     Ready,
     ReadyPortInUse,
+    ShellUnavailable,
     StartInput,
     Status,
     TERMINAL_STATUSES,
@@ -254,43 +255,17 @@ class Active:
 
 
 def _resolve_portable_git_shell(shell_name: str) -> str | None:
-    r"""Resolve PortableGit's ``sh.exe`` / ``bash.exe`` to an absolute path.
+    r"""Resolve a Git ``sh.exe`` / ``bash.exe`` to an absolute path.
 
-    Mirrors the resolver used by the ``exec`` tool
-    (``qai.ai_coding.infrastructure.tools.handlers.exec._resolve_portable_git_shell``)
-    so ``background_process`` and ``exec`` present a consistent shell
-    surface to the LLM. Kept local (not imported from ai_coding) to avoid a
-    cross-module import (``background_process`` is a
-    ``qai.platform`` bounded context; it must not depend on
-    ``qai.ai_coding``).
-
-    State-Truth-First: Windows has no ``sh`` on PATH; the anchor is
-    ``%LOCALAPPDATA%\QAIModelBuilder\git``, matching Setup.bat / the
-    exec-tool env builder. Returns None when PortableGit is absent or
-    ``LOCALAPPDATA`` is empty; callers fall back to the shell auto-picker.
-
-    Architecture: PortableGit ships both ``bin\`` and ``usr\bin\``; on
-    WoS these can differ in PE machine (ARM64 vs x86-64). We return the
-    first existing candidate — we do NOT try to arch-match the current
-    process here because the caller path is a background daemon that may
-    be a different arch from the eventual child; the child surfacing a
-    normal spawn error is preferable to us pre-emptively disabling a
-    working shell.
+    Delegates to :func:`qai.platform.process.git_shell.resolve_git_shell`, the
+    single resolver shared with the ``exec`` tool, so ``background_process`` and
+    ``exec`` present a consistent shell surface: the system Git for Windows
+    (``bin\{sh,bash}.exe``). Returns None when none is found; callers fall back
+    to the shell auto-picker.
     """
-    if sys.platform != "win32":
-        return None
-    if shell_name not in ("sh", "bash"):
-        return None
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if not local_app_data:
-        return None
-    git_root = Path(local_app_data) / "QAIModelBuilder" / "git"
-    exe = f"{shell_name}.exe"
-    candidates = [git_root / "bin" / exe, git_root / "usr" / "bin" / exe]
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    from qai.platform.process import git_shell
+
+    return git_shell.resolve_git_shell(shell_name)
 
 
 def _resolve_shell_alias(alias: str | None) -> str:
@@ -299,27 +274,42 @@ def _resolve_shell_alias(alias: str | None) -> str:
     Aliases (mirrors the ``exec`` tool for a consistent LLM UX):
 
     * ``None`` / ``"auto"`` — :func:`shell.acceptable` auto-select.
-    * ``"sh"`` / ``"bash"``  — PortableGit ``bash.exe`` (POSIX tools such
+    * ``"sh"`` / ``"bash"``  — Git Bash ``bash.exe`` (POSIX tools such
                               as ``ls`` / ``grep`` / ``mv`` require it).
     * ``"powershell"``      — ``powershell.exe`` (PowerShell 5.1) on
                               PATH, else ``pwsh.exe``, else fallback.
     * ``"cmd"``             — ``cmd.exe`` (``%COMSPEC%`` fallback).
 
-    Falls back to :func:`shell.acceptable` when a specific alias cannot
-    be resolved on the current platform (e.g. ``"sh"`` on a machine
-    without PortableGit). The caller (``start``) uses the returned path
-    directly; :func:`shell.build_argv` dispatches on its basename.
+    ``"sh"`` / ``"bash"`` on Windows with no Git Bash raises
+    :class:`ShellUnavailable` (same contract as the ``exec`` tool) instead of
+    silently running a POSIX command under cmd / PowerShell. Other aliases that
+    cannot be resolved fall back to :func:`shell.acceptable`. The caller
+    (``start``) uses the returned path directly; :func:`shell.build_argv`
+    dispatches on its basename.
     """
     if alias in (None, "", "auto"):
         return shell_module.acceptable()
     if alias in ("sh", "bash"):
-        # LLM-facing ``sh``/``bash`` map to PortableGit's ``bash.exe`` (the
+        # LLM-facing ``sh``/``bash`` map to Git Bash's ``bash.exe`` (the
         # kind ``build_argv`` dispatches on is bash — MSYS bash is the
-        # canonical POSIX shell on this platform). If PortableGit is
-        # missing, fall back to the platform default so we still spawn.
+        # canonical POSIX shell on this platform).
         resolved = _resolve_portable_git_shell("bash")
         if resolved is not None:
             return resolved
+        if sys.platform == "win32":
+            # Windows has no system sh/bash. Falling back to cmd / PowerShell
+            # would run POSIX syntax (``&&``, heredoc, ``grep``) under the
+            # wrong shell and "succeed" at starting a doomed process, whereas
+            # ``exec`` refuses. Refuse here too, with the same guidance.
+            raise ShellUnavailable(
+                f"background_process: shell='{alias}' is not available on this "
+                "machine (Git for Windows bash.exe not found via the registry "
+                "InstallPath or Program Files\\Git). Do NOT retry shell='sh': "
+                "start the command again with shell='cmd' or "
+                "shell='powershell' (use native syntax for that shell). If the "
+                "user wants POSIX tools, they can install Git for Windows."
+            )
+        # POSIX: the OS provides sh/bash; ``acceptable()`` picks it.
         return shell_module.acceptable()
     if alias == "powershell":
         if sys.platform == "win32":

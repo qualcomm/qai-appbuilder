@@ -33,9 +33,9 @@ def mod():
 @pytest.mark.parametrize(
     "root",
     [
-        "C:/Users/张三/AppData/Local/QAIAppBuilder/app",
-        "D:/Program Files/QAIAppBuilder/app",
-        "C:/Users/O'Brien/AppData/Local/QAIAppBuilder/app",  # a quote no longer breaks the program
+        "C:/Users/张三/AppData/Local/QAIAppbuilder/app",
+        "D:/Program Files/QAIAppbuilder/app",
+        "C:/Users/O'Brien/AppData/Local/QAIAppbuilder/app",  # a quote no longer breaks the program
     ],
 )
 def test_pth_is_ascii_and_sets_the_prefix(mod, root: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -56,7 +56,7 @@ def test_pth_is_ascii_and_sets_the_prefix(mod, root: str, monkeypatch: pytest.Mo
 
 def test_locale_decoding_cannot_fail(mod) -> None:
     """What Python 3.10 does: decode with a non-UTF-8 code page (cp936 / cp1252) - must round-trip."""
-    text = mod._pth_content(Path("C:/Users/张三/QAIAppBuilder/app"))
+    text = mod._pth_content(Path("C:/Users/张三/QAIAppbuilder/app"))
     raw = text.encode("utf-8")
     for cp in ("cp936", "cp1252"):
         assert raw.decode(cp) == text

@@ -3337,7 +3337,9 @@ class OrchestrateDiscussionUseCase:
                 elif frame.frame_type is StreamFrameType.TOOL_RESULT:
                     is_partial = bool(frame.payload.get("partial"))
                     result_text = str(frame.payload.get("result", ""))
-                    tool_errored = result_text.startswith("[tool_error]")
+                    tool_errored = result_text.startswith(
+                        ("[tool_error]", "[mcp error]")
+                    )
                     if not is_partial:
                         duration = frame.payload.get("duration_ms")
                         if isinstance(duration, (int, float)):
@@ -4265,6 +4267,18 @@ class OrchestrateDiscussionUseCase:
                 speaker, mode=state.mode, tool_filter_override=tool_filter_override
             )
         )
+        # Same Git-bash hint the main agent's ``exec`` gets (shared helper; cloud
+        # models only). Applied here rather than in ``_speaker_tool_schemas``
+        # because only this scope knows the speaker's model.
+        if tool_schemas:
+            try:
+                from qai.platform.process.git_shell import apply_exec_hint
+
+                tool_schemas = apply_exec_hint(
+                    tool_schemas, is_local=_is_local_model_hint(effective_model)
+                )
+            except Exception:  # noqa: BLE001 - a hint must never break a turn
+                pass
 
         wire = self._build_speaker_wire(
             conv=conv,

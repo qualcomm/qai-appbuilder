@@ -210,6 +210,7 @@ def test_the_extension_loads_clean_through_the_real_host(world) -> None:
         "qpm_query",
         "qpm_download_diff",
         "qpm_check_write",
+        "qpm_draft_st",
         "qpm_submit_write",
     }
     assert st.prompts == {"active": 1}
@@ -221,6 +222,7 @@ def test_each_tool_has_the_permission_group_it_needs(world) -> None:
         "qpm_query": "read",  # never changes anything
         "qpm_download_diff": "command",  # writes files on this computer
         "qpm_check_write": "read",  # asks QSC read-only questions, sends nothing
+        "qpm_draft_st": "edit",  # keeps a form in memory, opens the dialog, sends nothing
         "qpm_submit_write": "command",  # changes QSC
     }
 
@@ -229,7 +231,7 @@ def test_no_tool_takes_a_confirmation_code_or_a_free_intent_to_write(world) -> N
     """The only ways to change QSC are the two named tools; none takes a token or an intent."""
     names = set(world.host.status(NAME).tools)
     writers = {n for n in names if any(w in n for w in ("confirm", "cancel", "prepare", "write"))}
-    assert writers == {"qpm_check_write", "qpm_submit_write"}
+    assert writers == {"qpm_check_write", "qpm_submit_write"}  # qpm_draft_st sends nothing
     for name in names:
         function = world.sink.tools[name][1]["function"]
         props = function["parameters"].get("properties", {})
@@ -2039,6 +2041,143 @@ def test_async_pagination_cap_is_explicit(world, monkeypatch):
     assert "truncated" in out.message
 
 
+def test_each_poll_logs_status_and_key_names_at_info_and_the_body_only_at_debug(
+    world, monkeypatch, caplog
+):
+    runner = pkg(world, "async_runner")
+    captured = []
+
+    def run(**kw):
+        captured.append(kw["worker_fn"](runner.AsyncJob("j1", "test")))
+        return "j1"
+
+    monkeypatch.setattr(runner, "submit_async_job", run)
+    monkeypatch.setattr(runner._stop, "wait", lambda _t=None: False)  # no real 30 s sleeps
+    answers = iter(
+        [
+            {"status": "InProgress", "internalLink": "https://internal.corp.example/x"},
+            {"status": "Complete", "data": []},
+        ]
+    )
+
+    class Client:
+        def get(self, path, params=None):
+            return next(answers)
+
+    ext_logger = f"qai.user_extension.{NAME}"
+    with caplog.at_level(logging.DEBUG, logger=ext_logger):
+        runner.poll_qsc_async(
+            Client(), lambda: {"id": "r"}, lambda _: "/s", lambda _: "/s", "test", poll_interval=0
+        )
+    assert captured[0].ok
+    lines = [(r.levelno, r.getMessage()) for r in caplog.records]
+    info = [m for lvl, m in lines if lvl == logging.INFO and "poll #" in m]
+    debug = [m for lvl, m in lines if lvl == logging.DEBUG and "body=" in m]
+    assert len(info) == 2
+    assert "status='inprogress'" in info[0] and "status='complete'" in info[1]
+    assert "keys=[internalLink,status]" in info[0]
+    assert all("internal.corp.example" not in line for line in info)  # values stay out of INFO
+    assert len(debug) == 2 and "internal.corp.example" in debug[0]
+
+
+def test_poll_body_log_is_one_bounded_line(world):
+    runner = pkg(world, "async_runner")
+    text = runner._body_for_log({"a": "x\ny\u0000" + "z" * 5000})
+    assert len(text) <= runner._BODY_LOG_MAX and "\n" not in text and "\x00" not in text
+
+
+def _run_job(runner, worker):
+    """Run a real async job to its end and return the ext-logger INFO lines."""
+    job_id = runner.submit_async_job("test job", worker)
+    assert runner.wait_for_job(job_id, timeout=5) is not None
+    # the end line is written by the job thread right after it publishes the result
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and runner.get_job_status(job_id)["state"] not in (
+        "done",
+        "failed",
+    ):
+        time.sleep(0.01)
+    return job_id
+
+
+@pytest.mark.parametrize(
+    "result, expect",
+    [
+        ("ok", "outcome=ok polls=2"),
+        ("timeout", "outcome=timeout"),
+        ("stopped", "outcome=stopped"),
+        ("failed", "outcome=failed"),
+        ("raise", "outcome=error"),
+    ],
+)
+def test_a_finished_job_logs_one_end_line_with_outcome_and_reason(
+    world, caplog, result, expect
+):
+    runner = pkg(world, "async_runner")
+    skill = pkg(world, "skills.st_skills").SkillResult
+    messages = {
+        "timeout": "The async job timed out (waited more than 1800s, polled 3 time(s)).",
+        "stopped": "The job was stopped because the extension was reloaded or disabled.",
+        "failed": "The async job failed: see https://internal.corp.example/x?k=1 for detail",
+    }
+
+    def worker(job):
+        job.poll_count = 2
+        if result == "raise":
+            raise RuntimeError("boom at https://internal.corp.example/y")
+        return skill(ok=result == "ok", message=messages.get(result, "fine"))
+
+    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+        job_id = _run_job(runner, worker)
+        # the end line is logged after the state flips; give the thread a moment
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any(
+            "ended" in r.getMessage() for r in caplog.records
+        ):
+            time.sleep(0.01)
+    ends = [r.getMessage() for r in caplog.records if f"job {job_id} ended" in r.getMessage()]
+    assert len(ends) == 1 and expect in ends[0]
+    if result == "ok":
+        assert "reason=" not in ends[0]
+    else:
+        assert "reason=" in ends[0]
+    assert "internal.corp.example" not in ends[0]  # URLs never reach the log
+
+
+def test_the_end_line_reason_is_one_short_line(world):
+    runner = pkg(world, "async_runner")
+    text = runner._reason_for_log("a\nb\u0000 " + "z" * 5000)
+    assert len(text) <= runner._REASON_LOG_MAX and "\n" not in text and "\x00" not in text
+
+
+def test_the_qsc_request_id_is_logged_once_the_job_is_accepted(world, monkeypatch, caplog):
+    runner = pkg(world, "async_runner")
+    monkeypatch.setattr(runner._stop, "wait", lambda _t=None: False)
+
+    class Client:
+        def get(self, path, params=None):
+            return {"status": "Complete", "data": []}
+
+    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+        job_id = runner.poll_qsc_async(
+            Client(), lambda: {"requestId": "cdf48f06-bd61"}, lambda _: "/s", lambda _: "/s", "t"
+        )
+        assert runner.wait_for_job(job_id, timeout=5) is not None
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert f"async job {job_id} accepted requestId=cdf48f06-bd61" in text
+
+
+def test_the_tool_line_carries_the_duration(world, monkeypatch, caplog):
+    monkeypatch.setattr(
+        pkg(world, "dispatcher"), "dispatch", lambda *a, **kw: SimpleNamespace(ok=True, message="m")
+    )
+    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+        call(world, "qpm_query", intent="get_cr_detail", params={"cr_ids": [1]})
+    lines = [r.getMessage() for r in caplog.records if "tool intent=" in r.getMessage()]
+    assert len(lines) == 1
+    assert "ok=True" in lines[0] and re.search(r"duration_ms=\d+", lines[0])
+
+
 def test_unknown_image_status_blocks_even_with_not_fixed_row(world, monkeypatch):
     cr = pkg(world, "skills.cr_skills")
     monkeypatch.setattr(
@@ -2378,3 +2517,114 @@ def test_cr_detail_preserves_repeated_english_content_exactly(world):
     assert result.message.count(original) == 2  # never substituted with 'same as above'
     assert change in result.message
     assert "Status:" not in result.message and "About status" not in result.message
+
+
+# ---- ST records: get / list / create / update ----------------------------------------------
+
+
+class StQsc(FakeQsc):
+    def __init__(self) -> None:
+        super().__init__()
+        self.posts: list[tuple[str, dict, bool]] = []
+        self.patches: list[tuple[str, dict, bool]] = []
+        self.subject = "old"
+        self.params: list[dict | None] = []
+
+    def get(self, path, params=None):
+        self.requests.append(("GET", path))
+        self.params.append(params)
+        if path == "/chipSoftware/serviceRequests":
+            return {"total": 1, "data": [{"serviceRequestId": 7, "subject": "s"}]}
+        if path.startswith("/chipSoftware/serviceRequests/"):
+            return {"serviceRequestId": 7, "subject": self.subject, "softwareProduct": "SP"}
+        return super().get(path, params)
+
+    def post(self, path, body=None, params=None, *, retry=True):
+        if path == "/chipSoftware/serviceRequests":
+            self.posts.append((path, body, retry))
+            return {"serviceRequestId": 9, **body}
+        return super().post(path, body, params, retry=retry)
+
+    def patch(self, path, body=None, *, retry=True):
+        self.patches.append((path, body, retry))
+        self.subject = body["subject"]
+        return {"serviceRequestId": 7, **body}
+
+
+@pytest.fixture
+def stqsc(world, monkeypatch) -> StQsc:
+    fake = StQsc()
+    for mod in ("qsc_client", "skills.st_request_skills"):
+        m = pkg(world, mod)
+        if hasattr(m, "get_client"):
+            monkeypatch.setattr(m, "get_client", lambda: fake)
+    return fake
+
+
+def test_get_and_list_st_are_read_only_and_filtered(world, stqsc) -> None:
+    out = call(world, "qpm_query", intent="get_st", params={"st_id": 7})
+    assert "ST **7**" in out and "old" in out
+    out = call(world, "qpm_query", intent="list_sts", params={"sp": "SP", "subject": "Q"})
+    assert "ST 7" in out
+    assert stqsc.params[-1]["filter"] == "softwareProduct:SP,subject_cnt:Q"
+    assert stqsc.posts == [] and stqsc.patches == []
+
+
+@pytest.mark.parametrize("intent", ["prepare_create_st", "prepare_update_st", "create_st"])
+def test_the_read_tool_cannot_reach_st_writes(world, intent) -> None:
+    out = call(world, "qpm_query", intent=intent, params={"st_id": 7, "subject": "x"})
+    assert out.startswith("ERROR") and "not available through this tool" in out
+
+
+def test_chat_check_refuses_st_kinds_and_sends_nothing(world, stqsc) -> None:
+    for kind in ("create_st", "update_st"):
+        out = call(world, "qpm_check_write", kind=kind, st_id=7, subject="x", sp="SP")
+        assert out.startswith("ERROR") and "qpm_draft_st" in out
+    assert stqsc.posts == [] and stqsc.patches == []
+
+
+def test_a_drafted_st_form_is_served_to_the_dialog_and_sends_nothing(world, stqsc) -> None:
+    out = call(world, "qpm_draft_st", kind="create_st", sp="SP", base_build_tag="t", cr_ids=[1, 2])
+    form_id = re.search(r"^form_id: (\S+)$", out, re.M).group(1)
+    got = route(world, "GET", "forms/" + form_id)
+    assert got["form"] == {"kind": "create_st", "sp": "SP", "base_build_tag": "t", "cr_ids": "1, 2"}
+    assert stqsc.posts == [] and stqsc.patches == []
+    again = call(world, "qpm_draft_st", form_id=form_id, kind="create_st", sp="SP2")
+    assert f"form_id: {form_id}" in again
+
+
+def test_an_unknown_form_id_is_refused(world, stqsc) -> None:
+    with pytest.raises(ExtensionError):
+        route(world, "GET", "forms/nope")
+
+
+def test_the_dialog_confirms_create_st_exactly_once_without_retry(world, stqsc) -> None:
+    body = {"kind": "create_st", "sp": "SP", "base_build_tag": "t", "cr_ids": "1 2"}
+    out = route(world, "POST", "write/prepare", body)
+    assert out["ready"] and stqsc.posts == []
+    assert route(world, "POST", "write/confirm", {"token": out["token"]})["ok"]
+    assert not route(world, "POST", "write/confirm", {"token": out["token"]})["ok"]
+    assert stqsc.posts == [
+        (
+            "/chipSoftware/serviceRequests",
+            {"softwareProduct": "SP", "baseBuildTag": "t", "changeRequests": [1, 2]},
+            False,
+        )
+    ]
+
+
+def test_the_dialog_rejects_an_insufficient_create_st(world, stqsc) -> None:
+    out = route(world, "POST", "write/prepare", {"kind": "create_st", "sp": "SP"})
+    assert not out["ready"] and stqsc.posts == []
+
+
+def test_the_dialog_confirms_update_st_patching_only_the_subject(world, stqsc) -> None:
+    out = route(world, "POST", "write/prepare", {"kind": "update_st", "st_id": "7", "subject": "new"})
+    assert out["ready"] and stqsc.patches == []
+    assert route(world, "POST", "write/confirm", {"token": out["token"]})["ok"]
+    assert stqsc.patches == [("/chipSoftware/serviceRequests/7", {"subject": "new"}, False)]
+
+
+def test_update_st_with_unchanged_subject_has_nothing_to_confirm(world, stqsc) -> None:
+    out = route(world, "POST", "write/prepare", {"kind": "update_st", "st_id": "7", "subject": "old"})
+    assert not out["ready"] and stqsc.patches == []

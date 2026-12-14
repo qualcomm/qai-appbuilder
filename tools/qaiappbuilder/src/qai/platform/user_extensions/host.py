@@ -1159,6 +1159,12 @@ class UserExtensionHost:
                         for a in manifest.ui.actions
                         if a.id in handled and not a.in_settings and not a.command_only
                     ],
+                    # tools whose success opens one of this extension's panels
+                    "tool_panels": [
+                        {"tool": t.name, "panel": t.opens_panel, "key": t.opens_panel_key}
+                        for t in manifest.tools
+                        if t.opens_panel
+                    ],
                     "commands": [
                         {
                             "name": c.name,

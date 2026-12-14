@@ -35,7 +35,9 @@ REM                     models; pre-built models run without it.
 REM   --voice-models  : pre-download Whisper / Zipformer / MeloTTS weights (Step
 REM                     7b). Otherwise fetched on first use by the runtime
 REM                     (weight_downloader.py).
-REM   --git           : PortableGit (Step 5). Only needed for exec shell='sh'.
+REM   --git           : PortableGit (Step 5). Puts git + Unix tools (grep/sed/ls ...) on the
+REM                     PATH of exec's cmd/PowerShell commands. It does NOT enable exec
+REM                     shell='sh': that uses the system Git for Windows (install it separately).
 REM   --frontend      : portable Node.js + pnpm (Step 5b). Only needed for Build.bat.
 REM   --full          : all of the above (the old default on arm64).
 REM   --desktop       : Rust + tauri-cli (Step 9). Implies --builder (the MSVC C++
@@ -1025,7 +1027,7 @@ echo.
 echo -- Step 5: PortableGit -------------------------------------------------------
 if not "%WITH_GIT%"=="1" (
     echo [SKIP] PortableGit not requested ^(opt-in: pass --git or --full^).
-    echo [INFO] Only needed for exec shell='sh'; shell='cmd' / 'powershell' work without it.
+    echo [INFO] Only adds git + Unix tools to the PATH of exec cmd/PowerShell commands. exec shell='sh' needs the system Git for Windows instead.
     goto :git_done
 )
 
@@ -1937,8 +1939,9 @@ echo.
 echo      --voice-models Pre-download the Whisper / Zipformer / MeloTTS weights
 echo                     ^(Step 7b^). Otherwise they are fetched on first use.
 echo.
-echo      --git          Install PortableGit ^(Step 5^). Only needed for the
-echo                     exec tool's shell='sh'.
+echo      --git          Install PortableGit ^(Step 5^): git + Unix tools on the PATH
+echo                     of exec cmd/PowerShell commands. Does not enable shell='sh'
+echo                     ^(that uses the system Git for Windows^).
 echo.
 echo      --frontend     Install portable Node.js + pnpm ^(Step 5b^). Only needed
 echo                     to compile the web UI with Build.bat.

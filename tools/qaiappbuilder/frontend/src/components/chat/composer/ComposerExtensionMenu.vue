@@ -84,7 +84,29 @@ const panelOpen = computed({
 // A slash command asked for one of the extension's panels (`ActionResult.open_panel`). The same
 // command also selects the extension, and selecting one closes any open panel (the watcher below),
 // so the panel to open is remembered here and applied AFTER that reset, whichever runs first.
-const wantedPanel = ref<{ extension: string; panel: string } | null>(null);
+const wantedPanel = ref<{
+  extension: string;
+  panel: string;
+  params: Record<string, string> | null;
+} | null>(null);
+/** What the tool result said (`{ draft_id }`), handed to the panel as props; `{}` for a command. */
+const panelParams = ref<Record<string, string>>({});
+/** The panel is tucked away (hidden, NOT unmounted, so a half-filled form keeps its content) so the
+ *  conversation behind it can be read. The panel's toolbar button brings it back. */
+const minimized = ref(false);
+/** Bumped when a new request arrives, so the panel is built again on the draft it names. */
+const panelKey = ref(0);
+/** The toolbar button: opens the panel; while it is open, a click tucks it away, and a click on a
+ *  tucked panel brings it back. The minimise button in the panel header does the same as the
+ *  second click. */
+function showPanel(id: string): void {
+  if (openPanelId.value === id) {
+    minimized.value = !minimized.value;
+    return;
+  }
+  minimized.value = false;
+  openPanelId.value = id;
+}
 
 function applyWantedPanel(): void {
   const want = wantedPanel.value;
@@ -92,6 +114,9 @@ function applyWantedPanel(): void {
   const found = panels.value.find((p) => p.id === want.panel);
   if (found) {
     wantedPanel.value = null;
+    panelParams.value = want.params ?? {};
+    minimized.value = false;
+    panelKey.value += 1;
     openPanelId.value = found.id;
   }
   // Not there (yet): the extension's module may still be loading, so the request stays and
@@ -115,11 +140,20 @@ watch(
   (request) => {
     if (!request || request.tabId !== props.tabId) return;
     modes.clearPanelRequest();
-    wantedPanel.value = { extension: request.extension, panel: request.panel };
+    wantedPanel.value = {
+      extension: request.extension,
+      panel: request.panel,
+      params: request.params,
+    };
     applyWantedPanel();
   },
 );
 watch(panels, applyWantedPanel);
+// A panel the user opens by hand must not inherit the previous request's parameters.
+watch(openPanelId, (id) => {
+  minimized.value = false;
+  if (id === null) panelParams.value = {};
+});
 
 async function toggleMenu(): Promise<void> {
   open.value = !open.value;
@@ -266,10 +300,11 @@ async function run(a: ExtensionUiAction): Promise<void> {
         :key="p.id"
         type="button"
         class="rit-btn"
+        :class="{ 'ext-panel-btn--tucked': minimized && openPanelId === p.id }"
         :title="panelLabel(p)"
         :data-testid="i === 0 ? 'ext-panel-btn' : `ext-panel-btn-${p.id}`"
         :data-panel-id="p.id"
-        @click="openPanelId = p.id"
+        @click="showPanel(p.id)"
       >
         <span>{{ panelLabel(p) }}</span>
       </button>
@@ -341,6 +376,7 @@ async function run(a: ExtensionUiAction): Promise<void> {
     <Teleport to="body">
       <div
         v-if="panel"
+        v-show="!minimized"
         :key="panel.id"
         class="rename-dialog-overlay ext-panel-overlay"
       >
@@ -350,13 +386,23 @@ async function run(a: ExtensionUiAction): Promise<void> {
         <div
           class="rename-dialog ext-panel-dialog"
           role="dialog"
-          aria-modal="true"
+          aria-modal="false"
           :aria-label="panelTitle"
           data-testid="ext-panel"
           @keydown.esc="panelOpen = false"
         >
           <div class="rename-dialog-title ext-panel-header">
             <span>{{ panelTitle }}</span>
+            <button
+              type="button"
+              class="ext-panel-close ext-panel-min"
+              :title="t('extensions.mode.minimize')"
+              :aria-label="t('extensions.mode.minimize')"
+              data-testid="ext-panel-minimize"
+              @click="minimized = true"
+            >
+              &minus;
+            </button>
             <button
               type="button"
               class="ext-panel-close"
@@ -369,7 +415,7 @@ async function run(a: ExtensionUiAction): Promise<void> {
             </button>
           </div>
           <!-- The extension's component, built with the host's Vue. -->
-          <component :is="panel.component" />
+          <component :is="panel.component" :key="panelKey" v-bind="panelParams" />
         </div>
       </div>
       <div
@@ -479,15 +525,30 @@ async function run(a: ExtensionUiAction): Promise<void> {
 .ext-mode > .rit-left { display: contents; }
 /* The shared .rit-mode-badge and .rit-close rules also style built-in modes. */
 .ext-mode__err { color: var(--error); font-size: var(--text-xs); }
-/* An extension panel: the SSH dialog's look (bottom-anchored over the composer). */
-.ext-panel-overlay { align-items: flex-end; padding-bottom: 72px; }
+/* An extension panel: the SSH dialog's look, centred on the screen. */
+/* No dimming, no blur, and the layer itself lets the mouse through: the conversation behind the
+   window stays readable, scrollable and clickable. Only the window itself takes the mouse. */
+/* two classes: must beat the global `.rename-dialog-overlay` whichever stylesheet loads last */
+.rename-dialog-overlay.ext-panel-overlay {
+  align-items: center; justify-content: center; padding: var(--space-4);
+  background: transparent; backdrop-filter: none; pointer-events: none;
+}
 .ext-panel-dialog {
+  pointer-events: auto;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border);
   width: min(520px, 94vw); max-height: 76vh; overflow-y: auto;
   padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3);
 }
+/* The title bar stays at the top of the window while the body scrolls, so the minimise and close
+   buttons are always in reach. It cancels the window's padding to sit flush with its edge, and
+   needs a solid background so the text scrolling under it does not show through. */
 .ext-panel-header {
   display: flex; align-items: center; gap: var(--space-2); margin-bottom: 0;
   padding-bottom: var(--space-3); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 2;
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  background: var(--bg-secondary);
 }
 .ext-panel-close {
   margin-left: auto; background: none; border: none; cursor: pointer;
@@ -495,6 +556,10 @@ async function run(a: ExtensionUiAction): Promise<void> {
   border-radius: var(--radius-xs, 4px);
 }
 .ext-panel-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+/* the minimise button takes the right-hand spot; the close X follows it */
+.ext-panel-min + .ext-panel-close { margin-left: 0; }
+/* a tucked-away panel is still open: mark its button so it is not mistaken for a closed one */
+.ext-panel-btn--tucked { border-color: var(--accent, #3a7bd5); color: var(--accent, #3a7bd5); }
 /* Wide enough that the longest built-in name ("Qualcomm Package Manager") stays on one line, but
    never wider than the window; a longer name from a user extension is cut with an ellipsis. */
 .ext-mode__menu {

@@ -402,6 +402,42 @@ def test_the_system_info_extension_answers_through_the_chat_loop(chat: tuple, co
     assert "system_info" in tools, "the tool itself is app-level: available in every mode"
 
 
+def _without_system(messages: list[dict]) -> list[dict]:
+    return [m for m in messages if m.get("role") != "system"]
+
+
+def test_the_next_turn_replays_a_tool_round_byte_for_byte_as_it_was_first_sent(chat: tuple, conv: Callable, llm: StandInLLM) -> None:
+    """History rebuilt from the DB must equal what the model was sent, or the provider's prefix cache is thrown away."""
+    _ob, cl = chat
+    cid = conv()
+    t1 = run_turn(cl, cid, "t-replay", '[tool system_info {"sections": ["memory"]}]', seconds=60)
+    assert t1.status == 200 and t1.ends == ["completed", "snapshot"]
+    sent_in_turn_1 = llm.chat_requests()
+    assert len(sent_in_turn_1) == 2, "one request for the tool call, one carrying the tool result"
+    live = _without_system(sent_in_turn_1[1].body["messages"])
+    assert [m["role"] for m in live] == ["user", "assistant", "tool"]
+    assert live[1]["tool_calls"][0]["id"] == "call_e2e_1"
+    llm.clear()
+    t2 = run_turn(cl, cid, "t-replay", "[echo] again", seconds=60)
+    assert t2.text == "ECHO: again"
+    replayed = _without_system(llm.chat_requests()[0].body["messages"])
+    assert json.dumps(replayed[: len(live)], ensure_ascii=False) == json.dumps(live, ensure_ascii=False)
+    assert [m["role"] for m in replayed] == ["user", "assistant", "tool", "assistant", "user"]
+
+
+def test_background_process_does_not_repeat_what_exec_already_says(chat: tuple, conv: Callable, llm: StandInLLM) -> None:
+    _ob, cl = chat
+    run_turn(cl, conv(), "t-tooldocs", "[echo] hi")
+    tools = {x["function"]["name"]: x["function"] for x in llm.chat_requests()[0].body.get("tools") or []}
+    assert {"exec", "background_process"} <= set(tools)
+    bg, ex = tools["background_process"]["description"], tools["exec"]["description"]
+    shared = ex.split("\n\n")
+    repeated = [p for p in shared if len(p) > 200 and p in bg]
+    assert repeated == [], "background_process re-sends paragraphs exec already carries"
+    assert "described for `exec`" in bg
+    assert tools["background_process"]["parameters"]["required"] == ["action"]
+
+
 # --------------------------------------------------------------------------
 # upstream failures
 # --------------------------------------------------------------------------

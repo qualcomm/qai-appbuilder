@@ -10,8 +10,12 @@
   "entry": "case_ext",
   "tools": [
     { "name": "case_query", "group": "read" },
-    { "name": "case_save_draft", "group": "edit" }
+    { "name": "case_save_draft", "group": "edit", "opens_panel": "submit", "opens_panel_key": "draft_id" }
   ],
+  "skills": {
+    "dir": "skills",
+    "default_modes": { "case-create": "both" }
+  },
   "prompts": [
     { "when": "active", "file": "prompts/active.md" }
   ],
@@ -70,6 +74,37 @@
         },
         "in_settings": true,
         "requires_saved": true
+      },
+      {
+        "id": "open_case",
+        "command_only": true,
+        "label": { "en": "/case", "zh-CN": "/case", "zh-TW": "/case" },
+        "description": {
+          "en": "Runs the /case command: opens a panel of this extension.",
+          "zh-CN": "执行 /case 命令：打开这个扩展的面板。",
+          "zh-TW": "執行 /case 指令：開啟這個擴充功能的面板。"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "name": "case",
+        "action": "open_case",
+        "description": {
+          "en": "Open Review & submit (your case drafts)",
+          "zh-CN": "打开“审阅并提交”（你的 case 草稿）",
+          "zh-TW": "開啟「審閱並提交」（你的 case 草稿）"
+        },
+        "subcommands": [
+          {
+            "name": "guide",
+            "description": {
+              "en": "Open Get started",
+              "zh-CN": "打开快速上手",
+              "zh-TW": "開啟快速上手"
+            }
+          }
+        ]
       }
     ]
   },

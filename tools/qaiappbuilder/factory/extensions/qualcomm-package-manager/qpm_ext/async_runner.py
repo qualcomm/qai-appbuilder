@@ -39,6 +39,8 @@ and easy to follow.
 
 from __future__ import annotations
 
+import json
+import re
 import threading
 import time
 import uuid
@@ -141,6 +143,52 @@ _ASYNC_FALLBACK: dict[str, str] = {
     "knownIssues": "Known issues: read the Release Notes of that version",
     "search": "CR search: look up the CR inclusion status on the QPM web page",
 }
+
+
+_BODY_LOG_MAX = 1500
+
+
+def _top_keys(resp: Any) -> str:
+    """Top-level keys of a poll answer (names only, never values) for the INFO log."""
+    if isinstance(resp, dict):
+        return ",".join(sorted(str(k)[:40] for k in list(resp)[:20]))
+    return type(resp).__name__
+
+
+def _body_for_log(resp: Any) -> str:
+    """One-line, bounded rendering of a poll answer for the DEBUG log."""
+    try:
+        text = json.dumps(resp, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = repr(resp)
+    flat = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(flat.split())[:_BODY_LOG_MAX]
+
+
+_REASON_LOG_MAX = 200
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _reason_for_log(text: Any) -> str:
+    """A failure message as one short line with URLs removed (they can name internal hosts)."""
+    flat = "".join(ch if ch.isprintable() else " " for ch in str(text or ""))
+    flat = _URL_RE.sub("<url>", flat)
+    return " ".join(flat.split())[:_REASON_LOG_MAX]
+
+
+def _outcome_of(job: AsyncJob, result: Any) -> tuple[str, str]:
+    """``(outcome, reason)`` of a finished job, for the one-line end log."""
+    if job.state == STATE_FAILED:
+        return "error", _reason_for_log(job.error)
+    if getattr(result, "ok", False):
+        return "ok", ""
+    message = _reason_for_log(getattr(result, "message", ""))
+    low = message.lower()
+    if "timed out" in low:
+        return "timeout", message
+    if "stopped because" in low:
+        return "stopped", message
+    return "failed", message
 
 
 def _async_fallback_hint(result_path: str) -> str:
@@ -255,6 +303,18 @@ def submit_async_job(
                 job.completed_at = time.time()
             result = None
 
+        # The one line that says how the job ended; without it a failed or timed-out job only
+        # shows up as ``ok=False`` on the tool line, with the reason stored nowhere but the chat.
+        outcome, reason = _outcome_of(job, result)
+        log.info(
+            "async job %s ended outcome=%s polls=%d elapsed=%.0fs%s",
+            job.job_id,
+            outcome,
+            job.poll_count,
+            job.elapsed,
+            f" reason={reason!r}" if reason else "",
+        )
+
         if on_done:
             try:
                 on_done(job.job_id, result)
@@ -321,6 +381,9 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
                 ok=False, message=f"The job was submitted but no requestId came back: {submit_resp}"
             )
 
+        # Ties our job id to QSC's own id, so a stuck job can be looked up on the server side.
+        log.info("async job %s accepted requestId=%s", job.job_id, _reason_for_log(request_id)[:64])
+
         # Step 2: poll
         status_path = status_path_fn(request_id)
         result_path = result_path_fn(request_id)
@@ -367,6 +430,20 @@ def poll_qsc_async(  # noqa: PLR0915 - lifecycle and bounded pagination
                 break
             status = (status_resp.get("status") or status_resp.get("searchStatus") or "").lower()
             last_status = status
+            # Without this line a job that stays "in progress" is silent in the log until the
+            # deadline. Only the status word and the key NAMES go to INFO; the (bounded) body is
+            # DEBUG-only, since an answer may carry fields we have not seen.
+            log.info(
+                "job %s poll #%d status=%r keys=[%s] elapsed=%.0fs",
+                job.job_id,
+                job.poll_count,
+                status[:40],
+                _top_keys(status_resp),
+                job.elapsed,
+            )
+            log.debug(
+                "job %s poll #%d body=%s", job.job_id, job.poll_count, _body_for_log(status_resp)
+            )
 
             if status in ("complete", "completed"):
                 # Step 3: fetch the result

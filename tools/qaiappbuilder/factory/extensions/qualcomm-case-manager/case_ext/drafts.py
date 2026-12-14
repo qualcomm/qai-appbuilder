@@ -246,12 +246,35 @@ def missing(draft: dict[str, Any]) -> list[str]:
     return gaps
 
 
+NO_TRACKING_NUMBER = "None"
+
+
+def default_tracking_number() -> str:
+    """What a new case gets when the user gives no customer tracking number.
+
+    The service needs the field (an empty one answers HTTP 500) but accepts repeated values, and
+    most people have no internal issue number. ``None`` says plainly that there is none.
+    """
+    return NO_TRACKING_NUMBER
+
+
 def save(data: dict[str, Any], draft_id: str = "") -> dict[str, Any]:
     if draft_id and "label" not in data:
         # the assistant re-saves a draft without knowing its name: keep the one the user gave
         with contextlib.suppress(CaseError):
             data = {**data, "label": load(draft_id).get("label", "")}
     draft = clean(data)
+    if draft["mode"] == "new" and not draft["fields"].get("CustomerTrackingNumber"):
+        # Never empty. A re-save by the assistant leaves the field OUT: keep the number the draft
+        # already had. A field that is present but empty (the user cleared it in the form) means
+        # "no number": it becomes "None". A value the user typed always wins.
+        raw_fields = data.get("fields")
+        left_out = not isinstance(raw_fields, dict) or "CustomerTrackingNumber" not in raw_fields
+        kept = ""
+        if draft_id and left_out:
+            with contextlib.suppress(CaseError):
+                kept = str(load(draft_id).get("fields", {}).get("CustomerTrackingNumber") or "")
+        draft["fields"]["CustomerTrackingNumber"] = kept or default_tracking_number()
     draft["id"] = draft_id or uuid.uuid4().hex
     path = _path(draft["id"])
     path.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")

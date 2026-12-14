@@ -22,9 +22,55 @@ The ``data-<ns>-ref`` attribute namespace is the project's own ``qai`` token —
 deliberately neutral (no forbidden vendor keyword).
 """
 
+# ruff: noqa: E501 -- the embedded JavaScript is kept one statement per line.
 from __future__ import annotations
 
-__all__ = ["REF_ATTR", "observe_script", "run_wrapper"]
+import json
+
+__all__ = [
+    "CODE_ONLY_TAB_METHODS",
+    "OP_ONLY_METHODS",
+    "REF_ATTR",
+    "TAB_CODE_METHODS",
+    "observe_script",
+    "run_wrapper",
+]
+
+#: Methods of the in-page ``tab`` object available inside ``code``. Every
+#: ``op`` that can run in the page has the SAME name and argument order here
+#: (``tests/unit/platform/web_automation`` pins that), so a model can move an
+#: action between ``op=...`` and ``code`` without relearning it.
+TAB_CODE_METHODS: tuple[str, ...] = (
+    "url", "title", "query", "queryAll", "text", "extract", "click", "fill",
+    "type", "check", "select", "press", "scroll", "scroll_into_view",
+    "wait_for_selector", "wait_for_url", "wait_for_load_state", "observe",
+)
+
+#: ``tab`` methods that exist only inside ``code`` (read-a-list helpers whose
+#: result feeds the next line of the code body; not worth a standalone ``op``).
+CODE_ONLY_TAB_METHODS: tuple[str, ...] = ("url", "title", "query", "queryAll", "text", "check")
+
+#: ``op`` actions that need the host-side browser driver and therefore cannot
+#: run in the page: navigating destroys the page context, and the rest use
+#: browser-level capabilities (screenshots, file chooser, mouse drag, the
+#: accessibility tree). Calling one as ``tab.X`` raises a pointer to ``op``.
+OP_ONLY_METHODS: tuple[str, ...] = (
+    "goto", "screenshot", "upload_file", "drag", "aria_snapshot",
+)
+
+#: Common mistakes (Playwright / DOM habits) -> what to do instead.
+_TAB_HINTS: dict[str, str] = {
+    "evaluate": "code already runs in the page: write plain JavaScript",
+    "locator": "use a selector string: tab.click('css/...'), tab.queryAll('...')",
+    "querySelector": "use tab.query(sel) (returns the element name) or document.querySelector",
+    "querySelectorAll": "use tab.queryAll(sel) or document.querySelectorAll",
+    "waitForSelector": "use tab.wait_for_selector(sel)",
+    "waitForTimeout": "use: await new Promise(r => setTimeout(r, ms))",
+    "innerText": "use tab.text(sel)",
+    "textContent": "use tab.text(sel)",
+    "selectOption": "use tab.select(sel, value)",
+    "getAttribute": "use document.querySelector(...).getAttribute(...)",
+}
 
 #: Data-attribute used to tag observed elements for ``ref/eN`` resolution.
 REF_ATTR = "data-qai-ref"
@@ -162,7 +208,44 @@ async () => {
     if (s.startsWith("pierce/")) return document.querySelector(s.slice(7));
     return document.querySelector(s);
   };
-  const tab = {
+  const __sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const __resolveAll = (sel) => {
+    if (typeof sel !== "string") throw new Error("selector must be a string");
+    const s = sel.trim();
+    if (s.startsWith("text/")) {
+      const needle = s.slice(5);
+      return Array.from(document.querySelectorAll("a,button,[role],input,textarea,select,span,div,li"))
+        .filter((el) => (el.textContent || "").includes(needle));
+    }
+    if (s.startsWith("xpath/")) {
+      const it = document.evaluate(s.slice(6), document, null,
+        XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      const out = [];
+      for (let i = 0; i < it.snapshotLength; i++) out.push(it.snapshotItem(i));
+      return out;
+    }
+    if (s.startsWith("css/")) return Array.from(document.querySelectorAll(s.slice(4)));
+    if (s.startsWith("pierce/")) return Array.from(document.querySelectorAll(s.slice(7)));
+    if (s.startsWith("ref/") || /^@?e\d+$/.test(s)) {
+      const el = __resolveEl(s);
+      return el ? [el] : [];
+    }
+    return Array.from(document.querySelectorAll(s));
+  };
+  const __need = (el, what, sel) => {
+    if (!el) throw new Error(what + ": no element matches " + sel);
+    return el;
+  };
+  const __poll = async (check, timeoutS, what) => {
+    const deadline = Date.now() + (timeoutS === undefined || timeoutS === null ? 8 : timeoutS) * 1000;
+    for (;;) {
+      const v = await check();
+      if (v) return v;
+      if (Date.now() >= deadline) throw new Error(what + ": timed out");
+      await __sleep(50);
+    }
+  };
+  const __tab = {
     url: () => window.location.href,
     title: () => document.title,
     query: (sel) => { const el = __resolveEl(sel); return el ? nameOf(el) : null; },
@@ -202,7 +285,88 @@ async () => {
       }
       return out;
     },
+    // Same name / argument order as the ``op`` of the same name.
+    queryAll: (sel) => __resolveAll(sel).map((el) => ({
+      tag: el.tagName.toLowerCase(), role: roleOf(el), name: nameOf(el),
+      text: (el.innerText || el.textContent || "").trim().slice(0, 120),
+    })),
+    extract: (sel) => tab.text(sel),
+    select: (sel, ...values) => {
+      const el = __need(__resolveEl(sel), "select", sel);
+      if (el.tagName !== "SELECT") throw new Error("select: " + sel + " is not a <select>");
+      const wanted = values.flat().map(String);
+      if (!wanted.length) throw new Error("select: no value given");
+      const opts = Array.from(el.options);
+      for (const w of wanted) {
+        if (!opts.some((o) => o.value === w || o.label === w || o.text === w)) {
+          throw new Error("select: no option matches " + JSON.stringify(w));
+        }
+      }
+      opts.forEach((o) => { o.selected = wanted.includes(o.value) || wanted.includes(o.label) || wanted.includes(o.text); });
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return Array.from(el.selectedOptions).map((o) => o.value);
+    },
+    // Dispatches synthetic keyboard events (key like "Enter" or "Control+a").
+    press: (key, sel) => {
+      const target = sel ? __need(__resolveEl(sel), "press", sel) : (document.activeElement || document.body);
+      if (sel) target.focus();
+      const parts = String(key).split("+");
+      const k = parts.pop();
+      const init = {
+        key: k, bubbles: true, cancelable: true,
+        ctrlKey: parts.includes("Control"), shiftKey: parts.includes("Shift"),
+        altKey: parts.includes("Alt"), metaKey: parts.includes("Meta"),
+      };
+      target.dispatchEvent(new KeyboardEvent("keydown", init));
+      target.dispatchEvent(new KeyboardEvent("keyup", init));
+      return true;
+    },
+    scroll: (dx, dy) => { window.scrollBy(Number(dx) || 0, Number(dy) || 0); return true; },
+    scroll_into_view: (sel) => {
+      __need(__resolveEl(sel), "scroll_into_view", sel).scrollIntoView({ block: "center" });
+      return true;
+    },
+    wait_for_selector: async (sel, state, timeoutS) => {
+      const st = state || "visible";
+      await __poll(() => {
+        const el = __resolveEl(sel);
+        if (st === "attached") return !!el;
+        if (st === "detached") return !el;
+        if (st === "hidden") return !el || !isVisible(el);
+        return !!el && isVisible(el);
+      }, timeoutS, "wait_for_selector " + sel);
+      return true;
+    },
+    wait_for_url: async (pattern, timeoutS) => {
+      const re = new RegExp("^" + String(pattern).split("*").map((p) => p.replace(/[.+?^$()|[\]\\{}]/g, "\\$&")).join(".*") + "$");
+      await __poll(() => re.test(window.location.href) || window.location.href.includes(pattern),
+        timeoutS, "wait_for_url " + pattern);
+      return window.location.href;
+    },
+    wait_for_load_state: async (state, timeoutS) => {
+      const done = state === "domcontentloaded" ? ["interactive", "complete"] : ["complete"];
+      await __poll(() => done.includes(document.readyState), timeoutS, "wait_for_load_state");
+      return true;
+    },
   };
+  const __tabMethods = %(tab_methods)s;
+  const __opOnly = %(op_only)s;
+  const __hints = %(tab_hints)s;
+  // Unknown member -> an error that says what to do instead of a bare
+  // "is not a function" (the page-side object is NOT Playwright).
+  const tab = new Proxy(__tab, {
+    get: (t, p) => {
+      if (typeof p === "symbol" || p === "then" || p in t) return t[p];
+      return () => {
+        if (__opOnly.includes(p)) {
+          throw new Error("tab." + p + " is not available inside code: call browser(action='run', op='" + p + "') instead");
+        }
+        throw new Error("tab." + p + " does not exist. tab has only: " + __tabMethods.join(", ")
+          + (__hints[p] ? ". Instead: " + __hints[p] : ". For anything else use plain DOM (document.*) or an op"));
+      };
+    },
+  });
   const __run = async () => { %(code)s };
   const __value = await __run();
   return { value: __value === undefined ? null : __value, displays: __displays };
@@ -231,5 +395,8 @@ def run_wrapper(code: str) -> str:
     # because the body must be live JS, not a string literal.
     return _RUN_BODY % {
         "helpers": _DOM_HELPERS % {"ref_attr": REF_ATTR},
+        "tab_methods": json.dumps(list(TAB_CODE_METHODS)),
+        "op_only": json.dumps(list(OP_ONLY_METHODS)),
+        "tab_hints": json.dumps(_TAB_HINTS),
         "code": code,
     }

@@ -138,6 +138,25 @@ _SQL_WATERMARKS = (
     "GROUP BY conversation_id"
 )
 
+#: Notices a LIVE turn already folded into its own wire: such a turn records
+#: their dedup keys in ``meta.integrated_notice_ids`` of its assistant message.
+#: A turn that is not a headless follow-up never moves the watermark above, so
+#: without this the same notices would be replayed (and summarised again) on
+#: every restart.
+_SQL_INTEGRATED = (
+    "SELECT conversation_id, json_extract(meta_json, '$.integrated_notice_ids') "
+    "FROM chat_message WHERE role = 'assistant' "
+    "AND json_extract(meta_json, '$.integrated_notice_ids') IS NOT NULL"
+)
+
+#: The model the conversation was last answered with - what a live turn would
+#: have sent as ``model_hint``.
+_SQL_LAST_MODEL = (
+    "SELECT model_id FROM chat_message WHERE conversation_id = ? "
+    "AND role = 'assistant' AND model_id IS NOT NULL AND model_id <> '' "
+    "ORDER BY position DESC LIMIT 1"
+)
+
 #: Every persisted notice row, transcript-ordered.  Served by the partial
 #: index ``ix_chat_message_role_system_notice`` on
 #: ``(conversation_id, position) WHERE role = 'system_notice'`` — the
@@ -199,13 +218,21 @@ class PendingStateRebuilder:
                 if row[1] is not None
             }
             await cur.close()
+            cur = await conn.execute(_SQL_INTEGRATED)
+            integrated: set[str] = set()
+            for conv_ref, raw_ids in await cur.fetchall():
+                integrated.update(_string_list(raw_ids))
+            await cur.close()
             cur = await conn.execute(_SQL_NOTICES)
             notice_rows = await cur.fetchall()
             await cur.close()
 
         restored = 0
         scanned = 0
+        already_integrated = 0
+        skipped_no_model = 0
         skipped_convs: set[str] = set()
+        model_by_conv: dict[str, str | None] = {}
         for row in notice_rows:
             conv_id_str = str(row[0])
             position = int(row[1])
@@ -224,10 +251,29 @@ class PendingStateRebuilder:
                     position=position,
                 )
                 continue
+            if dedup_key in integrated:
+                already_integrated += 1
+                continue
             scanned += 1
             tab_ids = tabs_by_conv.get(conv_id_str)
             if not tab_ids:
                 skipped_convs.add(conv_id_str)
+                continue
+            if conv_id_str not in model_by_conv:
+                model_by_conv[conv_id_str] = await self._last_model(conv_id_str)
+            model_hint = model_by_conv[conv_id_str]
+            if model_hint is None:
+                # No model to answer with: a follow-up started now could only
+                # reach the offline default and would write
+                # "[no LLM endpoint configured]" into the conversation. The
+                # notice row stays, and the next turn the user starts folds it
+                # into the history anyway.
+                skipped_no_model += 1
+                _log.warning(
+                    "pending_rebuild.skipped_no_model",
+                    conv_id=conv_id_str,
+                    dedup_key=dedup_key,
+                )
                 continue
             conversation_id = ConversationId.of(conv_id_str)
             for tab_id in tab_ids:
@@ -242,6 +288,7 @@ class PendingStateRebuilder:
                     tab_id=tab_id,
                     conversation_id=conversation_id,
                     dedup_key=dedup_key,
+                    model_hint=model_hint,
                 )
                 after = self._coordinator.snapshot(tab_id).pending_keys
                 if len(after) > len(before):
@@ -250,11 +297,22 @@ class PendingStateRebuilder:
             "pending_rebuild.scan_completed",
             notice_rows=len(notice_rows),
             un_integrated=scanned,
+            already_integrated=already_integrated,
+            skipped_no_model=skipped_no_model,
             restored=restored,
             watermarked_convs=len(watermarks),
             skipped_no_active_tab=len(skipped_convs),
         )
         return restored
+
+    async def _last_model(self, conv_id: str) -> str | None:
+        """The model this conversation was last answered with, or ``None``."""
+        async with self._db.connection() as conn:
+            cur = await conn.execute(_SQL_LAST_MODEL, (conv_id,))
+            row = await cur.fetchone()
+            await cur.close()
+        value = row[0] if row else None
+        return value if isinstance(value, str) and value else None
 
     async def _active_tabs_by_conversation(self) -> dict[str, list["TabId"]]:
         """Group every non-closed tab by its conversation id."""
@@ -262,6 +320,19 @@ class PendingStateRebuilder:
         for tab in await self._tab_store.list_active():
             by_conv.setdefault(tab.conversation_id.value, []).append(tab.id)
         return by_conv
+
+
+def _string_list(raw: Any) -> list[str]:
+    """``json_extract`` of a JSON array column -> its string items (else ``[]``)."""
+    if not raw:
+        return []
+    try:
+        value = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str)]
 
 
 def _dedup_key_of(meta_json: Any) -> str | None:

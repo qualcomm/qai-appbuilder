@@ -100,6 +100,7 @@ CR number is **not** a 5xx: QSC answers 200 with an empty list.
 | Were CRs released with an ST, can a Diff be downloaded | `qpm_query` | read only |
 | Download a Diff package to a folder | `qpm_download_diff` | writes files; needs an absolute folder you named |
 | Check an add-CRs / create-SR request (nothing is sent) | `qpm_check_write` | asks QSC read-only questions |
+| Save an ST create / update form and open the Request CR delivery window (nothing is sent) | `qpm_draft_st` | edit |
 | Send the request that was just checked | `qpm_submit_write` | only after you answered yes; once, never retried |
 
 ## Writes: two doors, one rule

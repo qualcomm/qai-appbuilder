@@ -163,6 +163,7 @@ import { fetchNewestPage, fetchOlderPage } from "./chatTabs/historyLoader";
 import { mapHistoryItems } from "./chatTabs/historyMapper";
 import { forgetChatScroll } from "@/composables/chat/useChatScrollMemory";
 import { clearExtensionMode } from "@/composables/useExtensionModes";
+import { dropQueuedPanel, openQueuedPanel } from "@/composables/extensionToolPanels";
 // App-level per-tab transport manager (singleton). Used ONLY as a read-only
 // truth-source in `refreshFromSnapshot` to tell whether a sub-agent tab's
 // current `streaming` status is driven by a LIVE take-over turn on the main
@@ -3152,6 +3153,13 @@ export const useChatTabsStore = defineStore("chatTabs", {
       // or switched to a different model dir). Fire-and-forget + best-effort:
       // never blocks or throws out of the terminal transition.
       void this._refreshDetectedModel(tabId);
+      // The turn is over and the assistant's closing words are on screen: now the window an
+      // extension tool asked for (manifest `tools[].opens_panel`) may open, without covering them.
+      try {
+        openQueuedPanel(tabId);
+      } catch {
+        /* a convenience; never disturbs the turn-completion path */
+      }
     },
 
     /**
@@ -3347,6 +3355,8 @@ export const useChatTabsStore = defineStore("chatTabs", {
       if (found === undefined) {
         return;
       }
+      // The user stopped the turn: a window an extension tool asked for during it is not wanted.
+      dropQueuedPanel(tabId);
       // Allowed from aborting OR streaming (defensive: server may have
       // closed during the aborting handshake before we observed it).
       if (found.status !== "aborting" && found.status !== "streaming") {
@@ -3423,6 +3433,7 @@ export const useChatTabsStore = defineStore("chatTabs", {
       if (found === undefined) {
         return;
       }
+      dropQueuedPanel(tabId); // the turn failed: no window an extension tool asked for
       // Flush rAF-buffered text so the interrupted message keeps partial
       // output (same contract as confirmAbort). Re-read the tab afterwards.
       cancelStreamingFlush(tabId);
