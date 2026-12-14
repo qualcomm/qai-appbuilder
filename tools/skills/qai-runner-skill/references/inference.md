@@ -1,6 +1,6 @@
 # Inference Reference
 
-`onnxwrapper.py` is a drop-in replacement for `onnxruntime` that routes inference through Qualcomm QAI Appbuilder (`QNNContext`). The `qai_runner.py` launcher injects it so existing `onnxruntime`-based scripts run unchanged.
+`onnxwrapper.py` is a drop-in replacement for `onnxruntime` that routes inference through Qualcomm QAI AppBuilder (`QNNContext`). The `qai_runner.py` launcher injects it so existing `onnxruntime`-based scripts run unchanged.
 
 For direct `qai_appbuilder` inference (WoS ARM64), use the scripts in `scripts/inference/`.
 
