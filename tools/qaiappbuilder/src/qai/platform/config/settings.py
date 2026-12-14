@@ -1067,13 +1067,13 @@ class AppBuilderSettings(BaseModel):
         ),
     )
     voice_warmup_enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Warm-load the preferred voice ASR model (whisper-base / zipformer-zh) "
-            "into the sticky worker at startup. Loading may download the model "
-            "weights on first use; set to false "
-            "(QAI_APP_BUILDER__VOICE_WARMUP_ENABLED=false) for hermetic runs "
-            "such as the e2e suite."
+            "into the sticky worker at startup. Off by default: loading may "
+            "download the model weights and can time out at startup, and the "
+            "model is loaded on first use anyway. Set to true "
+            "(QAI_APP_BUILDER__VOICE_WARMUP_ENABLED=true) to preload it."
         ),
     )
 
