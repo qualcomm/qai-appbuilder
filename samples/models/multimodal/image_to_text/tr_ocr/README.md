@@ -2,7 +2,7 @@
 
 ## Overview
 
-**TrOCR** is a Transformer-based OCR model that reads a single line of text (handwritten or printed) from an image, running end-to-end on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**TrOCR** is a Transformer-based OCR model that reads a single line of text (handwritten or printed) from an image, running end-to-end on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Optical Character Recognition (single-line, image → text string)
 - **Base Model**: [`microsoft/trocr-small-handwritten`](https://huggingface.co/microsoft/trocr-small-handwritten) (encoder-decoder)
@@ -51,7 +51,7 @@ Two-stage encoder-decoder pipeline (both stages run on the NPU):
 pip install transformers Pillow numpy sentencepiece
 ```
 
-`qai_appbuilder` must already be installed as part of the QAI AppBuilder samples environment.
+`qai_appbuilder` must already be installed as part of the QAI Appbuilder samples environment.
 
 ## Quick Start
 

@@ -57,7 +57,7 @@ const index = {
     modelsDescShort: "檢視可用模型清單",
     newDescFull: "<strong>儲存</strong>目前會話歷史後開啟新會話，歷史記錄保留在 Chat 介面可檢視。<br><em>回覆：已開啟新會話 ✨</em>",
     newDescShort: "儲存目前會話後開啟新會話",
-    rebootDescFull: "重新啟動整個 QAIModelBuilder 服務，重新啟動完成後微信和飛書通道將自動重連。<br><em>回覆：系統正在重新啟動，請稍候... 🔄</em>",
+    rebootDescFull: "重新啟動整個 QAI Appbuilder 服務，重新啟動完成後微信和飛書通道將自動重連。<br><em>回覆：系統正在重新啟動，請稍候... 🔄</em>",
     rebootFeishuDesc: "重新啟動服務，重新啟動後飛書通道自動重連",
     rebootWechatDesc: "重新啟動服務，重新啟動後微信通道自動重連",
     renameDescFull: "重新命名目前會話。",
@@ -436,7 +436,7 @@ const index = {
   sshInstances: "{count} 個遠端實例",
   sshKeyPath: "私鑰路徑",
   sshMode: "SSH 部署",
-  sshModeHint: "透過 SSH 將 QAI AppBuilder 部署至遠端裝置",
+  sshModeHint: "透過 SSH 將 QAI Appbuilder 部署至遠端裝置",
   sshNewServer: "新伺服器",
   sshOpen: "開啟",
   sshOpenBlocked: "瀏覽器攔截了啟動後自動開啟的分頁。請手動開啟：",
@@ -445,6 +445,9 @@ const index = {
   sshPassword: "密碼",
   sshPort: "SSH 連接埠",
   sshRemotePort: "遠端應用連接埠",
+  sshVersion: "QAI Appbuilder 版本",
+  sshVersionHint:
+    "安裝時使用。板子上已有 ~/qaiappbuilder 時會略過下載，此選擇不生效——要換版本請先刪除該目錄。",
   sshEnableSso: "啟用 SSO 登入（Okta）",
   sshEnableSsoHint:
     "以 Okta 登入門檻啟動遠端服務。通道會在本機綁定同一個連接埠，這是登入回呼能回到開發板的前提。只有上面列出的連接埠已在 Okta 註冊。",

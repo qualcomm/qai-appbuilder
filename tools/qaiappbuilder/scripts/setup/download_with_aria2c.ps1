@@ -198,7 +198,10 @@ param(
 
     [string]$LogDir = '',
 
-    [switch]$KeepLogs
+    [switch]$KeepLogs,
+
+    # The caller retries on failure (another source / proxy): report the failure as [WARN], not [ERROR].
+    [switch]$CallerRetries
 )
 
 # ---------------------------------------------------------------------------
@@ -247,6 +250,19 @@ function Clear-ProgressLine {
     [Console]::WriteLine('')
 }
 
+# Quote one argument for a native command line (MSVC argv rules). Windows
+# PowerShell 5.1's Start-Process joins an -ArgumentList array with plain spaces
+# and does NOT quote elements, so "-d D:\Program Files\X\data\downloads" reached
+# aria2c as "-d D:\Program" plus a bogus URI "Files\X\..." whenever the install
+# folder had a space in it. Backslashes are doubled only where they precede a
+# quote (or the closing quote), so "C:\dir\" does not swallow its closing quote.
+function ConvertTo-NativeArg([string]$Value) {
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+    $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) ($m.Groups[1].Value * 2) + '\"' })
+    $escaped = [regex]::Replace($escaped, '(\\+)$', { param($m) $m.Groups[1].Value * 2 })
+    return '"' + $escaped + '"'
+}
+
 # ---------------------------------------------------------------------------
 # Path / arg validation
 # ---------------------------------------------------------------------------
@@ -289,6 +305,14 @@ function Test-FileIntegrity {
     param([string]$Path)
 
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
+
+    # aria2c keeps "<file>.aria2" until every segment is written. With 16 connections and no preallocation
+    # the file reaches (almost) full size early and a zip's central directory - at the end - may already be
+    # there, so size / ZipTest alone accepted an interrupted download as complete.
+    if (Test-Path -LiteralPath "$Path.aria2") {
+        Write-Warn "Unfinished aria2c download ($([IO.Path]::GetFileName($Path)).aria2 present) -- will resume"
+        return $false
+    }
 
     if ($MinSize -gt 0) {
         $size = (Get-Item -LiteralPath $Path).Length
@@ -409,11 +433,15 @@ function Invoke-Aria2cAttempt {
     # -Wait -- we manage the lifecycle ourselves so the watchdog can kill it.
     try {
         $proc = Start-Process -FilePath $AriaPath `
-            -ArgumentList $argList `
+            -ArgumentList ($argList | ForEach-Object { ConvertTo-NativeArg $_ }) `
             -NoNewWindow `
             -PassThru `
             -RedirectStandardOutput $stdOutLog `
             -RedirectStandardError $stdErrLog
+        # Windows PowerShell 5.1: with -PassThru -NoNewWindow, ExitCode stays $null unless the process handle
+        # was opened while the process ran - every attempt then read as "EXIT:-1" and no aria2c error code
+        # (e.g. 3 = resource not found) could ever be acted on.
+        $null = $proc.Handle
     } catch {
         Write-Warn "Failed to spawn aria2c: $($_.Exception.Message)"
         return "EXIT:255"
@@ -560,6 +588,11 @@ function Invoke-PowerShellFallback {
 
     Write-Info "Falling back to PowerShell single-thread download."
 
+    # Write to "<file>.part" and rename only once complete: a failed or short read must leave NO file behind
+    # (the caller's "failed and no file -> try the GitHub proxy" logic depends on it), and the aria2c partial
+    # at $OutPath - resumable with its .aria2 control file - must not be truncated by this fallback.
+    $partPath = "$OutPath.part"
+    Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
     try {
         $req = [System.Net.HttpWebRequest]::Create($Url)
         $req.Method = 'GET'
@@ -575,7 +608,7 @@ function Invoke-PowerShellFallback {
         $total = $resp.ContentLength
         $stream = $resp.GetResponseStream()
 
-        $fs = [System.IO.File]::Create($OutPath)
+        $fs = [System.IO.File]::Create($partPath)
         try {
             $buffer = New-Object byte[] 65536
             $downloaded = 0
@@ -602,14 +635,22 @@ function Invoke-PowerShellFallback {
             $resp.Dispose()
         }
         Clear-ProgressLine
+        if ($total -gt 0 -and $downloaded -ne $total) {
+            throw "short read: $downloaded of $total bytes"
+        }
     } catch {
         Write-Warn "PowerShell fallback failed: $($_.Exception.Message)"
+        Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
         return "EXIT:1"
     }
 
-    if (-not (Test-FileIntegrity -Path $OutPath)) {
+    if (-not (Test-FileIntegrity -Path $partPath)) {
+        Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
         return 'INTEGRITY'
     }
+    # Complete: replace whatever was at the target (an aria2c partial and its control file).
+    Remove-Item -LiteralPath "$OutPath.aria2" -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $partPath -Destination $OutPath -Force
     return 'OK'
 }
 
@@ -657,12 +698,16 @@ if ($ZipTest) { Write-Info "ZipTest: enabled" }
 Write-Info "Retries: max $MaxRetries, stall=$StallTimeoutSec s, attempt-cap=$AttemptTimeoutSec s"
 
 $lastVerdict = $null
+# aria2c exit codes that another try cannot fix: 3 = resource not found (404), 24 = HTTP authorization failed.
+$PermanentVerdicts = @('EXIT:3', 'EXIT:24')
+$permanent = $false
 for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
     $waitSec = Get-BackoffSeconds $attempt
     if ($waitSec -gt 0) {
         Write-Info "Backoff before attempt $attempt/${MaxRetries}: ${waitSec}s"
         Start-Sleep -Seconds $waitSec
     }
+    $script:AttemptsUsed = $attempt
     Write-Info "Attempt $attempt/$MaxRetries ..."
 
     if ($useAria2c) {
@@ -710,10 +755,16 @@ for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
             continue
         }
         default {
-            Write-Warn "Attempt failed ($lastVerdict); will retry."
+            if ($PermanentVerdicts -contains $lastVerdict) {
+                Write-Warn "Attempt failed ($lastVerdict, a permanent error such as 404 / auth); not retrying."
+                $permanent = $true
+            } else {
+                Write-Warn "Attempt failed ($lastVerdict); will retry."
+            }
             continue
         }
     }
+    if ($permanent) { break }
 }
 
 # All retries exhausted with multi-connection aria2c.
@@ -723,7 +774,9 @@ for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
 # Try ONE final attempt with a single connection and no speed limit -- this
 # is slow but reliable on constrained networks (confirmed to work at ~70 KB/s
 # on the PortableGit 57MB download where 8-connection attempts all failed).
-if ($useAria2c -and $Connections -gt 1) {
+# Not for a caller that asked for few attempts (:dl uses 1-2 and retries through a GitHub proxy itself), and not
+# after a permanent error.
+if ($useAria2c -and $Connections -gt 1 -and $MaxRetries -gt 2 -and -not $permanent) {
     Write-Info "Multi-connection attempts exhausted. Trying single-connection fallback (slower but more reliable)..."
     $savedConnections = $Connections
     $Connections = 1
@@ -752,11 +805,10 @@ if ($useAria2c -and $Connections -gt 1) {
 # FALLBACK 2: If aria2c is completely broken on this network, try PowerShell
 # single-thread as a last resort. This covers scenarios where aria2c has
 # issues with the proxy/TLS but .NET HttpWebRequest works fine.
-if ($useAria2c) {
+if ($useAria2c -and -not $permanent) {
     Write-Info "Trying PowerShell single-thread as last resort..."
-    # Delete any partial left by aria2c so PowerShell starts fresh.
-    Remove-Item -LiteralPath $OutFileAbs -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath "$OutFileAbs.aria2" -Force -ErrorAction SilentlyContinue
+    # The aria2c partial and its .aria2 file are KEPT: the fallback downloads to "<file>.part" and only replaces
+    # them on success, so a later run can still resume (it used to throw away up to ~2 GB of QAIRT progress).
     $lastVerdict = Invoke-PowerShellFallback -Url $Url -OutPath $OutFileAbs
     Clear-ProgressLine
     Write-Info "PowerShell fallback verdict: $lastVerdict"
@@ -771,7 +823,9 @@ if ($useAria2c) {
     Write-Warn "PowerShell fallback also failed ($lastVerdict)."
 }
 
-Write-Err "Download failed after $MaxRetries attempts + fallbacks (last: $lastVerdict): $Url"
+$failMsg = "Download failed after $script:AttemptsUsed of $MaxRetries attempts + fallbacks (last: $lastVerdict): $Url"
+# -CallerRetries: the caller tries again another way (e.g. :dl through a GitHub proxy) - not the final word yet.
+if ($CallerRetries) { Write-Warn $failMsg } else { Write-Err $failMsg }
 if ($lastVerdict -eq 'INTEGRITY') {
     exit $EXIT_INTEGRITY
 }

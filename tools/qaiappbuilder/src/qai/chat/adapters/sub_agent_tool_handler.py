@@ -89,6 +89,8 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
         "name": "sub_agent",
         "description": (
             "Observe and steer sub-agents you have spawned.\n\n"
+            "This tool does NOT start sub-agents — to start one, call the "
+            "``agent`` tool.\n\n"
             "A sub-agent is spawned via the ``agent`` tool, which returns "
             "IMMEDIATELY (t=0) with a handle naming the sub-agent id — it "
             "never blocks on the sub-agent's work.  **Its result is "
@@ -125,13 +127,15 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
             "- **wait** (id, optional timeout_s): block until THIS "
             "  sub-agent finishes and return its result.  Default 30s, "
             "  max 120s.\n"
-            "  Use this ONLY when you are genuinely blocked with nothing "
-            "  else to do.  Results arrive on their own, so waiting is "
-            "  almost never required — and a ``settled=false`` return "
-            "  means only that your budget elapsed, NOT that anything is "
-            "  wrong.  Do NOT re-issue ``wait`` in a loop: end your turn "
-            "  instead and the result will be delivered to you.  Repeated "
-            "  waiting burns whole minutes and gains nothing.\n"
+            "  Use this when your next step depends on the result (a test "
+            "  or review you asked for, whose findings you then fix); not "
+            "  as polling.  Results arrive on their own, and a "
+            "  ``settled=false`` return means only that your budget "
+            "  elapsed, NOT that anything is wrong.  Do NOT re-issue "
+            "  ``wait`` in a loop: you may finish instead, saying plainly "
+            "  that it is still running and unchecked, and the result "
+            "  will be delivered to you.  Repeated waiting burns whole "
+            "  minutes and gains nothing.\n"
             "  IMPORTANT: a successful ``wait`` CONSUMES the delivery — "
             "  you are reading the result synchronously here, so the "
             "  automatic completion notice for this sub-agent is "
@@ -191,8 +195,9 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
                         "(default 30, max 120).  ``settled=false`` "
                         "means only that this budget elapsed — the "
                         "sub-agent is still running and its result "
-                        "still arrives on its own.  End your turn "
-                        "rather than re-issuing the wait."
+                        "still arrives on its own.  Do not re-issue the "
+                        "wait; you may finish, saying plainly that it "
+                        "is still running and unchecked."
                     ),
                 },
                 "max_chars": {
@@ -213,6 +218,26 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
         },
     },
 }
+
+
+async def _poll_status(repo: Any, session_id: SubAgentSessionId) -> Any:
+    """One sub-agent's status for a wait poll, without its transcript.
+
+    Uses the repository's narrow ``find_status`` when it has one (only the
+    small columns are read); otherwise falls back to the full ``find``.
+    """
+    narrow = getattr(repo, "find_status", None)
+    if narrow is not None:
+        return await narrow(session_id)
+    return await repo.find(session_id)
+
+
+async def _poll_statuses(repo: Any, conversation_id: Any) -> tuple[Any, ...]:
+    """Every sub-agent's status under a root, without the transcripts."""
+    narrow = getattr(repo, "list_statuses_by_root_conversation", None)
+    if narrow is not None:
+        return tuple(await narrow(conversation_id))
+    return tuple(await repo.list_by_root_conversation(conversation_id))
 
 
 def _extract_final_text(session: Any) -> str:
@@ -399,7 +424,9 @@ class SubAgentToolHandler:
             return await self._stop(request)
         return (
             f"[sub_agent error] unknown action '{action}'. "
-            "Valid actions: list, status, inspect, wait, wait_any, stop."
+            "Valid actions: list, status, inspect, wait, wait_any, stop. "
+            "This tool only observes/controls existing sub-agents; to "
+            "START or resume one, call the ``agent`` tool instead."
         )
 
     # ------------------------------------------------------------------
@@ -747,7 +774,11 @@ class SubAgentToolHandler:
                 if completed is not None:
                     return self._consume_job_result(completed, sa_id)
             try:
-                session = await repo.find(SubAgentSessionId.of(sa_id))
+                # Poll the small columns only; the transcript is read once,
+                # when the sub-agent has settled.
+                session = await _poll_status(repo, SubAgentSessionId.of(sa_id))
+                if session is not None and session.status in _TERMINAL:
+                    session = await repo.find(SubAgentSessionId.of(sa_id))
             except Exception as exc:  # noqa: BLE001
                 _log.warning("sub_agent.wait.poll_failed", id=sa_id, error=repr(exc))
                 return f"[sub_agent error] could not poll sub-agent '{sa_id}'."
@@ -755,7 +786,7 @@ class SubAgentToolHandler:
                 return (
                     f"[sub_agent error] no sub-agent found with id '{sa_id}'."
                 )
-            if session.status in _TERMINAL:
+            if session.status in _TERMINAL and not self._run_in_flight(job_id):
                 final = _extract_final_text(session)
                 # Wait snapshot IS the delivery — mark this run's
                 # terminal dedup_key so the dispatcher's own
@@ -775,7 +806,9 @@ class SubAgentToolHandler:
                     f" | rounds={session.rounds}"
                     " — the wait budget elapsed; the sub-agent is still"
                     " running and its result will be delivered to you"
-                    " automatically. End your turn instead of waiting again."
+                    " automatically. Do not wait again: you may finish now,"
+                    " but say plainly that it is still running and has not"
+                    " been checked yet."
                 )
             if self._abort_signalled(sa_id):
                 return (
@@ -882,9 +915,7 @@ class SubAgentToolHandler:
                 if job is not None and job.agent_id is not None:
                     return self._consume_job_result(job, job.agent_id)
             try:
-                sessions = await repo.list_by_root_conversation(
-                    conversation_id,
-                )
+                sessions = await _poll_statuses(repo, conversation_id)
             except Exception as exc:  # noqa: BLE001
                 _log.warning(
                     "sub_agent.wait_any.poll_failed", error=repr(exc),
@@ -902,9 +933,49 @@ class SubAgentToolHandler:
             # Find a terminal sub-agent; if several terminal, prefer the
             # MOST RECENTLY updated so a "reap the latest" call gets the
             # freshest result.
-            terminal = [s for s in sessions if s.status in _TERMINAL]
+            # Skip ones whose result already reached the caller (folded into
+            # a request, or returned by an earlier wait): handing it back
+            # again starves the ones still running.
+            delivered_jobs = self._jobs_by_agent(conversation_id)
+
+            def _delivered(s: Any) -> bool:
+                j = delivered_jobs.get(s.id.value)
+                if j is not None and j.delivery_suppressed:
+                    return True
+                # The job is gone ~30 s after it finishes; the ledger is not.
+                return self._ledger_says_delivered(s.id.value)
+
+            def _in_flight(s: Any) -> bool:
+                j = delivered_jobs.get(s.id.value)
+                return j is not None and not j.is_terminal
+
+            # A resumed sub-agent's row keeps the PREVIOUS run's terminal status
+            # until its first round is saved: its job says it is running.
+            terminal = [
+                s for s in sessions
+                if s.status in _TERMINAL and not _delivered(s) and not _in_flight(s)
+            ]
+            sessions = tuple(
+                s for s in sessions
+                if not (s.status in _TERMINAL and _delivered(s) and not _in_flight(s))
+            )
+            if not terminal and not sessions:
+                return (
+                    "settled=false - every sub-agent of this conversation has "
+                    "already delivered its result; nothing is left to wait for."
+                )
             if terminal:
                 pick = max(terminal, key=lambda s: s.updated_at)
+                # The poll carried no transcript; load the one we deliver.
+                try:
+                    full = await repo.find(pick.id)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning(
+                        "sub_agent.wait_any.poll_failed", error=repr(exc),
+                    )
+                    full = None
+                if full is not None:
+                    pick = full
                 final = _extract_final_text(pick)
                 self._suppress_dispatcher(pick.id.value, pick.status.value)
                 # ONLY this sub-agent's delivery is consumed — the others keep
@@ -926,7 +997,9 @@ class SubAgentToolHandler:
                 summary_lines = [
                     f"settled=false — {len(sessions)} sub-agent(s) still "
                     "running; each result will be delivered to you "
-                    "automatically. End your turn instead of waiting again.",
+                    "automatically. Do not wait again: you may finish now, "
+                    "but say plainly that they are still running and have "
+                    "not been checked yet.",
                 ]
                 for s in sessions:
                     summary_lines.append(
@@ -1007,8 +1080,15 @@ class SubAgentToolHandler:
         mark = getattr(dispatcher, "mark_delivered", None)
         if mark is None:
             return
+        tag = ""
+        run_tag = getattr(self._bridge, "run_tag", None)
+        if run_tag is not None:
+            try:
+                tag = run_tag(sa_id) or ""
+            except Exception:  # noqa: BLE001 - an untagged key is the old behaviour
+                tag = ""
         try:
-            mark(f"subagent:{sa_id}:{status_value}")
+            mark(f"subagent:{sa_id}:{status_value}{tag}")
         except Exception:  # noqa: BLE001 — never mask tool result
             pass
 
@@ -1082,6 +1162,22 @@ class SubAgentToolHandler:
             return " · job=running"
         return ""
 
+    def _run_in_flight(self, job_id: str | None) -> bool:
+        """Whether ``job_id`` is tracked and has not settled yet."""
+        if job_id is None:
+            return False
+        job = self._job_by_id(job_id)
+        return job is not None and not job.is_terminal
+
+    def _ledger_says_delivered(self, sa_id: str) -> bool:
+        is_delivered = getattr(self._bridge, "is_delivered", None)
+        if is_delivered is None:
+            return False
+        try:
+            return bool(is_delivered(sa_id))
+        except Exception:  # noqa: BLE001 - an unknown answer is "not delivered"
+            return False
+
     def _suppress_job_delivery(self, job_id: str | None) -> None:
         """Consume this job's delivery — a synchronous read IS the delivery.
 
@@ -1093,6 +1189,14 @@ class SubAgentToolHandler:
         if job_id is None or self._ajm is None:
             return
         self._ajm.mark_delivery_suppressed(job_id)
+        # Remember it past the job's own eviction (see the ledger).
+        job = self._ajm.get(job_id)
+        mark = getattr(self._bridge, "mark_delivered", None)
+        if job is not None and job.agent_id is not None and mark is not None:
+            try:
+                mark(job.agent_id, job_id)
+            except Exception:  # noqa: BLE001 - never mask the wait result
+                pass
         _log.info(
             "subagent.tool.wait_suppressed_delivery",
             extra={"job_id": job_id},

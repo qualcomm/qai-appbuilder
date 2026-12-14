@@ -48,6 +48,10 @@ _FAKE_ANTHROPIC_KEY = "sk-" + "ant-api03-ABCDEFGHIJKLMNOPQRSTUV"
         (f"id {_FAKE_JWT} end", _FAKE_JWT_PAYLOAD),
         ("proxy http://alice:pa55word@proxy.example:8080/x", "pa55word"),
         ("GET https://x.blob.core.windows.net/a?sv=2018&sig=AbC%2Bdef%3D&jwt=eyJ0", "AbC%2Bdef%3D"),
+        # a prefixed name: ``_`` is a word character, so the plain key rule never saw these
+        ("env HF_TOKEN=hf_abcdefghijklmnop", "hf_abcdefghijklmnop"),
+        ("AWS_SECRET_ACCESS_KEY: wJalrXUtnFEMIK7MDENG", "wJalrXUtnFEMIK7MDENG"),
+        ('{"DB_PASSWORD": "hunter2hunter2"}', "hunter2hunter2"),
     ],
 )
 def test_credentials_are_masked(raw: str, secret: str) -> None:
@@ -63,6 +67,9 @@ def test_credentials_are_masked(raw: str, secret: str) -> None:
         "chat.token_backend backend=pure prompt_tokens=120 completion_tokens=33",
         "auth.callback.login_ok username=jingweif email=jingweif@qti.qualcomm.com",
         "Basic configuration loaded from C:\\Users\\x\\data\\config",
+        # token COUNTS and flags named like secrets are not secrets
+        "chat.turn.end prompt_tokens=10 total_tokens=12 cache_read_tokens=3 max_tokens=None",
+        "chat.title_generator.resolved has_api_key=True token_backend=pure",
     ],
 )
 def test_ordinary_log_lines_are_left_alone(line: str) -> None:
@@ -95,12 +102,12 @@ def test_backend_log_tops_up_from_rotation_and_appends_desktop_log(tmp_path: Pat
     text = support.backend_log_text(
         tmp_path,
         lines=5,
-        header=("QAI AppBuilder 9.9.9 (external)",),
+        header=("QAI Appbuilder 9.9.9 (external)",),
         now=datetime(2026, 1, 2, tzinfo=UTC),
     )
 
     lines = text.splitlines()
-    assert lines[0] == "QAI AppBuilder 9.9.9 (external)"
+    assert lines[0] == "QAI Appbuilder 9.9.9 (external)"
     assert "Generated: 2026-01-02T00:00:00+00:00" in text
     body = lines[lines.index("") + 1 :]
     assert body[:5] == ["old 8", "old 9", "new 0", "new 1 token=***", "new 2"]
@@ -124,9 +131,9 @@ def test_mailto_has_subject_and_environment_but_no_log() -> None:
     assert parts.scheme == "mailto"
     assert parts.path == support.SUPPORT_EMAIL == "qaiappbuilder.support@qti.qualcomm.com"
     query = parse_qs(parts.query)
-    assert query["subject"] == ["QAI AppBuilder feedback (v3.2.0)"]
+    assert query["subject"] == ["QAI Appbuilder feedback (v3.2.0)"]
     body = query["body"][0]
-    assert "QAI AppBuilder 3.2.0 (external)" in body
+    assert "QAI Appbuilder 3.2.0 (external)" in body
     assert "OS: Windows 11 (ARM64)" in body
     # No raw quote / space: the Windows fallback wraps the URL in the client's own "%1" quotes.
     assert '"' not in url and " " not in url

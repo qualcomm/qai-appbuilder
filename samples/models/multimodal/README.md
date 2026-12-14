@@ -1,6 +1,6 @@
 ﻿# Multimodal Models
 
-This directory contains Python inference samples for multimodal AI models running on the Snapdragon NPU (HTP) via QAI AppBuilder. These models process multiple modalities (text, image, audio) together.
+This directory contains Python inference samples for multimodal AI models running on the Snapdragon NPU (HTP) via QAI Appbuilder. These models process multiple modalities (text, image, audio) together.
 
 ## Models
 

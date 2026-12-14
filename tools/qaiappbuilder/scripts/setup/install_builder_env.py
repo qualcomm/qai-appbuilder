@@ -762,6 +762,15 @@ def _download_aria2c(ctx: Ctx, exe: Path, url: str, dest: Path, meter: Meter, st
 
 
 def _download_urllib(ctx: Ctx, url: str, dest: Path, meter: Meter) -> None:
+    ctrl = dest.with_name(dest.name + ".aria2")
+    if ctrl.exists():
+        # An aria2c partial is segmented (holes in the middle): appending from its size with a Range request
+        # would produce a corrupt file. Start over; urllib cannot use aria2's control file.
+        for p in (dest, ctrl):
+            try:
+                p.unlink()
+            except OSError:
+                pass
     have = dest.stat().st_size if dest.exists() else 0
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     if have:
@@ -801,7 +810,12 @@ def download(
 ) -> None:
     """Resumable download with aria2c (if present) or urllib. Raises StepError('network')."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists() and dest.stat().st_size >= max(min_size, 1) and (not zip_test or _zip_ok(dest)):
+    # "<dest>.aria2" = aria2c has not finished every segment. With -x16 and --file-allocation=none an
+    # interrupted ~2 GB QAIRT zip can already be full size with a valid end-of-central-directory (the tail
+    # segment came in first) while holes remain in the middle: it passed this check, failed at extraction and
+    # was deleted - so the whole SDK was downloaded again. Resume it instead.
+    unfinished = dest.with_name(dest.name + ".aria2").exists()
+    if not unfinished and dest.exists() and dest.stat().st_size >= max(min_size, 1) and (not zip_test or _zip_ok(dest)):
         return
     if total is None:
         total = remote_size(url, ctx.proxy)

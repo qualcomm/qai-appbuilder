@@ -3,7 +3,7 @@ REM ---------------------------------------------------------------------
 REM Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
 REM SPDX-License-Identifier: BSD-3-Clause
 REM ---------------------------------------------------------------------
-REM _setup_env.bat - lean, network-tolerant environment setup for QAI AppBuilder.
+REM _setup_env.bat - lean, network-tolerant environment setup for QAI Appbuilder.
 REM
 REM Differences from Setup.bat (which is left untouched):
 REM   * network preflight + proxy / mirror profile (scripts\setup\net_config.ps1)
@@ -19,6 +19,10 @@ REM
 REM Usage: installer\_setup_env.bat [options]     (--help for the list)
 
 setlocal EnableExtensions
+REM Started from a PowerShell 7 terminal, PSModulePath lists the pwsh-7 module folders; every powershell.exe
+REM (5.1) below then loads the incompatible 7.x Microsoft.PowerShell.Archive and Expand-Archive fails with
+REM "Cannot find an overload for ExtractToDirectory". Unset, 5.1 rebuilds its own default module path.
+set "PSModulePath="
 REM Run state set by :uv_retry; never inherited from the caller's environment.
 set "UR_BUILD_FAILED="
 REM This script lives in <root>\installer\ ; the project root is its parent directory.
@@ -151,10 +155,10 @@ set "VDEPS_URL=https://www.aidevhome.com/data/adh2/attr/vendor-deps.7z"
 
 echo.
 echo  +--------------------------------------------------+
-echo  ^|   QAI AppBuilder  -  setup_env                 ^|
+echo  ^|   QAI Appbuilder  -  setup_env                 ^|
 echo  +--------------------------------------------------+
-echo [INFO] arch=%HOST_ARCH%  venv=%VENV_DIR%
-echo [INFO] source=%ROOT_DIR%
+echo [INFO] arch=%HOST_ARCH%  venv="%VENV_DIR%"
+echo [INFO] source="%ROOT_DIR%"
 echo.
 
 if not exist "data\bin\uv"   mkdir "data\bin\uv"
@@ -180,11 +184,15 @@ if exist "%DL_DIR%\_net_env.bat" (
 )
 call :tick "1  network preflight"
 
-REM uv: trust the corporate certificate store, generous timeouts for slow links.
+REM uv: trust the corporate certificate store. UV_HTTP_TIMEOUT is a read timeout (no bytes for that long), not a
+REM limit on a whole download: 120 s x 3 tries gives up on a dead source within minutes and lets :uv_retry switch
+REM to the other one, where 300 s x 5 sat for half an hour first. :builder raises it back for the huge wheels.
+REM Values the caller set are kept.
 set "UV_SYSTEM_CERTS=1"
 set "UV_NATIVE_TLS="
-if not defined UV_HTTP_TIMEOUT set "UV_HTTP_TIMEOUT=300"
-if not defined UV_HTTP_RETRIES set "UV_HTTP_RETRIES=5"
+set "_UV_TIMEOUT_DEFAULTED=0"
+if not defined UV_HTTP_TIMEOUT set "UV_HTTP_TIMEOUT=120" & set "_UV_TIMEOUT_DEFAULTED=1"
+if not defined UV_HTTP_RETRIES set "UV_HTTP_RETRIES=3"
 REM cryptography (vendored arm64 build) warns "OpenSSL 3's legacy provider failed to load" on
 REM import; nothing here needs legacy ciphers, so skip loading it (silences the warning).
 if not defined CRYPTOGRAPHY_OPENSSL_NO_LEGACY set "CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1"
@@ -213,7 +221,7 @@ echo [INFO] downloading uv from GitHub ^(%UV_ARCH%^)...
 set "DL_ZIPTEST=1"
 call :dl "https://github.com/astral-sh/uv/releases/latest/download/uv-%UV_ARCH%-pc-windows-msvc.zip" "%DL_DIR%\_uv_tmp.zip" 5000000 300
 if errorlevel 1 goto :fail_uv
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%DL_DIR%\_uv_tmp.zip' -DestinationPath '%UV_BIN_DIR%' -Force"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '%DL_DIR%\_uv_tmp.zip' -DestinationPath '%UV_BIN_DIR%' -Force"
 if errorlevel 1 goto :fail_uv
 del /f /q "%DL_DIR%\_uv_tmp.zip" 2>nul
 :uv_ready
@@ -241,7 +249,7 @@ if exist "%VPY%" if exist "%VENV_DIR%\Scripts\activate.bat" (
     if not errorlevel 1 set "_VENV_OK=1"
 )
 if "%_VENV_OK%"=="1" (
-    echo [SKIP] venv already complete: %VENV_DIR%
+    echo [SKIP] venv already complete: "%VENV_DIR%"
 ) else (
     echo [INFO] creating venv ...
     set UR_CMD="%UV_EXE%" venv "%VENV_DIR%" --python %PY_SPEC% --seed --allow-existing
@@ -297,16 +305,22 @@ if "%USE_VENDOR%"=="1" (
     set "_FL=--find-links vendor\whl"
     if exist "data\downloads\_constraints.txt" set "_FL=--find-links vendor\whl -c data\downloads\_constraints.txt"
 )
+REM Always resolve against pyproject.toml: an upgrade may add or bump dependencies, and "the old core imports
+REM fine" said nothing about those (they then failed at the first lazy import). When everything is satisfied uv
+REM finishes in seconds. If the old environment already imports, a failure here (e.g. Repair while offline) only
+REM warns instead of failing the whole setup.
+set "_DEPS_OK=0"
 "%VPY%" -c "import fastapi, uvicorn, structlog, paramiko" >nul 2>&1
-if not errorlevel 1 if "%WITH_BROWSER%"=="0" if "%WITH_BUILDER%"=="0" (
-    echo [SKIP] dependency closure already importable.
-    goto :deps_done
-)
+if not errorlevel 1 set "_DEPS_OK=1"
 set "_IDX=%UV_DEFAULT_INDEX%"
 if not defined _IDX set "_IDX=pypi.org"
 echo [INFO] uv pip install -r pyproject.toml %_EXTRAS% ^(index=%_IDX%^)
 set UR_CMD="%UV_EXE%" pip install -r pyproject.toml %_EXTRAS% %_FL%
 call :uv_retry deps
+if errorlevel 1 if "%_DEPS_OK%"=="1" (
+    echo [WARN] dependency update failed; keeping the existing environment, which imports fine.
+    goto :deps_done
+)
 if errorlevel 1 goto :fail_install
 :deps_done
 call :tick "5b pyproject deps (uv pip install)"
@@ -314,9 +328,11 @@ call :tick "5b pyproject deps (uv pip install)"
 REM Chromium goes into the app's own envs\ms-playwright (removed with the program on uninstall), not Playwright's shared
 REM per-user cache %LOCALAPPDATA%\ms-playwright. The backend points Playwright at the same folder at startup.
 if "%WITH_BROWSER%"=="1" (
-    echo [INFO] installing Playwright Chromium into %ENVS_DIR%\ms-playwright ^(non-fatal^)...
+    echo [INFO] installing Playwright Chromium into "%ENVS_DIR%\ms-playwright" ^(non-fatal^)...
     set "PLAYWRIGHT_BROWSERS_PATH=%ENVS_DIR%\ms-playwright"
-    "%VPY%" -m playwright install chromium
+    REM --only-shell: the app only launches Chromium headless - web_automation session.py and web_search lifecycle.py -
+    REM and both accept chromium_headless_shell-*; the full browser was another ~180 MB download nothing used.
+    "%VPY%" -m playwright install --only-shell chromium
     if errorlevel 1 echo [WARN] Chromium download failed; browser tools stay disabled. Retry later with --with-browser.
     call :tick "5c Playwright Chromium"
 )
@@ -369,6 +385,16 @@ if "%_BAD%"=="1" goto :fail_verify
 if not exist "data\config" mkdir "data\config"
 <nul set /p "=%HOST_ARCH%" >"data\config\host_arch"
 echo.>>"data\config\host_arch"
+
+REM Pre-compile into PYTHONPYCACHEPREFIX (set above; every launcher uses the same data\caches\pycache). With a
+REM prefix set Python ignores the __pycache__ folders next to the sources - the interpreter's stdlib included - so
+REM without this the first start compiled the app, site-packages and stdlib itself and could miss the desktop
+REM shell's start-up limit. precompile_pyc.py prints "[PYC] n/total files (NN%)" lines, which the installer window
+REM turns into progress. Not fatal: files that cannot be compiled are only counted.
+echo [INFO] optimizing the first start: pre-compiling Python files ^(about 20-60 s^)...
+"%VPY%" scripts\setup\precompile_pyc.py
+if errorlevel 1 echo [WARN] pre-compiling did not finish; the first start compiles the rest ^(slower, not an error^).
+call :tick "7b pre-compile (.pyc)"
 
 if not "%WITH_BUILDER%"=="1" goto :builder_done
 call :builder
@@ -450,7 +476,7 @@ echo   --arch arm64^|x64       force architecture ^(default: host_arch file, els
 echo   --proxy URL            HTTP proxy for every download, e.g. http://127.0.0.1:7890
 echo                          ^(default: HTTPS_PROXY env, then the Windows system proxy^)
 echo   --mirror auto^|official^|cn
-echo                          auto ^(default^): use cn mirrors only if pypi.org is unreachable
+echo                          auto ^(default^): cn mirrors when pypi.org is unreachable or clearly slower ^(measured^)
 echo   --no-probe             skip the connectivity probe
 echo   --with-browser         Playwright + Chromium ^(~150MB; browser search / browser tool^)
 echo   --with-astgrep         ast-grep CLI ^(ast_grep / ast_edit tools^)
@@ -505,12 +531,13 @@ call :fmt %_D%
 echo [TIME] %_FMT%  %~1
 exit /b 0
 
-REM :fmt <centiseconds> -> _FMT like "  1m 23.4s" or "    12.3s"
+REM :fmt <centiseconds> -> _FMT like "  1m 23.4s", "    12.3s" or "2h 13m 32.5s"
+REM   Left-padded to 9 columns; a longer value (an hour or more) is kept whole - the old
+REM   fixed 9-char cut turned "133m 32.5s" into "33m 32.5s".
 :fmt
-set /a "_FS=%~1/100, _FT=(%~1%%100)/10, _FM=_FS/60, _FSS=_FS%%60"
-if %_FM% GTR 0 ( set "_FMT=%_FM%m %_FSS%.%_FT%s" ) else ( set "_FMT=%_FSS%.%_FT%s" )
-set "_FMT=        %_FMT%"
-set "_FMT=%_FMT:~-9%"
+set /a "_FS=%~1/100, _FT=(%~1%%100)/10, _FM=_FS/60, _FSS=_FS%%60, _FH=_FM/60, _FMM=_FM%%60"
+if %_FH% GTR 0 ( set "_FMT=%_FH%h %_FMM%m %_FSS%.%_FT%s" ) else if %_FM% GTR 0 ( set "_FMT=%_FM%m %_FSS%.%_FT%s" ) else ( set "_FMT=%_FSS%.%_FT%s" )
+if "%_FMT:~8,1%"=="" ( set "_FMT=        %_FMT%" & call set "_FMT=%%_FMT:~-9%%" )
 exit /b 0
 
 REM :timing_summary <OK|FAILED> - ranked table + append to data\logs\setup_env_timing.log
@@ -556,12 +583,15 @@ if "%_ISGH%"=="1" if defined GH_DEAD (
 set "_DLX="
 if defined HTTPS_PROXY set "_DLX=-ProxyUrl "%HTTPS_PROXY%""
 if "%DL_ZIPTEST%"=="1" set "_DLX=%_DLX% -ZipTest"
+REM A direct github.com try that will be repeated through a proxy on failure: its failure is not final ([WARN]).
+if "%_ISGH%"=="1" if not defined QAI_GITHUB_MIRROR if not defined GH_PROXY_TRIED if "%_DLTRY%"=="0" set "_DLX=%_DLX% -CallerRetries"
 set "_ARIA="
 if exist "data\bin\aria2c\aria2c.exe" set "_ARIA=-Aria2cExe "data\bin\aria2c\aria2c.exe""
 echo [INFO] GET %_UU%
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup\download_with_aria2c.ps1" -Url "%_UU%" -OutFile "%~2" %_ARIA% -MinSize %~3 -MaxRetries %_RETRY% -StallTimeoutSec 60 -AttemptTimeoutSec %~4 %_DLX%
 set "_DLRC=%errorlevel%"
-if "%_ISGH%"=="1" if not "%_DLRC%"=="0" if not exist "%~2" if not defined QAI_GITHUB_MIRROR if not defined GH_PROXY_TRIED if "%_DLTRY%"=="0" (
+REM Decided by the return code only: a failed download may leave an aria2c partial (+ .aria2) for resuming.
+if "%_ISGH%"=="1" if not "%_DLRC%"=="0" if not defined QAI_GITHUB_MIRROR if not defined GH_PROXY_TRIED if "%_DLTRY%"=="0" (
     REM Direct github.com failed and no proxy is configured yet: pick one (once per run) and retry through it.
     set "_DLTRY=1"
     call :pick_gh_proxy
@@ -573,7 +603,7 @@ if "%_ISGH%"=="1" if not "%_DLRC%"=="0" if not exist "%~2" if not defined QAI_GI
 )
 set "DL_ZIPTEST="
 if "%_ISGH%"=="1" (
-    if "%_DLRC%"=="0" ( set "GH_DEAD=" ) else if not exist "%~2" ( set "GH_DEAD=1" )
+    if "%_DLRC%"=="0" ( set "GH_DEAD=" ) else ( set "GH_DEAD=1" )
 )
 exit /b %_DLRC%
 
@@ -646,12 +676,14 @@ set "QAI_NET_PROFILE=cn"
 set "UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple"
 set "PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple"
 set "UV_PYTHON_INSTALL_MIRROR=https://registry.npmmirror.com/-/binary/python-build-standalone/"
+set "PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright"
 goto :uv_retry_run
 :uv_to_official
 set "QAI_NET_PROFILE=official"
 set "UV_DEFAULT_INDEX="
 set "PIP_INDEX_URL="
 set "UV_PYTHON_INSTALL_MIRROR="
+set "PLAYWRIGHT_DOWNLOAD_HOST="
 goto :uv_retry_run
 :uv_retry_forced
 echo [WARN] %_UR_LABEL%: not switching source ^(forced with --mirror, or QAI_NO_SOURCE_SWITCH=1^).
@@ -688,7 +720,7 @@ echo [INFO] downloading aria2c %HOST_ARCH% ^(multi-connection downloader, ~2MB^)
 set "DL_ZIPTEST=1"
 call :dl "%_ARIA_URL%" "%DL_DIR%\_aria2c_tmp.zip" 1000000 180
 if errorlevel 1 ( echo [WARN] aria2c unavailable; using single-thread download. & exit /b 0 )
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%DL_DIR%\_aria2c_tmp.zip' -DestinationPath '%DL_DIR%\_aria2c_tmp' -Force; Get-ChildItem '%DL_DIR%\_aria2c_tmp' -Recurse -Filter aria2c.exe | Select-Object -First 1 | Copy-Item -Destination 'data\bin\aria2c\aria2c.exe' -Force; Remove-Item '%DL_DIR%\_aria2c_tmp' -Recurse -Force"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '%DL_DIR%\_aria2c_tmp.zip' -DestinationPath '%DL_DIR%\_aria2c_tmp' -Force; Get-ChildItem '%DL_DIR%\_aria2c_tmp' -Recurse -Filter aria2c.exe | Select-Object -First 1 | Copy-Item -Destination 'data\bin\aria2c\aria2c.exe' -Force; Remove-Item '%DL_DIR%\_aria2c_tmp' -Recurse -Force"
 del /f /q "%DL_DIR%\_aria2c_tmp.zip" 2>nul
 if not exist "%_ARIA_EXE%" ( echo [WARN] aria2c unpack failed; using single-thread download. & exit /b 0 )
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup\check_pe_arch.ps1" -Path "%_ARIA_EXE%" -Arch %HOST_ARCH%
@@ -701,8 +733,16 @@ REM   ARM64 needs: whl, bin\arm64, tiktoken, nltk_data, g2p_data (drops openblas
 REM   are kept small).
 :fetch_vendor
 echo [INFO] ARM64 vendor wheels missing; fetching vendor-deps.7z ^(~210MB download, ~420MB unpacked^)...
-if not exist "%DL_DIR%\vendor-deps.7z" (
+REM A ".aria2" control file next to it = unfinished download: resume it through :dl.
+set "_VDL=0"
+if not exist "%DL_DIR%\vendor-deps.7z" set "_VDL=1"
+if exist "%DL_DIR%\vendor-deps.7z.aria2" set "_VDL=1"
+if "%_VDL%"=="1" (
     call :dl "%VDEPS_URL%" "%DL_DIR%\vendor-deps.7z" 20000000 1800
+)
+if exist "%DL_DIR%\vendor-deps.7z.aria2" (
+    echo [WARN] vendor-deps.7z download did not finish ^(it resumes on the next run^).
+    exit /b 1
 )
 if not exist "%DL_DIR%\vendor-deps.7z" (
     echo [WARN] vendor-deps.7z download failed.
@@ -748,9 +788,12 @@ exit /b 0
 REM :unpack_7zr - fallback unpacker: fetch 7zr.exe ^(~0.6MB^) if needed, unpack into %_VD%. Sets _UNPACKED=7zr on success.
 :unpack_7zr
 if not exist "data\bin\7zr" mkdir "data\bin\7zr"
+REM ~0.6 MB: an unfinished copy is simply fetched again.
+if exist "data\bin\7zr\7zr.exe.aria2" del /f /q "data\bin\7zr\7zr.exe" "data\bin\7zr\7zr.exe.aria2" 2>nul
 if not exist "data\bin\7zr\7zr.exe" (
     call :dl "https://www.7-zip.org/a/7zr.exe" "data\bin\7zr\7zr.exe" 100000 60
 )
+if exist "data\bin\7zr\7zr.exe.aria2" ( echo [WARN] 7zr.exe download did not finish. & exit /b 0 )
 if not exist "data\bin\7zr\7zr.exe" ( echo [WARN] no 7zr.exe available. & exit /b 0 )
 echo [INFO] unpacking with 7zr.exe ...
 if exist "%_VD%" rmdir /s /q "%_VD%"
@@ -795,6 +838,8 @@ REM  is not installed. The legacy DLL flow (run_pipeline_legacy.py) is not suppo
 REM  The Python-side work is done by scripts\setup\setup_qairt_env.py.
 REM ===========================================================================
 :builder
+REM converter / inference wheels (torch, tensorflow) are hundreds of MB: the original generous read timeout.
+if "%_UV_TIMEOUT_DEFAULTED%"=="1" set "UV_HTTP_TIMEOUT=300"
 set "QB_HELPER=scripts\setup\setup_qairt_env.py"
 set "VENV_310_DIR=%ENVS_DIR%\.venv_x64_310"
 set "PY310_SPEC=cpython-3.10-windows-x86_64"
@@ -822,8 +867,10 @@ call :tick "8b QAIRT SDK"
 
 echo.
 echo -- Step 8c: converter deps ^(.venv_x64_310^) --------------------------------------
+REM _BREADY: the final line says "ready" only when every builder step really succeeded.
+set "_BREADY=1"
 "%VENV_310_DIR%\Scripts\python.exe" "%QB_HELPER%" --install-python-deps
-if errorlevel 1 echo [WARN] some x64 converter deps failed ^(non-fatal^).
+if errorlevel 1 ( echo [WARN] some x64 converter deps failed ^(non-fatal^). & set "_BREADY=0" )
 call :tick "8c converter deps (x64 venv)"
 
 echo.
@@ -831,7 +878,7 @@ echo -- Step 8d: inference deps ^(%VENV_DIR_NAME%^) ----------------------------
 REM App Builder Pack deps (whisper / melotts / ...) belong to --with-apps (Step 5e), not to the builder.
 set "QAI_SKIP_PACK_DEPS=1"
 "%VPY%" "%QB_HELPER%" --install-inference-deps --host-arch %HOST_ARCH%
-if errorlevel 1 echo [WARN] some inference deps failed ^(non-fatal^).
+if errorlevel 1 ( echo [WARN] some inference deps failed ^(non-fatal^). & set "_BREADY=0" )
 set "QAI_SKIP_PACK_DEPS="
 call :tick "8d inference deps (runtime venv)"
 
@@ -842,9 +889,13 @@ if errorlevel 1 ( echo [ERROR] data\config\qairt_env.json could not be generated
 if not exist "data\config\qairt_env.json" ( echo [ERROR] data\config\qairt_env.json could not be generated. & exit /b 1 )
 echo [OK]   data\config\qairt_env.json generated.
 "%VPY%" "%QB_HELPER%" --verify --sdk-root "%QAIRT_SDK_ROOT%" --host-arch %HOST_ARCH%
-if errorlevel 1 echo [WARN] the verifier reported missing pieces ^(see above^).
+if errorlevel 1 ( echo [WARN] the verifier reported missing pieces ^(see above^). & set "_BREADY=0" )
 call :tick "8e qairt_env.json + verify"
-echo [OK]   model-builder environment ready: %QAIRT_SDK_ROOT%
+if "%_BREADY%"=="1" (
+    echo [OK]   model-builder environment ready: "%QAIRT_SDK_ROOT%"
+) else (
+    echo [WARN] model-builder environment is INCOMPLETE - see the warnings above; run the setup again with --builder.
+)
 exit /b 0
 
 REM :b_venv310 - x86_64 Python 3.10 venv for the QNN converters (complete = python + activate.bat + pip).
@@ -920,7 +971,7 @@ if exist "%_QKEPT%" echo [OK]   kept SDK zip for repairs: %_QKEPT%
 goto :b_qairt_backup
 :b_qairt_dlfail
 echo [ERROR] QAIRT SDK download failed. Re-run to resume, or download it manually and save it as
-echo [ERROR]     %ROOT_DIR%vendor\qairt\v%QAIRT_VERSION%.zip
+echo [ERROR]     "%ROOT_DIR%vendor\qairt\v%QAIRT_VERSION%.zip"
 exit /b 1
 :b_qairt_xfail
 echo [ERROR] QAIRT SDK extraction failed ^(expected %QAIRT_MARK%^).
@@ -1014,7 +1065,7 @@ set "_QMOD="
 for /f "tokens=2 delims='" %%M in ('findstr /i /c:"No module named" "%_QF%"') do if not defined _QMOD set "_QMOD=%%M"
 if /i "%_QMOD%"=="qai_appbuilder" (
     set "QAB_MISSING=1"
-    echo [WARN] qai_appbuilder is NOT INSTALLED in %VENV_DIR% ^(NPU inference unavailable; Model Builder UI still starts^).
+    echo [WARN] qai_appbuilder is NOT INSTALLED in "%VENV_DIR%" ^(NPU inference unavailable; Model Builder UI still starts^).
     echo [WARN] Its install step failed earlier - see the lines above.
     if /i "%HOST_ARCH%"=="arm64" (
         echo [WARN] On ARM64 it comes from PyPI. Fix the network ^(proxy / PyPI access^) and run _setup_env.bat again, or run:
@@ -1032,7 +1083,7 @@ type "%_QF%"
 findstr /i /c:"DLL load failed" "%_QF%" >nul 2>&1 && (
     echo [WARN] A native DLL of qai_appbuilder did not load. Usual causes:
     echo [WARN]   * an Application Control / AppLocker / antivirus policy blocked the unsigned .pyd/.dll under
-    echo [WARN]     %VENV_DIR%\Lib\site-packages\qai_appbuilder ^(Event Viewer: Microsoft-Windows-CodeIntegrity^)
+    echo [WARN]     "%VENV_DIR%\Lib\site-packages\qai_appbuilder" ^(Event Viewer: Microsoft-Windows-CodeIntegrity^)
     echo [WARN]   * wrong architecture: this venv is %HOST_ARCH%; the wheel must match ^(win_%HOST_ARCH:x64=amd64%^)
     echo [WARN]   * "initialization routine failed" ^(WinError 1114^): the DLL was found but its start-up code failed - a
     echo [WARN]     runtime-version clash or a CPU/OS feature it needs; the diagnostic report below shows which
@@ -1046,7 +1097,7 @@ REM Collect the facts needed to explain it (exact Windows error per DLL, runtime
 REM signatures, Code Integrity / AppLocker / Defender events). Read-only, a few seconds.
 echo [INFO] collecting a diagnostic report ^(scripts\setup\diag_qab.ps1^) ...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup\diag_qab.ps1" -Python "%VPY%" -OutFile "data\logs\qab_diag.txt" >nul 2>&1
-if exist "data\logs\qab_diag.txt" echo [WARN] Diagnostic report: %ROOT_DIR%data\logs\qab_diag.txt  ^(send this file when asking for help^)
+if exist "data\logs\qab_diag.txt" echo [WARN] Diagnostic report: "%ROOT_DIR%data\logs\qab_diag.txt"  ^(send this file when asking for help^)
 exit /b 0
 
 REM :install_vendor_whls - ARM64 only; the vendor-deps.7z wheels except qai_appbuilder (that one comes from the
@@ -1091,13 +1142,24 @@ if exist "vendor\whl\%QAI_AB_WHL_FILE%" (
 set "_WN=%QAI_AB_WHL_FILE%"
 REM A cached file below MinSize is a partial download from an earlier run: drop it and fetch again.
 if exist "%DL_DIR%\%_WN%" for %%F in ("%DL_DIR%\%_WN%") do if %%~zF LSS 500000 del /f /q "%DL_DIR%\%_WN%"
-if not exist "%DL_DIR%\%_WN%" (
+REM A ".aria2" control file next to it means an interrupted download (it can be near full size already):
+REM go through :dl, which resumes it, instead of installing the partial file.
+set "_QDL=0"
+if not exist "%DL_DIR%\%_WN%" set "_QDL=1"
+if exist "%DL_DIR%\%_WN%.aria2" set "_QDL=1"
+if "%_QDL%"=="1" (
     echo [INFO] downloading qai_appbuilder %QAI_AB_WHL_VERSION% ^(%HOST_ARCH%^) from the GitHub release...
     call :dl "%RELEASE_BASE%/%_WN%" "%DL_DIR%\%_WN%" 500000 300
 )
 if not exist "%DL_DIR%\%_WN%" goto :qab_fail
+REM Failed download that left a resumable partial: never install it - the next run resumes it.
+if exist "%DL_DIR%\%_WN%.aria2" goto :qab_fail
 "%UV_EXE%" pip install --reinstall --no-deps "%DL_DIR%\%_WN%"
-if errorlevel 1 goto :qab_fail
+if errorlevel 1 (
+    REM A cached wheel that does not install is broken: drop it, or every Repair reuses it and fails again.
+    del /f /q "%DL_DIR%\%_WN%" "%DL_DIR%\%_WN%.aria2" 2>nul
+    goto :qab_fail
+)
 echo [OK]   qai_appbuilder %QAI_AB_WHL_VERSION% installed ^(%HOST_ARCH%, GitHub release^).
 exit /b 0
 

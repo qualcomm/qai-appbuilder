@@ -1,6 +1,6 @@
 ---
 name: executorch-direct-runtime
-description: Use when running a custom ExecuTorch `.pte` model directly with QAI AppBuilder on Linux ARM64 or Android ARM64, including XNNPACK and optional Qualcomm QNN provider reporting.
+description: Use when running a custom ExecuTorch `.pte` model directly with QAI Appbuilder on Linux ARM64 or Android ARM64, including XNNPACK and optional Qualcomm QNN provider reporting.
 ---
 
 # ExecuTorch Direct Runtime
@@ -15,7 +15,7 @@ Use this Skill for direct execution of an ExecuTorch `.pte` artifact. It is not 
 | Android ARM64 | Supported by the Android NDK build and sample | `cpu`, `xnnpack`, or `qnn` |
 | Windows or non-ARM64 Linux | Not covered by the merged runtime support | Stop and explain that this direct path requires a supported build |
 
-Use a QAI AppBuilder wheel built with the matching ExecuTorch SDK and its shared runtime libraries. A QNN-lowered artifact can use the optional QNN provider only when it matches the target SoC's HTP architecture and deployed QAIRT runtime; otherwise use CPU/XNNPACK.
+Use a QAI Appbuilder wheel built with the matching ExecuTorch SDK and its shared runtime libraries. A QNN-lowered artifact can use the optional QNN provider only when it matches the target SoC's HTP architecture and deployed QAIRT runtime; otherwise use CPU/XNNPACK.
 
 ## Python usage
 
@@ -35,7 +35,7 @@ Always report the exact value returned by `getProviderMode()`: `qnn`, `xnnpack`,
 ## Required checks
 
 1. Confirm the file is a `.pte` artifact and the host is Linux ARM64 or Android ARM64.
-2. Confirm the installed QAI AppBuilder package was built with ExecuTorch support and has its runtime shared libraries available.
+2. Confirm the installed QAI Appbuilder package was built with ExecuTorch support and has its runtime shared libraries available.
 3. Inspect the exported model’s expected input names, shapes, and dtypes before constructing NumPy inputs.
 4. Run one inference and record `getProviderMode()` with the result.
 5. If QNN is requested, confirm the artifact was lowered for QNN and matches the target SoC's HTP architecture and deployed QAIRT runtime; otherwise choose CPU/XNNPACK.

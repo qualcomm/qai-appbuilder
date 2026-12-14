@@ -73,6 +73,7 @@ from qai.chat.domain.message import (
     SYSTEM_NOTICE_KIND_SUBAGENT,
     SYSTEM_NOTICE_META_DEDUP_KEY,
     SYSTEM_NOTICE_META_KIND,
+    SYSTEM_NOTICE_META_OWNER_AGENT_ID,
     SYSTEM_NOTICE_META_SOURCE_ID,
     Message,
 )
@@ -167,6 +168,7 @@ class BackgroundJobDispatcher:
     """
 
     __slots__ = (
+        "_agent_notice_inbox",
         "_async_job_manager",
         "_bgp_job_ids",
         "_bus",
@@ -177,10 +179,12 @@ class BackgroundJobDispatcher:
         "_dispatched_bgp",
         "_ids",
         "_started",
+        "_subagent_run_tag",
         "_subscriptions",
         "_suppressed",
         "_tab_resolver",
         "_tab_sessions",
+        "_task_ledger",
         "_write_queue",
     )
 
@@ -199,8 +203,21 @@ class BackgroundJobDispatcher:
         async_job_manager: Any = None,
         write_queue: Any = None,
         tab_sessions: Any = None,
+        agent_notice_inbox: Any = None,
+        task_ledger: Any = None,
+        subagent_run_tag: Any = None,
     ) -> None:
         self._bus = bus
+        #: ``subagent_id -> key suffix`` of its current run. A resumed sub-agent
+        #: reuses its session id; without the suffix its completion would carry
+        #: the first run's (already delivered) key and be dropped as a repeat.
+        self._subagent_run_tag = subagent_run_tag
+        # Per-user-task ledger: lets a process's completion follow-up be booked
+        # to the task that started it. ``None`` (unit stubs) -> not attributed.
+        self._task_ledger = task_ledger
+        # Mailbox for notices addressed to a SUB-agent (a process it started).
+        # ``None`` (unit stubs) -> every notice takes the main-agent path.
+        self._agent_notice_inbox = agent_notice_inbox
         self._conversations = conversations
         self._coordinator = coordinator
         self._ids = ids
@@ -277,7 +294,13 @@ class BackgroundJobDispatcher:
     async def _on_subagent_terminated(self, envelope: EventEnvelope) -> None:
         ev = envelope.event
         assert isinstance(ev, SubAgentSessionTerminated)
-        dedup_key = f"subagent:{ev.subagent_id}:{ev.status}"
+        tag = ""
+        if self._subagent_run_tag is not None:
+            try:
+                tag = self._subagent_run_tag(ev.subagent_id) or ""
+            except Exception:  # noqa: BLE001 - an untagged key is the old behaviour
+                tag = ""
+        dedup_key = f"subagent:{ev.subagent_id}:{ev.status}{tag}"
         summary = _format_subagent_summary(ev)
         await self._dispatch(
             tab_id=ev.parent_tab_id,
@@ -287,6 +310,8 @@ class BackgroundJobDispatcher:
             source_id=ev.subagent_id,
             content_text=summary,
             model_hint=None,
+            # A sub-agent's completion is always reported to the main agent.
+            owner_agent_id="main",
         )
 
     # ------------------------------------------------------------------
@@ -305,6 +330,7 @@ class BackgroundJobDispatcher:
             # CONVERSATION id, which needs the tab→conv resolution this
             # dispatcher already owns.
             if info.status == "running":
+                await self._bind_bg_task(info)
                 await self._register_bg_job(info)
             return
         dispatched_key = f"bgp:{info.id}:{info.status}"
@@ -324,7 +350,22 @@ class BackgroundJobDispatcher:
         # bail out (non-chat session / no active conv), but a registered job
         # must always reach a terminal state or it would hold an admission
         # slot and keep ``has_pending_work`` true forever.
+        await self._bind_bg_task(info)
         await self._complete_bg_job(info)
+
+        # A process a SUB-agent started reports to that sub-agent's mailbox. It
+        # needs neither the conversation nor a live tab (the mailbox is keyed by
+        # agent), and it must never wake the shared tab for work that is not the
+        # main agent's - so this is decided BEFORE the tab / conversation lookup.
+        owner = getattr(info, "owner_agent_id", "main") or "main"
+        if owner != "main" and self._agent_notice_inbox is not None:
+            self._post_to_agent_inbox(
+                owner_agent_id=owner,
+                dedup_key=dispatched_key,
+                source_id=info.id,
+                content_text=_format_bg_summary(info),
+            )
+            return
 
         resolved = await self._resolve_bgp_owner(info.session_id)
         if resolved is None:
@@ -345,7 +386,71 @@ class BackgroundJobDispatcher:
             source_id=info.id,
             content_text=summary,
             model_hint=None,
+            # Addressed to whoever started the process.
+            owner_agent_id=getattr(info, "owner_agent_id", "main") or "main",
         )
+
+    def _post_to_agent_inbox(
+        self,
+        *,
+        owner_agent_id: str,
+        dedup_key: str,
+        source_id: str,
+        content_text: str,
+    ) -> None:
+        """Put a notice in a sub-agent's mailbox (never the conversation).
+
+        Honours wait-suppression: a result the agent already collected with
+        ``background_process wait`` is not delivered a second time.
+        """
+        if dedup_key in self._suppressed:
+            _log.info(
+                "bg_dispatcher.suppressed_by_wait",
+                dedup_key=dedup_key,
+                owner_agent_id=owner_agent_id,
+            )
+            return
+        queued = self._agent_notice_inbox.post(
+            owner_agent_id,
+            dedup_key=dedup_key,
+            source_id=source_id,
+            text=content_text,
+        )
+        _log.info(
+            "bg_dispatcher.routed_to_agent_inbox",
+            dedup_key=dedup_key,
+            owner_agent_id=owner_agent_id,
+            queued=queued,
+        )
+
+    async def _bind_bg_task(self, info: Any) -> None:
+        """Record which user task started this process (first sighting only).
+
+        A sub-agent's process belongs to that sub-agent's task. The main agent's
+        belongs to the task in flight WHEN IT STARTED (``info.time.started``), not
+        the latest one now: a process that exited before its ``running`` state was
+        ever observed is first seen here at its terminal event, by which time the
+        user may have opened a newer task. Best-effort - never breaks the pipeline.
+        """
+        ledger = self._task_ledger
+        if ledger is None:
+            return
+        try:
+            owner = getattr(info, "owner_agent_id", "main") or "main"
+            started = getattr(getattr(info, "time", None), "started", None)
+            if owner != "main":
+                task_id = ledger.task_for_subagent(owner)
+            elif isinstance(started, int):
+                task_id = ledger.task_at(info.session_id, started)
+            else:
+                task_id = ledger.latest_task(info.session_id)
+            ledger.bind_process(info.id, task_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "bg_dispatcher.bind_task_failed",
+                process_id=getattr(info, "id", None),
+                error=type(exc).__name__,
+            )
 
     async def _register_bg_job(self, info: Any) -> None:
         """Mirror a newly-running background process into the job ledger.
@@ -449,6 +554,11 @@ class BackgroundJobDispatcher:
         (``done`` / ``error`` / ``interrupted`` for sub-agent;
         ``exited`` / ``failed`` / ``stopped`` for exec) — extra
         entries are harmless and evicted by the LRU."""
+        # A sub-agent's notice may already sit in its mailbox (the exit event can
+        # beat the ``wait`` that returns the same result): take it back out, or
+        # the agent reads that result twice.
+        if self._agent_notice_inbox is not None:
+            self._agent_notice_inbox.retract(dedup_key)
         if dedup_key in self._suppressed:
             self._suppressed.move_to_end(dedup_key)
             return
@@ -469,6 +579,7 @@ class BackgroundJobDispatcher:
         source_id: str,
         content_text: str,
         model_hint: str | None,
+        owner_agent_id: str = "main",
     ) -> None:
         # Wait-suppression — the main agent already picked up this
         # completion synchronously via ``sub_agent(wait)`` /
@@ -482,6 +593,7 @@ class BackgroundJobDispatcher:
                 tab_id=str(tab_id),
             )
             return
+
 
         # 1. Load the conversation aggregate.
         try:
@@ -539,6 +651,7 @@ class BackgroundJobDispatcher:
                 dedup_key=dedup_key,
                 kind=kind,
                 source_id=source_id,
+                owner_agent_id=owner_agent_id,
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning(
@@ -619,6 +732,19 @@ class BackgroundJobDispatcher:
                 error=type(exc).__name__,
                 error_msg=str(exc),
             )
+
+        # A synchronous ``wait`` can return this very result while the row
+        # above was being written (the first check ran before it did): the
+        # agent already holds the result, so telling it again would feed it
+        # twice.  The row stays (it is the UI card); only the notify is skipped.
+        if dedup_key in self._suppressed:
+            _log.info(
+                "bg_dispatcher.suppressed_by_wait",
+                dedup_key=dedup_key,
+                tab_id=str(tab_id),
+                after_persist=True,
+            )
+            return
 
         # 5. Notify the coordinator — this is the tell-the-agent step.
         await self._coordinator.notify(
@@ -890,6 +1016,7 @@ def _build_system_notice(
     dedup_key: str,
     kind: str,
     source_id: str,
+    owner_agent_id: str = "main",
 ) -> Message:
     """Construct a frozen :class:`Message` for a background-job notice."""
     from qai.chat.domain.ids import MessageId  # local — avoid cycle
@@ -903,6 +1030,7 @@ def _build_system_notice(
             SYSTEM_NOTICE_META_DEDUP_KEY: dedup_key,
             SYSTEM_NOTICE_META_KIND: kind,
             SYSTEM_NOTICE_META_SOURCE_ID: source_id,
+            SYSTEM_NOTICE_META_OWNER_AGENT_ID: owner_agent_id,
         },
     )
 

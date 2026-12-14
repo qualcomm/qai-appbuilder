@@ -27,6 +27,7 @@ from qai.chat.domain.mcp_server import McpServerConfig
 from qai.chat.infrastructure import mcp_client as infra
 from qai.chat.infrastructure.mcp_client import (
     McpConnectionError,
+    McpRequestNotSentError,
     McpResponseTooLargeError,
     McpTransportClient,
 )
@@ -190,9 +191,9 @@ def test_a_too_large_reply_is_not_retried(tmp_path: Path) -> None:
     assert seen == {"acquire": 1, "close": 1}
 
 
-def test_other_connection_errors_are_still_retried_once(tmp_path: Path) -> None:
+def test_a_request_that_was_never_sent_is_still_retried_once(tmp_path: Path) -> None:
     reg = _registry(tmp_path)
-    dead, fresh = _Client(McpConnectionError("server closed connection")), _Client("ok")
+    dead, fresh = _Client(McpRequestNotSentError("server closed connection")), _Client("ok")
     seen = _wire(reg, [dead, fresh])
     assert _run(reg._pool_call_tool(McpServerConfig(name="s", command="x"), "t", {}), timeout=10) == "ok"
     assert (dead.calls, fresh.calls) == (1, 1) and seen["acquire"] == 2

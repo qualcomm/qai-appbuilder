@@ -1,6 +1,6 @@
 # qnn_model_verify.py
 
-This repository contains a small **QAI AppBuilder + QNN** verification script: [qnn_model_verify.py](qnn_model_verify.py). It loads a QNN model (e.g., `.bin`), prints the model I/O metadata, runs a single inference (with either random inputs or user-provided raw tensors), and saves the outputs to `.bin` files. If there is no error, then you can add necessary data preprocess and postprocess, before and after inference this QNN model.
+This repository contains a small **QAI Appbuilder + QNN** verification script: [qnn_model_verify.py](qnn_model_verify.py). It loads a QNN model (e.g., `.bin`), prints the model I/O metadata, runs a single inference (with either random inputs or user-provided raw tensors), and saves the outputs to `.bin` files. If there is no error, then you can add necessary data preprocess and postprocess, before and after inference this QNN model.
 
 
 ---
@@ -10,7 +10,7 @@ This repository contains a small **QAI AppBuilder + QNN** verification script: [
 - Python environment with:
   - `numpy`
   - `qai_appbuilder` available on `PYTHONPATH`
-- A QNN runtime environment that can run **HTP** via QAI AppBuilder.
+- A QNN runtime environment that can run **HTP** via QAI Appbuilder.
 
 The script configures AppBuilder globally using:
 
