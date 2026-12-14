@@ -8,7 +8,7 @@
 
 <div align="center">
   <a href="https://github.com/qualcomm/qai-appbuilder"><img src="https://img.shields.io/github/stars/qualcomm/qai-appbuilder" alt="stars"></a>
-  <a href="https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/Release-v3.2.0-green" alt="Release"></a>
+  <a href="https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.1"><img src="https://img.shields.io/badge/Release-v3.2.1-green" alt="Release"></a>
   <a href="https://opensource.org/license/BSD-3-clause"><img src="https://img.shields.io/badge/License-BSD--3--Clause-blue" alt="License: BSD 3-Clause"></a>
   <a href="https://www.python.org/downloads/windows/"><img src="https://img.shields.io/badge/Python-00599C?logo=Python" alt="Python"></a>
   <a href="https://en.cppreference.com/w/cpp/compiler_support"><img src="https://img.shields.io/badge/C++-999999?logo=c%2B%2B" alt="C++"></a>
@@ -28,13 +28,13 @@
 > introduction — [docs/Introduction.md](docs/Introduction.md).
 >
 > **On Windows**, just download the EXE installer (`*-setup.exe`, available for ARM64 and x64)
-> from the [release page](https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.0) and run it — no manual environment setup is needed.
+> from the [release page](https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.1) and run it — no manual environment setup is needed.
 >
-> **On Linux**, download the `*-linux.tar.gz` package from the [release page](https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.0), extract it, then run
+> **On Linux**, download the `*-linux.tar.gz` package from the [release page](https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.1), extract it, then run
 > `bash setup.sh` (one-time environment setup) followed by `bash start.sh` to launch the WebUI.
 
 <div align="center">
-  <a href="https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/%E2%AC%87%20Download-QAI%20AppBuilder%20v3.2.0-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download QAI AppBuilder v3.2.0" width="630" height="56"></a>
+  <a href="https://github.com/qualcomm/qai-appbuilder/releases/tag/v3.2.1"><img src="https://img.shields.io/badge/%E2%AC%87%20Download-QAI%20AppBuilder%20v3.2.1-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download QAI AppBuilder v3.2.1" width="630" height="56"></a>
 </div>
 
 <br>
