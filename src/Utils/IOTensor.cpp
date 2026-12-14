@@ -7,6 +7,7 @@
 //==============================================================================
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -408,6 +409,71 @@ iotensor::StatusCode iotensor::IOTensor::populateInputTensors(
   return StatusCode::SUCCESS;
 }
 
+iotensor::ClientBufferBinding::ClientBufferBinding(size_t maxTensors) {
+  m_entries.reserve(maxTensors);
+}
+
+iotensor::ClientBufferBinding::~ClientBufferBinding() {
+  restore();
+}
+
+void iotensor::ClientBufferBinding::bind(Qnn_Tensor_t* tensor, void* data) {
+  // Record the original first: if this throws, the tensor has not been touched yet.
+  m_entries.push_back({tensor, QNN_TENSOR_GET_CLIENT_BUF(tensor)});
+  Qnn_ClientBuffer_t clientBuffer = m_entries.back().original;
+  clientBuffer.data               = data;  // dataSize is kept
+  QNN_TENSOR_SET_CLIENT_BUF(tensor, clientBuffer);
+}
+
+void iotensor::ClientBufferBinding::restore() noexcept {
+  for (auto it = m_entries.rbegin(); it != m_entries.rend(); ++it) {
+    QNN_TENSOR_SET_CLIENT_BUF(it->tensor, it->original);
+  }
+  m_entries.clear();
+}
+
+// Zero-copy variant of populateInputTensors(): see IOTensor.hpp.
+iotensor::StatusCode iotensor::IOTensor::bindInputTensors(
+    uint32_t graphIdx,
+    const std::vector<uint8_t*>& inputBuffers,
+    Qnn_Tensor_t* inputs,
+    const qnn_wrapper_api::GraphInfo_t& graphInfo,
+    iotensor::InputDataType inputDataType,
+    iotensor::ClientBufferBinding& binding) {
+  if (nullptr == inputs) {
+    QNN_ERROR("inputs is nullptr");
+    return StatusCode::FAILURE;
+  }
+  const auto inputCount = graphInfo.numInputTensors;
+  if (inputBuffers.size() != inputCount) {
+    QNN_ERROR("Incorrect amount of Input Buffers for graphIdx: %d. Expected: %d, received: %d",
+              graphIdx,
+              inputCount,
+              inputBuffers.size());
+    return StatusCode::FAILURE;
+  }
+  // QNN reads the bound memory itself (a RAW client buffer); 16 bytes is the alignment malloc()
+  // and NumPy give their buffers. Anything less aligned is copied into the tensor as before.
+  constexpr uintptr_t kBindAlignment = 16;
+  for (size_t inputIdx = 0; inputIdx < inputCount; inputIdx++) {
+    Qnn_Tensor_t* input = &(inputs[inputIdx]);
+    uint8_t* buffer     = inputBuffers[inputIdx];
+    // FLOAT input for a model that wants a non-float tensor is converted (quantized) on the way in.
+    const bool needsConversion = (inputDataType == InputDataType::FLOAT &&
+                                  QNN_TENSOR_GET_DATA_TYPE(input) != QNN_DATATYPE_FLOAT_32);
+    if (!needsConversion && nullptr != buffer &&
+        0 == (reinterpret_cast<uintptr_t>(buffer) & (kBindAlignment - 1))) {
+      binding.bind(input, buffer);
+      continue;
+    }
+    if (StatusCode::SUCCESS != populateInputTensor(buffer, input, inputDataType)) {
+      QNN_DEBUG("populateInputTensor() failure for input: %d", inputIdx);
+      return StatusCode::FAILURE;
+    }
+  }
+  return StatusCode::SUCCESS;
+}
+
 // zw. Optimize performance.
 iotensor::StatusCode iotensor::IOTensor::getTensorsSize(Qnn_Tensor_t** tensors, uint32_t tensorCount, Qnn_Tensor_t* tensorWrappers, std::vector<size_t>& size) {
   if (nullptr == tensorWrappers) {
@@ -708,16 +774,20 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
   // caller did not supply a buffer: zero-filling would touch every page of a possibly huge
   // (tens of MB) logits/KV tensor a second time.
   float* localBuf = nullptr;
-  if (nullptr == *out) {
-    // nosemgrep: reusable-workflows.semgrep_rules.uninit.heap.must
+  // Read *out once, before it can be assigned the malloc'ed pointer below, and use 'dst' from here
+  // on. Re-reading *out after the allocation is reported by the Semgrep rule uninit.heap.must as a
+  // read of uninitialized heap memory, although it only copies the pointer; the buffer itself is
+  // fully written by the conversion in the switch below.
+  float* dst = *out;
+  if (nullptr == dst) {
     localBuf = static_cast<float*>(malloc((elementCount ? elementCount : 1) * sizeof(float)));
     if (nullptr == localBuf) {
       QNN_ERROR("failure in allocateBuffer<float>");
       return StatusCode::FAILURE;
     }
+    dst  = localBuf;
     *out = localBuf;
   }
-  float* const dst = *out;
   switch (QNN_TENSOR_GET_DATA_TYPE(tensor)) {
     case QNN_DATATYPE_FLOAT_16:     // zw. Enabling fp16 execution
       if (!datautil::floatNToFloat32(
