@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <queue>
+#include <vector>
 
 #include "QnnBackend.h"
 #include "QnnCommon.h"
@@ -33,6 +34,35 @@ OutputDataType parseOutputDataType(std::string dataTypeString);
 InputDataType parseInputDataType(std::string dataTypeString);
 
 using PopulateInputTensorsRetType_t = std::tuple<StatusCode, size_t, size_t>;
+
+// Zero-copy I/O helper. Temporarily points the client buffer of QNN tensors (QNN_TENSORMEMTYPE_RAW)
+// at caller-owned memory, so QNN reads the inputs from / writes the outputs to the caller's buffers
+// directly instead of AppBuilder copying them into / out of the tensors' own buffers first.
+//
+// The tensors keep owning the buffers allocated by setupTensors() (tearDownTensors() free()s them),
+// so every binding must be undone before the tensors are used for anything else: the destructor
+// (and restore()) put the original client buffers back, on every exit path including exceptions.
+// Only the data pointer is replaced; the tensor's dataSize is kept.
+class ClientBufferBinding {
+ public:
+  // 'maxTensors' is reserved up front, so bind() never reallocates (and never throws) for that many.
+  explicit ClientBufferBinding(size_t maxTensors = 0);
+  ~ClientBufferBinding();
+  ClientBufferBinding(const ClientBufferBinding &)            = delete;
+  ClientBufferBinding &operator=(const ClientBufferBinding &) = delete;
+
+  // Point 'tensor' at 'data'. 'data' must stay valid until restore() / destruction.
+  void bind(Qnn_Tensor_t *tensor, void *data);
+  // Put every original client buffer back. Safe to call more than once.
+  void restore() noexcept;
+
+ private:
+  struct Entry {
+    Qnn_Tensor_t *tensor;
+    Qnn_ClientBuffer_t original;
+  };
+  std::vector<Entry> m_entries;
+};
 
 class IOTensor {
  public:
@@ -69,6 +99,17 @@ class IOTensor {
                                   Qnn_Tensor_t *inputs,
                                   qnn_wrapper_api::GraphInfo_t graphInfo,
                                   InputDataType inputDataType);
+
+  // Zero-copy variant of populateInputTensors() for the buffer based execution path. Every input that
+  // needs no conversion (and whose buffer is suitably aligned) is bound to the caller's buffer through
+  // 'binding' instead of being copied into the tensor; the others are populated exactly as
+  // populateInputTensors() does. The caller must keep 'inputBuffers' valid until 'binding' is restored.
+  StatusCode bindInputTensors(uint32_t graphIdx,
+                              const std::vector<uint8_t *> &inputBuffers,
+                              Qnn_Tensor_t *inputs,
+                              const qnn_wrapper_api::GraphInfo_t &graphInfo,
+                              InputDataType inputDataType,
+                              ClientBufferBinding &binding);
 
   StatusCode populateInputTensorsWithRandValues(uint32_t graphIdx,
                                                 Qnn_Tensor_t *inputs,
