@@ -30,7 +30,7 @@ const auth = {
   no_mail_client_message: "這台電腦上找不到郵件程式。請將問題寄送到：\n\n{email}\n\n提示：可以使用本選單裡的「複製日誌」，再把日誌貼到郵件裡。",
   no_mail_client_title: "聯絡支援",
   prompt_hint: "您將被跳轉到 Qualcomm 登入頁面。",
-  prompt_message: "請使用您的 Qualcomm 帳號登入後繼續使用 QAI AppBuilder。",
+  prompt_message: "請使用您的 Qualcomm 帳號登入後繼續使用 QAI Appbuilder。",
   prompt_title: "需要登入",
   redirecting: "正在跳轉…",
   register_prompt: "還沒有帳號？點此註冊 Qualcomm ID →",

@@ -1,4 +1,4 @@
-# QAI AppBuilder 桌面版(Tauri 2 + WebView2)
+# QAI Appbuilder 桌面版(Tauri 2 + WebView2)
 
 一个很小的桌面壳,**只负责开一个应用窗口**,前端和后端都没有改:窗口加载的就是后端提供的同一份 `http://localhost:8989/`,和浏览器里看到的一样。安装包的开始菜单和桌面快捷方式指向它;浏览器版仍是安装目录里的 `Start.bat`。
 

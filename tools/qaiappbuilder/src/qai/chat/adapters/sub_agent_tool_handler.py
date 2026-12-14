@@ -215,6 +215,26 @@ SUB_AGENT_TOOL_SCHEMA: dict[str, Any] = {
 }
 
 
+async def _poll_status(repo: Any, session_id: SubAgentSessionId) -> Any:
+    """One sub-agent's status for a wait poll, without its transcript.
+
+    Uses the repository's narrow ``find_status`` when it has one (only the
+    small columns are read); otherwise falls back to the full ``find``.
+    """
+    narrow = getattr(repo, "find_status", None)
+    if narrow is not None:
+        return await narrow(session_id)
+    return await repo.find(session_id)
+
+
+async def _poll_statuses(repo: Any, conversation_id: Any) -> tuple[Any, ...]:
+    """Every sub-agent's status under a root, without the transcripts."""
+    narrow = getattr(repo, "list_statuses_by_root_conversation", None)
+    if narrow is not None:
+        return tuple(await narrow(conversation_id))
+    return tuple(await repo.list_by_root_conversation(conversation_id))
+
+
 def _extract_final_text(session: Any) -> str:
     """Extract the sub-agent's final output from its persisted messages."""
     messages = getattr(session, "messages", None) or []
@@ -747,7 +767,11 @@ class SubAgentToolHandler:
                 if completed is not None:
                     return self._consume_job_result(completed, sa_id)
             try:
-                session = await repo.find(SubAgentSessionId.of(sa_id))
+                # Poll the small columns only; the transcript is read once,
+                # when the sub-agent has settled.
+                session = await _poll_status(repo, SubAgentSessionId.of(sa_id))
+                if session is not None and session.status in _TERMINAL:
+                    session = await repo.find(SubAgentSessionId.of(sa_id))
             except Exception as exc:  # noqa: BLE001
                 _log.warning("sub_agent.wait.poll_failed", id=sa_id, error=repr(exc))
                 return f"[sub_agent error] could not poll sub-agent '{sa_id}'."
@@ -882,9 +906,7 @@ class SubAgentToolHandler:
                 if job is not None and job.agent_id is not None:
                     return self._consume_job_result(job, job.agent_id)
             try:
-                sessions = await repo.list_by_root_conversation(
-                    conversation_id,
-                )
+                sessions = await _poll_statuses(repo, conversation_id)
             except Exception as exc:  # noqa: BLE001
                 _log.warning(
                     "sub_agent.wait_any.poll_failed", error=repr(exc),
@@ -905,6 +927,16 @@ class SubAgentToolHandler:
             terminal = [s for s in sessions if s.status in _TERMINAL]
             if terminal:
                 pick = max(terminal, key=lambda s: s.updated_at)
+                # The poll carried no transcript; load the one we deliver.
+                try:
+                    full = await repo.find(pick.id)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning(
+                        "sub_agent.wait_any.poll_failed", error=repr(exc),
+                    )
+                    full = None
+                if full is not None:
+                    pick = full
                 final = _extract_final_text(pick)
                 self._suppress_dispatcher(pick.id.value, pick.status.value)
                 # ONLY this sub-agent's delivery is consumed — the others keep

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build the QAI AppBuilder desktop shell (Tauri 2 / WebView2) for Windows ARM64 and x64.
+  Build the QAI Appbuilder desktop shell (Tauri 2 / WebView2) for Windows ARM64 and x64.
 
 .DESCRIPTION
   The shell is only a window around the page the backend serves, so the frontend is not touched. It needs:

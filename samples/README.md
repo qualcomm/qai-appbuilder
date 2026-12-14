@@ -11,7 +11,7 @@ This software is provided "as is," without any express or implied warranties. Th
 Note: Contributions are welcome. Please ensure thorough testing before deploying in critical systems.
 
 ## Introduction
-This directory contains all QAI AppBuilder sample code organized by category. Samples cover Python inference scripts for 30+ AI models across audio, computer vision, generative AI, and multimodal domains — all running on the Snapdragon NPU (HTP) via QAI AppBuilder. Also included are Gradio web UI applications, a Genie LLM API service (Python + C++), Android apps, and shared utilities.
+This directory contains all QAI Appbuilder sample code organized by category. Samples cover Python inference scripts for 30+ AI models across audio, computer vision, generative AI, and multimodal domains — all running on the Snapdragon NPU (HTP) via QAI Appbuilder. Also included are Gradio web UI applications, a Genie LLM API service (Python + C++), Android apps, and shared utilities.
 
 ---
 
@@ -70,14 +70,14 @@ python run_inference.py --model pipertts_en --args "--text 'Hello world.'"
 ### Step 1: Install Dependencies
 Refer to [python.md](../docs/python.md) on how to set up an x64 Python environment.
 
-You can also run the batch file from [QAI AppBuilder Launcher](../tools/launcher/) to set up the environment automatically.
+You can also run the batch file from [QAI Appbuilder Launcher](../tools/launcher/) to set up the environment automatically.
 
 ### Step 2: Install Python Dependencies
 ```
 pip install huggingface_hub==0.33.1 Pillow==10.4.0 numpy==1.26.4 torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 transformers==4.46.3 sentencepiece diffusers==0.32.2 tqdm==4.67.1 scikit-image==0.25.2 pygame==2.6.1 ftfy==6.3.1 av==15.0.0 resampy==0.4.3 soundfile==0.13.1 easyocr==1.7.2 samplerate==0.2.1 audio2numpy==0.1.2 ultralytics==8.0.193 opencv-python-headless==4.11.0.86 opencv-python==4.10.0.84 openai-whisper==20250625 openai-clip==1.0.1 gruut==2.4.0 soxr scipy
 ```
 
-### Step 3: Set Up QAI AppBuilder and QNN Libraries
+### Step 3: Set Up QAI Appbuilder and QNN Libraries
 ```
 cd qai-appbuilder\samples\shared\python
 python setup.py
@@ -152,7 +152,7 @@ Shared modules imported by all Python inference samples:
 
 | File | Description |
 |------|-------------|
-| `shared/python/setup.py` | Automated environment setup: installs QAI AppBuilder + QNN runtime libraries |
+| `shared/python/setup.py` | Automated environment setup: installs QAI Appbuilder + QNN runtime libraries |
 | `shared/python/install.py` | `download_qai_hubmodel()`, `download_url()`, `detect_device_model()` |
 | `shared/python/image_processing.py` | `pil_resize_pad`, `pil_undo_resize_pad`, `preprocess_PIL_image` |
 | `shared/python/_image_classification.py` | Shared image classification utilities |

@@ -1,6 +1,6 @@
 # Applications
 
-Complete AI applications built on QAI AppBuilder. Unlike the single-model scripts under
+Complete AI applications built on QAI Appbuilder. Unlike the single-model scripts under
 [`samples/models/`](../models/), each application combines one or more models into an end-to-end
 experience. Each folder has its own README with setup and usage instructions.
 

@@ -298,6 +298,9 @@ async def _stream_impl(
         # quote-bearing ``cmd /c`` call, whose quotes list2cmdline would corrupt.
         proc = await create_subprocess_for_argv(
             argv,
+            # EOF on stdin: an inherited open pipe made ``node --check -`` and
+            # friends wait forever for input nobody can provide.
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
@@ -309,6 +312,7 @@ async def _stream_impl(
     else:
         proc = await asyncio.create_subprocess_shell(
             command,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,

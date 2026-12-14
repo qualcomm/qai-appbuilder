@@ -48,7 +48,7 @@ What ``--all`` ADDITIONALLY removes
 -----------------------------------
 * **uv-managed Python interpreters** (``%APPDATA%\\uv\\python``, item 6 above)
   and the **uv package cache** (``%LOCALAPPDATA%\\uv\\cache``) — SHARED with
-  other uv projects and with the installed QAI AppBuilder (its venv points
+  other uv projects and with the installed QAI Appbuilder (its venv points
   at these interpreters). Implied by --all (also enabled individually via
   ``--clean-uv``).
 * **QAIRT SDK** — only the version Setup.bat installs (default
@@ -1347,7 +1347,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "also remove the uv-managed Python interpreters (%%APPDATA%%\\uv\\python: cpython-3.13 / 3.10) "
             "and the uv package cache (%%LOCALAPPDATA%%\\uv\\cache). SHARED: every venv built from them "
-            "(other checkouts, the installed QAI AppBuilder) stops working. Implied by --all."
+            "(other checkouts, the installed QAI Appbuilder) stops working. Implied by --all."
         ),
     )
     parser.add_argument(

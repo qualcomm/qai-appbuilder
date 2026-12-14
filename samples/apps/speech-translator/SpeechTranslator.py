@@ -6,7 +6,7 @@
 SpeechTranslator.py
 =====================================================================
 On-device bidirectional speech translator running on the Snapdragon NPU
-(HTP) via QAI AppBuilder. The ASR / MT / TTS networks run as QNN context
+(HTP) via QAI Appbuilder. The ASR / MT / TTS networks run as QNN context
 binaries (.bin) on the Hexagon NPU; audio capture/playback, tokenizers,
 G2P / BERT text front-ends and glue code run on the CPU. After the
 one-time model download, no audio or text ever leaves the device.

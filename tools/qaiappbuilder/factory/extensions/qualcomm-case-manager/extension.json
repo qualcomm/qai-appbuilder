@@ -1,0 +1,90 @@
+{
+  "manifest_version": 1,
+  "name": "qualcomm-case-manager",
+  "version": "0.1.0",
+  "description": {
+    "en": "Prepare and file Qualcomm support cases through the Qualcomm Case API: look up projects, problem areas and cases, save a draft, then create the case, add comments and upload attachments. Nothing is sent until you click Confirm in the Review & submit dialog.",
+    "zh-CN": "通过 Qualcomm Case API 整理并向高通提交技术支持 case:查询项目、问题分类和已有 case,保存草稿,再建单、补评论、传附件。只有你在“审阅并提交”弹窗里点确认后才会真正发送。",
+    "zh-TW": "透過 Qualcomm Case API 整理並向高通提交技術支援 case:查詢專案、問題分類與既有 case,儲存草稿,再建單、補評論、傳附件。只有你在「審閱並提交」視窗按下確認後才會真正送出。"
+  },
+  "entry": "case_ext",
+  "tools": [
+    { "name": "case_query", "group": "read" },
+    { "name": "case_save_draft", "group": "edit" }
+  ],
+  "prompts": [
+    { "when": "active", "file": "prompts/active.md" }
+  ],
+  "settings": [
+    {
+      "key": "case_username",
+      "type": "secret",
+      "label": { "en": "Case API username", "zh-CN": "Case API 用户名", "zh-TW": "Case API 使用者名稱" },
+      "reveal": true,
+      "description": {
+        "en": "Your dedicated Qualcomm Case API service account (role QCCASE_API_USER, provisioned through your Qualcomm TAM). The Settings button under the chat box saves it too.",
+        "zh-CN": "你专用的 Qualcomm Case API 服务账号（需要 QCCASE_API_USER 角色，请联系 Qualcomm TAM 开通）。聊天框下方的“设置”按钮也可以保存它。",
+        "zh-TW": "你專用的 Qualcomm Case API 服務帳號（需要 QCCASE_API_USER 角色，請聯絡 Qualcomm TAM 開通）。聊天框下方的「設定」按鈕也可以儲存它。"
+      }
+    },
+    {
+      "key": "case_password",
+      "type": "secret",
+      "label": { "en": "Case API password", "zh-CN": "Case API 密码", "zh-TW": "Case API 密碼" },
+      "description": {
+        "en": "Password of the service account. Stored encrypted, never shown again.",
+        "zh-CN": "服务账号的密码。加密保存，之后不再显示。",
+        "zh-TW": "服務帳號的密碼。加密儲存，之後不再顯示。"
+      }
+    },
+    {
+      "key": "timeout",
+      "type": "number",
+      "label": { "en": "Request timeout (s)", "zh-CN": "请求超时（秒）", "zh-TW": "請求逾時（秒）" },
+      "description": {
+        "en": "How long to wait for the Case service to answer one request. Raise it on a slow network. Uploading a file to storage always allows at least 300 s of silence.",
+        "zh-CN": "等待 Case 服务回应一次请求的最长时间。网络较慢时可调大。上传文件到存储服务时，始终至少允许 300 秒没有数据。",
+        "zh-TW": "等待 Case 服務回應一次請求的最長時間。網路較慢時可調大。上傳檔案到儲存服務時，一律至少允許 300 秒沒有資料。"
+      },
+      "default": 60,
+      "min": 5,
+      "max": 600
+    }
+  ],
+  "ui": {
+    "label": {
+      "en": "Qualcomm Case Manager",
+      "zh-CN": "高通 Case 管理",
+      "zh-TW": "高通 Case 管理"
+    },
+    "icon": "🎫",
+    "module": "web/index.js",
+    "actions": [
+      {
+        "id": "test_connection",
+        "label": { "en": "Test connection", "zh-CN": "测试连接", "zh-TW": "測試連線" },
+        "description": {
+          "en": "Lists your projects with the saved account to check that it works.",
+          "zh-CN": "用已保存的账号列出你的项目，检查账号是否可用。",
+          "zh-TW": "用已儲存的帳號列出你的專案，檢查帳號是否可用。"
+        },
+        "in_settings": true,
+        "requires_saved": true
+      }
+    ]
+  },
+  "routes": [
+    { "method": "GET", "path": "status" },
+    { "method": "POST", "path": "credentials" },
+    { "method": "GET", "path": "drafts" },
+    { "method": "GET", "path": "options" },
+    { "method": "GET", "path": "attachments/limits" },
+    { "method": "POST", "path": "attachments/pick" },
+    { "method": "POST", "path": "drafts/save" },
+    { "method": "POST", "path": "drafts/delete" },
+    { "method": "GET", "path": "drafts/{draft_id}" },
+    { "method": "POST", "path": "write/prepare" },
+    { "method": "POST", "path": "write/confirm" },
+    { "method": "POST", "path": "write/cancel" }
+  ]
+}

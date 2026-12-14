@@ -1,6 +1,6 @@
 # 编译与运行 快速指南
 
-> QAI AppBuilder 的安装、构建、运行与打包速查表。
+> QAI Appbuilder 的安装、构建、运行与打包速查表。
 >
 > 英文版：[`QUICK-START.md`](QUICK-START.md)。
 

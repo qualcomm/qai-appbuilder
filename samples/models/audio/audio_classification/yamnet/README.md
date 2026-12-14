@@ -2,7 +2,7 @@
 
 ## Overview
 
-**YAMNet** (Yet Another Mobile Network) is a deep neural network for audio event classification, running on the Snapdragon NPU (HTP) via QAI AppBuilder. It classifies audio into 521 sound categories from the AudioSet ontology. Supports multiple model formats: `.bin` (precompiled HTP binary), `.dlc` (float DLC), and `.onnx` (float ONNX).
+**YAMNet** (Yet Another Mobile Network) is a deep neural network for audio event classification, running on the Snapdragon NPU (HTP) via QAI Appbuilder. It classifies audio into 521 sound categories from the AudioSet ontology. Supports multiple model formats: `.bin` (precompiled HTP binary), `.dlc` (float DLC), and `.onnx` (float ONNX).
 
 - **Task**: Audio Event Classification
 - **Classes**: 521 AudioSet sound categories

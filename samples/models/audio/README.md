@@ -1,6 +1,6 @@
 ﻿# Audio Models
 
-This directory contains Python inference samples for audio AI models running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+This directory contains Python inference samples for audio AI models running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 ## Models
 
