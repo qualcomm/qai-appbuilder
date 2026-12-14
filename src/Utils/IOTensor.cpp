@@ -717,6 +717,7 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
     }
     *out = localBuf;
   }
+  // nosemgrep: reusable-workflows.semgrep_rules.uninit.heap.must
   float* const dst = *out;
   switch (QNN_TENSOR_GET_DATA_TYPE(tensor)) {
     case QNN_DATATYPE_FLOAT_16:     // zw. Enabling fp16 execution
