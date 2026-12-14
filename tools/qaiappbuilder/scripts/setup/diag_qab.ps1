@@ -105,7 +105,7 @@ function Invoke-Py([string]$Code, [int]$TimeoutSec = 60) {
     $so = $f + '.out'; $se = $f + '.err'
     $res = @{ Code = -1; Timeout = $false; Lines = @() }
     try {
-        $proc = Start-Process -FilePath $Python -ArgumentList @('-u', $f) -NoNewWindow -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+        $proc = Start-Process -FilePath $Python -ArgumentList @('-u', ('"' + $f + '"')) -NoNewWindow -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
         # Windows PowerShell 5.1 quirk: with -PassThru -NoNewWindow, ExitCode stays $null (read as 0 =
         # "success") unless the process handle was touched while the process was running.
         $null = $proc.Handle

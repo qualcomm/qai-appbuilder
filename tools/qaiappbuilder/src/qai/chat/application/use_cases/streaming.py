@@ -75,6 +75,7 @@ from qai.chat.application.ports import (
     LLMStreamPort,
     LLMStreamRequest,
     ModelContextWindowPort,
+    PromptAddendaProvider,
     PromptSnapshot,
     PromptSnapshotStorePort,
     PromoteReadyScanPort,
@@ -167,8 +168,12 @@ from qai.chat.application._token_estimate_helpers import (
     record_subagent_turn_usage as _record_subagent_turn_usage,
 )
 from qai.chat.application.use_cases._image_refs import (
+    HISTORY_IMAGE_REPLAY_MAX_IMAGES as _HISTORY_IMAGE_REPLAY_MAX_IMAGES,
+    attach_history_image_blocks as _attach_history_image_blocks,
+    collect_replayable_image_refs as _collect_replayable_image_refs,
     extract_image_refs as _extract_image_refs,
     resolve_image_refs_to_vision_blocks as _resolve_image_refs_to_vision_blocks,
+    revert_history_image_blocks as _revert_history_image_blocks,
 )
 from qai.chat.application.use_cases._single_agent_turn import (
     InjectedContent,
@@ -186,6 +191,19 @@ from qai.chat.application.use_cases._single_agent_turn import (
     RoundEndDecision,
     SingleAgentTurnKernel,
     ToolExecutionItem,
+)
+from qai.chat.application.task_usage_ledger import TaskUsageLedger
+from qai.chat.application.use_cases._turn_notices import (
+    NoticeFold as _NoticeFold,
+    fold_pending_notices as _fold_pending_notices_fn,
+    MAX_UNSETTLED_REMINDERS as _MAX_UNSETTLED_REMINDERS,
+    already_waited_subagents as _already_waited_subagents,
+    is_mid_turn_user_row as _is_mid_turn_user_row,
+    explore_needs_runtime_hint as _explore_needs_runtime_hint,
+    mark_mid_turn_user_row as _mark_mid_turn_user_row,
+    render_unsettled_reminder as _render_unsettled_reminder,
+    strip_mid_turn_markers as _strip_mid_turn_markers,
+    unsettled_subagents as _unsettled_subagents,
 )
 from qai.chat.application.use_cases._streaming_subagent_frames import (
     SUBAGENT_FRAME_TYPES as _SUBAGENT_FRAME_TYPES,
@@ -214,6 +232,7 @@ from qai.chat.application.use_cases._streaming_helpers import (
     compute_turn_warning_threshold as _compute_turn_warning_threshold_fn,
     detect_effective_mode as _detect_effective_mode_fn,
     failed_invocation_text as _failed_invocation_text,
+    is_length_truncation as _is_length_truncation,
     rebuild_history_wire_messages as _rebuild_history_wire_messages,
     repair_orphan_tool_messages as _repair_orphan_tool_messages,
     wire_to_structured_messages as _wire_to_structured_messages,
@@ -240,10 +259,18 @@ from qai.platform.events import EventBus
 from qai.platform.i18n import t as _t
 from qai.platform.ids import IdGenerator
 from qai.platform.logging import bind_log_fields, get_logger, reset_log_fields
+from qai.platform.logging.round_log import log_round as _log_round
 from qai.platform.scheduling.tool_concurrency import ToolConcurrencyManager
 from qai.platform.time import Clock
 
 _log = get_logger(__name__)
+
+# How long the parallel tool round waits for its cancelled drain tasks to
+# unwind after Stop / an outer cancel. A tool that swallows CancelledError (or
+# whose cleanup hangs) must not keep the round, and so the whole turn, from
+# ending: after this grace period we log and move on, leaving the shielded
+# gather task to finish (or not) in the background.
+_PARALLEL_CANCEL_GRACE_S = 5.0
 
 
 @contextlib.asynccontextmanager
@@ -270,6 +297,14 @@ LEGACY_MAX_FOLLOWUP_ROUNDS: int = 25
 # spinning up to ``max_followup_rounds``. ``3`` tolerates a single legitimate
 # retry while catching a true loop quickly.
 _NO_PROGRESS_LIMIT: int = 3
+
+# Compaction-thrash circuit breaker: a turn whose context had to be compacted
+# this many times mid-turn keeps refilling the window instead of converging
+# (field case: 120 mid-turn compactions in one SDK turn, hours of tool calls
+# and an exhausted API quota). Stop the turn with an explicit notice. Mid-turn
+# compaction is checked every 4th round, so 20 means at least ~80 rounds of
+# work that each time overflowed the window.
+_COMPACTION_THRASH_LIMIT: int = 20
 
 # Auto-continuation-on-truncation retry cap: if a round ends with
 # ``finish_reason == "length"`` (the model's per-response output token
@@ -348,6 +383,18 @@ def _is_meaningful_stream_frame(frame: StreamFrame) -> bool:
     return _shared_is_meaningful_stream_frame(frame)
 
 
+def _is_result_varying_wait(name: str, payload: dict[str, Any]) -> bool:
+    """Whether this is ``sub_agent(wait_any)``, which answers with a different sub-agent each time."""
+    if name != "sub_agent":
+        return False
+    args = payload.get("arguments")
+    if args is None:
+        args = payload.get("args")
+    if not isinstance(args, dict):
+        return False
+    return str(args.get("action") or "").strip().lower() == "wait_any"
+
+
 def _tool_calls_signature(frames: "list[StreamFrame]") -> str:
     """Stable signature of a round's pending tool calls (name + args).
 
@@ -355,6 +402,14 @@ def _tool_calls_signature(frames: "list[StreamFrame]") -> str:
     calls. Used by the no-progress circuit breaker to detect a stuck loop.
     Order-independent (sorted) so a reordered-but-identical batch still
     matches; returns ``""`` for an empty batch (never counted as a repeat).
+
+    ``sub_agent(action=wait_any)`` is the one call that is NOT "the same call
+    again" when its arguments repeat: it carries no id, so collecting three
+    sub-agents is three byte-identical calls that each return a DIFFERENT
+    result. The signature only sees the arguments, so such a batch is left out
+    (an empty signature) - otherwise the third result is cut off and the turn
+    ended as "stuck" while it was making progress. A ``wait`` on ONE id is not
+    exempt: asking again for the same sub-agent that has not settled IS a loop.
     """
     parts: list[str] = []
     for fr in frames:
@@ -362,6 +417,8 @@ def _tool_calls_signature(frames: "list[StreamFrame]") -> str:
         if not isinstance(payload, dict):
             continue
         name = payload.get("tool_name") or ""
+        if _is_result_varying_wait(name, payload):
+            return ""
         # Model-emitted TOOL_CALL frames carry args under ``arguments``;
         # internally re-emitted call frames may use ``args``. Accept either so
         # the signature reflects the real call arguments (a wrong key here
@@ -561,10 +618,10 @@ _LOCAL_MODEL_HINT_PREFIX = "local::"
 _LOCAL_AGENT_MAIN_MARKER = "agent=main"
 
 #: Identity line of the on-device prompt. The cloud prompt opens with the
-#: builder's default identity ("You are QAI AppBuilder ..."); the minimal local
+#: builder's default identity ("You are QAI Appbuilder ..."); the minimal local
 #: prompt had none, so a local model introduced itself as its base model
 #: (e.g. "I am Qwen"). Kept to one short sentence for on-device context budgets.
-_LOCAL_IDENTITY = "You are QAI AppBuilder, an AI assistant running locally on this PC."
+_LOCAL_IDENTITY = "You are QAI Appbuilder, an AI assistant running locally on this PC."
 
 #: Language-follow rule for the on-device (local model) system prompt. The
 #: local path assembles its prompt here and does NOT flow through
@@ -781,7 +838,7 @@ def _build_local_env_facts() -> str:
         "- `exec` picks its shell per command. It switches to PowerShell for "
         "a leading `& `, a Verb-Noun cmdlet (e.g. `Get-ChildItem`), a "
         "`$variable` or PowerShell operators/pipelines; to POSIX sh (when "
-        "PortableGit is installed) for heredocs, `&&`/`||` chains, `$(...)` "
+        "Git Bash is installed) for heredocs, `&&`/`||` chains, `$(...)` "
         "or `/c/...` paths; otherwise it runs cmd.exe. Never mix syntax from "
         "different shells in one command."
     )
@@ -949,11 +1006,20 @@ def _agent_tool_schema() -> dict[str, Any]:
                 "Returns immediately with a handle naming the sub-agent id; "
                 "the sub-agent then works on its own.\n"
                 "Its result is delivered to you AUTOMATICALLY when it "
-                "finishes — you never need to poll for it, and you do not "
-                "have to keep the conversation waiting on it. Use "
-                "sub_agent(action=wait, id=<sid>) ONLY when you are "
-                "genuinely blocked with nothing else to do; otherwise "
-                "finish your turn and the result will reach you.\n"
+                "finishes — you never need to poll for it. If what you do "
+                "next depends on it (a test or review you asked for, whose "
+                "findings you then fix), call sub_agent(action=wait, "
+                "id=<sid>, timeout_s=120) BEFORE you summarise, and act on "
+                "the result. If the wait comes back settled=false it is "
+                "still running: do not wait again, finish and say plainly "
+                "that it is still running and unchecked. If nothing depends "
+                "on it, just carry on and finish.\n"
+                "To RE-TEST after a fix, prefer resume_subagent_id=<the id "
+                "of the earlier tester> over a new sub-agent: it keeps its "
+                "earlier messages and tool outputs, so it does not re-read "
+                "the code. Ask it to verify ONLY what changed and not to "
+                "repeat checks that already passed. Never start a second "
+                "sub-agent for a task one is still running.\n"
                 "If a new user message reaches you BEFORE that result, the "
                 "sub-agent has NOT failed or been cancelled — it is still "
                 "running. Do not re-spawn it and do not tell the user it "
@@ -986,16 +1052,25 @@ def _agent_tool_schema() -> dict[str, Any]:
                     "resume_subagent_id": {
                         "description": (
                             "Optional. Pass a 'subagent_id' returned earlier to "
-                            "CONTINUE that sub-agent (with its prior context) "
-                            "instead of starting a new one."
+                            "CONTINUE that finished sub-agent (with its prior "
+                            "messages and tool outputs) instead of starting a "
+                            "new one. Use it for a follow-up or a re-test "
+                            "after a fix; the 'prompt' then only needs to say "
+                            "what changed and what to re-check."
                         ),
                         "type": "string",
                     },
                     "subagent_type": {
                         "description": (
-                            "Optional. 'general' (default) = full tool set, may "
-                            "change files / run commands; 'explore' = strictly "
-                            "READ-ONLY search (read/glob/grep/web_fetch only)."
+                            "Optional. 'general' (default) = the full tool set: "
+                            "read/write/edit, exec, AND browser; may change "
+                            "files and run commands. 'explore' = strictly "
+                            "READ-ONLY search (read/glob/grep/ast_grep/list/"
+                            "web_fetch only): it has NO browser and NO exec, so "
+                            "it can only read code and cannot open a page, run "
+                            "a program or do any hands-on test. Use 'general' "
+                            "whenever the task needs to actually run or open "
+                            "something (e.g. test a web page in a browser)."
                         ),
                         "type": "string",
                         "enum": ["general", "explore"],
@@ -1580,6 +1655,12 @@ class _TurnBodyState:
     #: Tail-appended to the persisted usage as ``first_round_prompt_tokens``
     #: (AGENTS.md §3.1). Single-round turns: equals ``last_round_usage``.
     first_round_usage: dict[str, Any] | None = None
+    #: When the turn (= round 0) began, so ``chat.round`` can say how long round 0 took.
+    #: Tail-added; ``None`` until ``_drain_main_stream`` sets it.
+    round0_started_ms: int | None = None
+    #: The box the transport writes the model it actually sent into, for round 0 (follow-up
+    #: rounds read theirs from the round's own request). Tail-added.
+    round0_sent_model_box: dict[str, Any] | None = None
     ttft_ms: int | None = None
     frame_count: int = 0
     synth_seq: int = 1_000_000
@@ -1799,8 +1880,15 @@ def _log_turn_end(
             rounds=max(1, len(state.round_request_ids)),
             tool_calls=len(state.tc_frames),
             text_chars=sum(len(p) for p in state.assistant_text_parts),
+            # The turn's token totals, copied from the same dict that is stored with the
+            # message (``chat_message.usage_json``). Together with ``duration_ms`` and
+            # ``rounds`` this one line answers "what did this turn cost" without the
+            # per-round bookkeeping (which is DEBUG).
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            cache_read_tokens=usage.get("cache_read_tokens"),
+            reasoning_tokens=usage.get("reasoning_tokens"),
             llm_error=state.last_error_code,
             **extra,
         )
@@ -1972,6 +2060,11 @@ class StreamChatUseCase:
         # turn). Shared-ownership model: the main agent can still later wake
         # the same sub-agent to read the user-driven conclusion.
         sub_agent_sessions: SubAgentSessionRepositoryPort | None = None,
+        # ---- Per-user-task token ledger (main + all sub-agents) ----
+        # Shared with ``AgentToolHandler`` so every sub-agent round lands in
+        # the SAME task bucket. ``None`` → a private in-process ledger (main
+        # agent only; sub-agent rounds then simply are not attributed).
+        task_usage_ledger: "TaskUsageLedger | None" = None,
         # ---- Runtime debug-config reader (forge-config service_launch) ----
         # Optional zero-arg callable (sync or async) returning the per-turn
         # runtime debug flags, e.g. ``{"prompt_debug": bool,
@@ -2190,8 +2283,13 @@ class StreamChatUseCase:
         # one. ``None`` (legacy callers / unit stubs) keeps this a no-op —
         # identical to the pre-override behaviour.
         family_max_tokens_overrides: dict[str, Any] | None = None,
+        # Extra prompt text from the composition root (user extensions):
+        # ``system_suffix`` -> end of the system prompt (cache-stable),
+        # ``context`` -> synthetic user message (per-turn). ``None`` = off.
+        prompt_addenda_provider: PromptAddendaProvider | None = None,
     ) -> None:
         self._conversations = conversations
+        self._prompt_addenda_provider = prompt_addenda_provider
         self._tabs = tabs
         self._llm = llm
         self._tools = tools
@@ -2377,6 +2475,10 @@ class StreamChatUseCase:
         # the ``_budget`` property lazily returns a NullBudgetTracker (disabled).
         self._budget_tracker = budget_tracker
         self._null_budget_tracker: "BudgetTrackerPort | None" = None
+        self._task_ledger: TaskUsageLedger = (
+            task_usage_ledger if task_usage_ledger is not None
+            else TaskUsageLedger()
+        )
         #: Per-conversation "last seen compaction checkpoint signature" (改动:
         #: 平稳期缓存闭环). Maps ``_conv_key(conv)`` → the checkpoint's
         #: ``anchor_index`` observed on the previous round (``None`` when no
@@ -3092,7 +3194,7 @@ class StreamChatUseCase:
         # registry "saw nothing" can be told apart from one where the gateway
         # reported nothing. Paired with ``chat.diag.cache_capability_mark``
         # (emitted by the registry itself when the turn flushes).
-        _log.info(
+        _log.debug(
             "chat.diag.cache_read_signal",
             agent="main",
             round_no=round_no,
@@ -3185,6 +3287,7 @@ class StreamChatUseCase:
         # cards). For ordinary cloud/local turns this is False and round 0 is
         # stamped exactly as before.
         _self_contained = _is_self_contained_agent(request.model_hint)
+        state.round0_started_ms = turn_started_ms
         async for frame in self._abortable_frames(stream_frames, handle):
             if handle.is_set():
                 state.aborted = True
@@ -3244,9 +3347,17 @@ class StreamChatUseCase:
                     allow_round0_truncation_retry
                     and not _self_contained
                     and not state.tc_frames
-                    and bool(frame.payload.get("truncated"))
+                    and _is_length_truncation(frame.payload)
                 ):
                     _usage = frame.payload.get("usage") or {}
+                    # Task ledger: a suppressed truncated attempt still
+                    # consumed its FULL prompt + completion — book it now
+                    # (its completion is ALSO folded into the final round's
+                    # usage below for the legacy turn figure, but the
+                    # ledger records rounds independently, never that sum).
+                    self._record_task_round(
+                        request, _usage if isinstance(_usage, dict) else None
+                    )
                     _completion_tokens = (
                         _usage.get("completion_tokens", 0)
                         if isinstance(_usage, dict)
@@ -3291,7 +3402,7 @@ class StreamChatUseCase:
                 # it now, right before the final END, so the user still learns
                 # the reply was cut off.
                 if (
-                    bool(frame.payload.get("truncated"))
+                    _is_length_truncation(frame.payload)
                     and not state.tc_frames
                     and _defers_length_notice(request.model_hint)
                 ):
@@ -3380,6 +3491,11 @@ class StreamChatUseCase:
                         if not k.startswith("last_round_")
                         and not k.startswith("first_round_")
                     }
+                    # Task ledger: round 0 (single-round turn), raw usage
+                    # BEFORE the truncated-attempt completion fold below.
+                    self._record_task_round(request, dict(_u))
+                    # A turn with no tools: round 0 is the whole turn.
+                    self._log_round0(request, conv, tab, state, tool_calls=())
                     if state.round0_truncated_completion_tokens:
                         # Fold in the completion tokens spent on the
                         # SUPPRESSED round-0 truncated attempt(s) this turn,
@@ -3412,6 +3528,10 @@ class StreamChatUseCase:
                 # published above via ``_publish``).
                 state.had_llm_error = True
                 state.last_error_code = str(frame.payload.get("code") or "unknown")
+                # round 0 failed: its chat.round (no END frame, so nothing else writes it)
+                self._log_round0(
+                    request, conv, tab, state, tool_calls=(), finish="error"
+                )
             elif frame.frame_type in _SUBAGENT_FRAME_TYPES:
                 # V1 parity (useChat.js:62 / 2404): fold the relayed
                 # sub-agent frame into a persistable block so a reload
@@ -3561,12 +3681,25 @@ class StreamChatUseCase:
         yield initial_tc_r0
         state.synth_seq += 1
         extra_initial_tcs: list[StreamFrame] = []
+        _r0_error_logged = False
         try:
             async for tail_frame in stream_frames:
                 if handle.is_set():
                     state.aborted = True
                     state.abort_reason = handle.reason or "user_requested"
                     break
+                if tail_frame.frame_type is StreamFrameType.ERROR and not _r0_error_logged:
+                    # The stream failed AFTER round 0's tool call (the flow below is unchanged:
+                    # the frame is forwarded and the tool call still runs). Round 0 will not
+                    # get its END-frame line, so write it here, with the error as its finish.
+                    _r0_error_logged = True
+                    self._log_round0(
+                        request, conv, tab, state,
+                        tool_calls=[
+                            f.payload for f in state.tc_frames if f.payload is not None
+                        ],
+                        finish="error",
+                    )
                 if tail_frame.frame_type is StreamFrameType.TOOL_CALL:
                     # Batched initial tool calls from the SAME LLM turn ⇒
                     # still agentic round 0.
@@ -3604,6 +3737,17 @@ class StreamChatUseCase:
                     # V1 useChat.js:2351-2356 accumulation parity).
                     _init_u = tail_frame.payload.get("usage")
                     if isinstance(_init_u, dict):
+                        # Task ledger: round 0 of a tool-calling turn (raw,
+                        # before the truncated-attempt completion fold).
+                        self._record_task_round(request, dict(_init_u))
+                        if not _r0_error_logged:  # an error already wrote round 0's line
+                            self._log_round0(
+                                request, conv, tab, state,
+                                tool_calls=[
+                                    f.payload for f in state.tc_frames
+                                    if f.payload is not None
+                                ],
+                            )
                         if state.round0_truncated_completion_tokens:
                             # Fold in tokens spent on SUPPRESSED round-0
                             # truncated attempt(s), exactly once — mirrors
@@ -4375,6 +4519,13 @@ class StreamChatUseCase:
         # leaves every completed tool round on disk (V1 frontend-save parity,
         # done server-side).
         state.turn_persist_baseline = len(conv.messages)
+        # Per-user-task token ledger: resolve (or open) the task this turn
+        # belongs to and stash ``_task_id`` on ``request.extra`` so every
+        # round below + every sub-agent it spawns books into it.
+        self._bind_task(
+            conv=conv, request=request, user_msg=user_msg,
+            started_ms=_turn_started_ms,
+        )
         # Diagnostics: one ``chat.turn.start`` here and exactly one
         # ``chat.turn.end`` on whichever exit path the turn takes (see
         # ``_log_turn_end``). A ``start`` with no ``end`` in the log means the
@@ -4431,9 +4582,21 @@ class StreamChatUseCase:
         #      tool_mode_changed → UI yanked into 模型构建器). Consistent with
         #      the ``_self_contained`` gate at the agentic-loop level.
         #
+        #  (3) The user selected a user-extension mode (Composer "Extension" menu;
+        #      sent as ``active_extensions`` with an empty ``tool_mode``). That is a
+        #      mode the user chose too, exclusive with the built-in ones, so it is
+        #      authoritative as well: e.g. in Qualcomm Skill Manager, asking about "QAIRT
+        #      setup" must not yank the toolbar into 模型构建器 (which would also
+        #      drop the extension's mode on the front end).
+        #
         # Ordinary cloud/local chat with NO active mode is unaffected —
         # auto-detect still runs and can flip the toolbar exactly as before.
-        if requested_tool_mode or _is_self_contained_agent(request.model_hint):
+        _extension_mode_selected = bool((request.extra or {}).get("active_extensions"))
+        if (
+            requested_tool_mode
+            or _extension_mode_selected
+            or _is_self_contained_agent(request.model_hint)
+        ):
             effective_mode = requested_tool_mode
         else:
             effective_mode = self._detect_effective_mode(
@@ -4526,6 +4689,7 @@ class StreamChatUseCase:
                         conv=conv, tab=tab, request=request,
                         round_request_ids=state.round_request_ids,
                         handle=handle,
+                        sent_model_holder=state,
                     )
                     # ``stream_frames`` is an AsyncIterator already drained one
                     # frame ahead by ``_open_initial_stream`` when retry policy is
@@ -6510,7 +6674,7 @@ class StreamChatUseCase:
             return
         ckpt = self._compaction_checkpoints.get(self._conv_key(conv))
         _fht_before = getattr(conv, "full_history_tokens", None)
-        _log.info(
+        _log.debug(
             "chat.diag.full_history_update_in",
             conversation_id=conv.id.value,
             model_id=model_hint,
@@ -6579,7 +6743,7 @@ class StreamChatUseCase:
                         )
                     except Exception:  # noqa: BLE001 — never break persistence
                         pass
-        _log.info(
+        _log.debug(
             "chat.diag.full_history_update_out",
             conversation_id=conv.id.value,
             full_history_after=getattr(conv, "full_history_tokens", None),
@@ -6731,7 +6895,14 @@ class StreamChatUseCase:
             if isinstance(_tp, dict)
             else None
         )
+        _task_summary = await self._collect_task_summary(
+            conv=conv,
+            request=request,
+            turn_usage=turn_usage,
+            turn_started_ms=turn_started_ms,
+        )
         _assistant_meta = _build_assistant_meta(
+            task_summary=_task_summary,
             request_id=_snapshot_request_id,
             ttft_ms=ttft_ms,
             turn_started_ms=turn_started_ms,
@@ -6794,7 +6965,7 @@ class StreamChatUseCase:
             # long compacted history, the badge "compacted" number collapses.
             # Surface the per-round vs the cross-round SUM so we can tell which
             # the model actually received. Remove once root-caused.
-            _log.info(
+            _log.debug(
                 "chat.diag.tail_append_usage",
                 conversation_id=conv.id.value,
                 last_round_usage=dict(last_round_usage),
@@ -6931,6 +7102,9 @@ class StreamChatUseCase:
                 reason="snapshot",
                 request_id=_snapshot_request_id,
                 assistant_message_id=_assistant_msg_id,
+                extra=(
+                    {"task_summary": _task_summary} if _task_summary else None
+                ),
             )
             await self._publish(
                 ChatStreamFrameEvent(
@@ -6944,6 +7118,163 @@ class StreamChatUseCase:
         outcome.assistant_msg = assistant_msg
         outcome.frame_count = frame_count
         outcome.synth_seq = synth_seq
+
+    # ── Per-user-task token ledger ─────────────────────────────────────────────────────
+    @staticmethod
+    def _task_id_of(request: "StreamChatInput") -> str | None:
+        extra = request.extra if isinstance(request.extra, dict) else None
+        tid = extra.get("_task_id") if extra else None
+        return tid if isinstance(tid, str) and tid else None
+
+    def _log_round0(
+        self,
+        request: "StreamChatInput",
+        conv: Any,
+        tab: Any,
+        state: "_TurnBodyState",
+        *,
+        tool_calls: Any,
+        finish: str = "",
+    ) -> None:
+        """The ``chat.round`` line for round 0 (the follow-up rounds log from ``_on_round_end``).
+
+        ``finish`` is empty for a round that ended (derived from its tool calls) and ``error``
+        for one whose stream returned an error frame."""
+        try:
+            started = state.round0_started_ms
+            _box = state.round0_sent_model_box or {}
+            _log_round(
+                round_no=0,
+                model=_box.get("model") or request.model_hint,
+                selected_model=request.model_hint,
+                duration_ms=(
+                    max(0, _now_ms(self._clock) - started) if started is not None else None
+                ),
+                tool_calls=list(tool_calls),
+                finish=finish,
+                conversation_id=conv.id.value,
+                tab_id=tab.id.value,
+            )
+        except Exception:  # noqa: BLE001 - a diagnostic never breaks a turn
+            return
+
+    def _record_task_round(
+        self, request: "StreamChatInput", usage: dict[str, Any] | None
+    ) -> None:
+        """Fold ONE main-agent LLM round's usage into its task (once/round)."""
+        try:
+            self._task_ledger.add_round(
+                self._task_id_of(request), usage, model_id=request.model_hint
+            )
+        except Exception:  # noqa: BLE001 — bookkeeping never breaks a turn
+            pass
+
+    def _bind_task(
+        self,
+        *,
+        conv: Any,
+        request: "StreamChatInput",
+        user_msg: Message,
+        started_ms: int,
+    ) -> None:
+        """Resolve the user task this turn belongs to; stash it on ``extra``.
+
+        * user turn (incl. sub-agent take-over) → a NEW task keyed by the
+          user message id, started now;
+        * headless follow-up → the task that spawned the sub-agent whose
+          SYSTEM_NOTICE triggered it (falls back to the conversation's latest
+          task, else a fresh task).
+        """
+        try:
+            ledger = self._task_ledger
+            task_id: str | None = None
+            if request.headless:
+                for m in reversed(list(conv.messages)[-50:]):
+                    if m.role is not MessageRole.SYSTEM_NOTICE:
+                        continue
+                    src = (m.meta or {}).get(SYSTEM_NOTICE_META_SOURCE_ID)
+                    # ``source_id`` is a sub-agent id OR a background-process id:
+                    # the ledger maps both to the task that started them, so a
+                    # process's completion follow-up is booked to ITS task.
+                    cand = ledger.task_for_subagent(
+                        src if isinstance(src, str) else None
+                    )
+                    if ledger.has_task(cand):
+                        task_id = cand
+                        break
+                # No match (a notice about something started before the ledger
+                # knew it, e.g. across a restart): fall through to a FRESH task
+                # anchored on the notice — never glue it onto an unrelated
+                # (possibly hours-old) task.
+            if task_id is None:
+                task_id = user_msg.id.value
+                ledger.open_task(
+                    task_id,
+                    conversation_id=conv.id.value,
+                    started_ms=started_ms,
+                    model=request.model_hint or None,
+                )
+            if request.extra is None:
+                object.__setattr__(request, "extra", {})
+            if isinstance(request.extra, dict):
+                request.extra["_task_id"] = task_id
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("chat.task_usage.bind_failed", error=str(exc))
+
+    async def _collect_task_summary(
+        self,
+        *,
+        conv: Any,
+        request: "StreamChatInput",
+        turn_usage: dict[str, Any] | None,
+        turn_started_ms: int,
+    ) -> dict[str, Any] | None:
+        """Snapshot of this turn's task: tokens = every LLM round of the main
+        agent + every sub-agent round run FOR THIS TASK (resumed sub-agents
+        contribute only this task's rounds); duration = wall-clock since the
+        user sent the request. Best-effort."""
+        del turn_usage, turn_started_ms
+        now_ms = _now_ms(self._clock)
+        own = self._task_id_of(request)
+        try:
+            self._restamp_absorbed_tasks(conv=conv, own_task=own, now_ms=now_ms)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return self._task_ledger.snapshot(own, now_ms=now_ms)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _restamp_absorbed_tasks(
+        self, *, conv: Any, own_task: str | None, now_ms: int
+    ) -> None:
+        """Refresh OTHER tasks' persisted cards whose sub-agents finished.
+
+        A live turn of task B can absorb the SYSTEM_NOTICE of a sub-agent that
+        belongs to an earlier task A (no headless follow-up then runs for A),
+        which would leave A's card frozen at "running" without that sub-agent's
+        final rounds. Re-stamp A's LAST summary message in place; the caller's
+        ``_save_parent_conv`` upserts it (``meta_json`` is rewritten).
+        """
+        ledger = self._task_ledger
+        msgs = conv.messages
+        seen: set[str] = set()
+        for i in range(len(msgs) - 1, max(-1, len(msgs) - 400), -1):
+            m = msgs[i]
+            ts = (m.meta or {}).get("task_summary") if m.meta else None
+            if not isinstance(ts, dict):
+                continue
+            tid = ts.get("task_id")
+            if not isinstance(tid, str) or tid == own_task or tid in seen:
+                continue
+            seen.add(tid)
+            if ts.get("complete") is not False or not ledger.has_task(tid):
+                continue
+            fresh = ledger.snapshot(tid, now_ms=now_ms)
+            if fresh is None or fresh == ts:
+                continue
+            # Duration becomes "request → last sub-agent finished" (now).
+            msgs[i] = replace(m, meta={**m.meta, "task_summary": fresh})
 
     async def _detect_promote_ready(self, *, conv: Any, joined: str) -> None:
         """Turn-end promote-ready detection → ``conv.detected_model`` (057).
@@ -7486,6 +7817,7 @@ class StreamChatUseCase:
         request: "StreamChatInput",
         round_request_ids: dict[int, str] | None = None,
         handle: StreamAbortHandle | None = None,
+        sent_model_holder: "_TurnBodyState | None" = None,
     ) -> AsyncIterator[StreamFrame]:
         """Yield LLM frames, retrying on prompt-too-long / throttling.
 
@@ -7513,6 +7845,10 @@ class StreamChatUseCase:
                 conv=conv, tab=tab, request=request,
                 compressed_history=_presend,
             )
+            if sent_model_holder is not None:
+                sent_model_holder.round0_sent_model_box = (llm_req.extra or {}).get(
+                    "__sent_model_out__"
+                )
             await self._capture_round_zero_snapshot(
                 conv=conv, request=request, llm_req=llm_req,
                 round_request_ids=round_request_ids,
@@ -7524,6 +7860,7 @@ class StreamChatUseCase:
             conv=conv, tab=tab, request=request,
             round_request_ids=round_request_ids,
             handle=handle,
+            sent_model_holder=sent_model_holder,
         ):
             yield frame
 
@@ -7535,6 +7872,7 @@ class StreamChatUseCase:
         request: "StreamChatInput",
         round_request_ids: dict[int, str] | None = None,
         handle: StreamAbortHandle | None = None,
+        sent_model_holder: "_TurnBodyState | None" = None,
     ) -> AsyncIterator[StreamFrame]:
         """Generator that yields LLM frames after applying retry policy.
 
@@ -7613,6 +7951,11 @@ class StreamChatUseCase:
                 request=request,
                 compressed_history=compressed_history,
             )
+            if sent_model_holder is not None:
+                # the LAST attempt is the one that answered
+                sent_model_holder.round0_sent_model_box = (llm_req.extra or {}).get(
+                    "__sent_model_out__"
+                )
             stream = self._llm.stream(llm_req)
             stream_iter = stream.__aiter__()
             try:
@@ -8330,6 +8673,7 @@ class StreamChatUseCase:
             ckpt = self._compaction_checkpoints.get(self._conv_key(conv))
             if ckpt is not None:
                 messages = self._assemble_history_wire(conv=conv, request=request)
+                history = self._history_messages(conv=conv, request=request)
                 _head = ckpt.compacted_wire
                 _ckpt_head_len = (
                     len(_head)
@@ -8360,6 +8704,17 @@ class StreamChatUseCase:
         # multimodal user shape ``_build_llm_request`` previously
         # constructed inline.
         messages.append(self._resolved_user_turn(request))
+        # Re-send the most recent history images (non-take-over only): this
+        # base wire feeds every follow-up round, the compact_hook re-base and
+        # the round-0 truncation retry, so they keep seeing what round 0 saw.
+        # Runs BEFORE the prefix-block injection so ``_ckpt_head_len`` still
+        # indexes the frozen compacted head, which is never touched.
+        self._attach_history_images(
+            messages,
+            history=history,
+            request=request,
+            start=_ckpt_head_len or 0,
+        )
         # REPAIR (not drop) orphan ``role=tool`` rows here too — this is the
         # base wire the multi-round followup loop GROWS each round and re-feeds
         # to the LLM. If the rebuilt history strands an orphan tool (e.g. an
@@ -8723,6 +9078,11 @@ class StreamChatUseCase:
         extra = dict(request.extra) if request.extra else {}
         if extra_overrides:
             extra.update(extra_overrides)
+        # A fresh box per request: the transport writes the model it actually sent into it
+        # (``llm_stream`` / ``local_model_stream``), and ``chat.round`` reads it back. Per
+        # request, not on ``self``: this use case is shared by every tab. A ``__`` key never
+        # reaches the wire.
+        extra["__sent_model_out__"] = {}
 
         # R12 dealign: resolve a selected code persona (id → prompt +
         # display name + groups) into ``extra`` BEFORE tool schemas are
@@ -8887,7 +9247,23 @@ class StreamChatUseCase:
                 count=len(request.user_message.media_refs),
             )
 
+        # A caller-supplied override (take-over wire, follow-up send wire,
+        # round-0 truncation retry) was built by ``_build_base_wire_messages``
+        # and already carries any history images — only a wire assembled HERE
+        # gets them attached below.
+        _messages_preset = "messages" in extra
         self._assemble_multimodal_messages(extra=extra, history=history)
+        # History images this model already accepted (empty for local /
+        # self-contained models or when replay is disabled). Non-empty forces
+        # the explicit ``extra["messages"]`` wire below: the adapter's flat
+        # ``request.history`` fallback can only send plain text.
+        _replay_refs = (
+            frozenset()
+            if _messages_preset
+            else self._history_image_refs_for_replay(
+                history=history, request=request
+            )
+        )
 
         # P11 — the take-over wire is now constructed ONCE in :meth:`_run`
         # right after :meth:`_maybe_load_subagent_takeover` returns
@@ -8946,7 +9322,9 @@ class StreamChatUseCase:
             and self._compaction_checkpoints.get(self._conv_key(conv)) is not None
         )
         if "messages" not in extra and (
-            _has_checkpoint or any(getattr(m, "tool_calls", None) for m in history)
+            _has_checkpoint
+            or bool(_replay_refs)
+            or any(getattr(m, "tool_calls", None) for m in history)
         ):
             _r0_head_len: int | None = None
             if _has_checkpoint:
@@ -8965,6 +9343,15 @@ class StreamChatUseCase:
                     "content": getattr(request.user_message, "text", "") or "",
                 }
             )
+            # Before the prefix injection, so ``_r0_head_len`` still indexes
+            # the frozen compacted head (never touched).
+            self._attach_history_images(
+                rebuilt,
+                history=history,
+                request=request,
+                start=_r0_head_len or 0,
+                eligible_refs=_replay_refs,
+            )
             if _has_checkpoint:
                 self._inject_compaction_prefix_blocks(
                     rebuilt, conv=conv, head_len=_r0_head_len,
@@ -8974,6 +9361,17 @@ class StreamChatUseCase:
                     ),
                 )
             extra["messages"] = rebuilt
+        elif not _messages_preset and _replay_refs:
+            # Multimodal current turn: ``_assemble_multimodal_messages``
+            # rebuilt the full history + this turn's vision blocks.
+            _mm = extra.get("messages")
+            if isinstance(_mm, list):
+                self._attach_history_images(
+                    _mm,
+                    history=history,
+                    request=request,
+                    eligible_refs=_replay_refs,
+                )
 
         # Single choke point: if ANY branch above assembled an
         # ``extra["messages"]`` override (take-over wire / multimodal /
@@ -9201,6 +9599,83 @@ class StreamChatUseCase:
             _log.warning("chat.cloud_image_cfg_failed", error=str(exc))
             return ("webp", 50)
 
+    #: ``request.extra`` key holding this turn's history-image replay cache
+    #: (original row text -> resolved vision blocks): reused across agentic
+    #: rounds (files are read + encoded once per turn) and used to revert a
+    #: compaction input to plain text. ``__``-prefixed: the transport never
+    #: forwards it to the wire.
+    _HISTORY_IMAGE_REPLAY_KEY = "__history_image_replay__"
+
+    def _history_image_refs_for_replay(
+        self, *, history: tuple[Any, ...], request: StreamChatInput
+    ) -> frozenset[str]:
+        """Past image refs eligible for re-sending to this turn's model.
+
+        Empty when replay is disabled, no image store is wired, or the model
+        is local (on-device vision support / decoder formats differ) or a
+        self-contained ``query::`` agent (own adapter, ignores the wire).
+        Otherwise the refs whose answering assistant message was produced by
+        this SAME model (see :func:`collect_replayable_image_refs`).
+        """
+        if _HISTORY_IMAGE_REPLAY_MAX_IMAGES <= 0 or self._image_upload_store is None:
+            return frozenset()
+        model = request.model_hint
+        if (
+            not model
+            or _is_local_model_hint(model)
+            or _is_self_contained_agent(model)
+        ):
+            return frozenset()
+        return _collect_replayable_image_refs(history, model_id=model)
+
+    def _attach_history_images(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        history: tuple[Any, ...],
+        request: StreamChatInput,
+        start: int = 0,
+        eligible_refs: frozenset[str] | None = None,
+    ) -> int:
+        """Re-attach the most recent history images to ``messages`` in place.
+
+        ``messages`` must end with the current user turn (never touched);
+        ``start`` skips a compaction checkpoint's frozen head. Resolved
+        blocks are cached on ``request.extra`` (:attr:`_HISTORY_IMAGE_REPLAY_KEY`)
+        so later rounds reuse them and compaction can revert them. Never
+        raises.
+        """
+        refs = (
+            eligible_refs
+            if eligible_refs is not None
+            else self._history_image_refs_for_replay(
+                history=history, request=request
+            )
+        )
+        if not refs:
+            return 0
+        try:
+            if request.extra is None:
+                object.__setattr__(request, "extra", {})
+            cache = request.extra.setdefault(self._HISTORY_IMAGE_REPLAY_KEY, {})
+            fmt, quality = self._cloud_image_cfg()
+            attached = _attach_history_image_blocks(
+                messages,
+                store=self._image_upload_store,
+                eligible_refs=refs,
+                max_images=_HISTORY_IMAGE_REPLAY_MAX_IMAGES,
+                start=start,
+                cloud_format=fmt,
+                cloud_quality=quality,
+                cache=cache if isinstance(cache, dict) else None,
+            )
+        except Exception as exc:  # noqa: BLE001 — never break a turn on replay
+            _log.warning("chat.history_image_replay_failed", error=str(exc))
+            return 0
+        if attached:
+            _log.debug("chat.history_image_replay", images=attached)
+        return attached
+
     def _collect_tool_schemas(
         self,
         extra: dict[str, Any],
@@ -9339,6 +9814,12 @@ class StreamChatUseCase:
                     base = _apply_cloud_tool_description_overrides(base, _overrides)
 
         if base:
+            try:
+                from qai.platform.process.git_shell import apply_exec_hint
+
+                base = apply_exec_hint(base, is_local=is_local)
+            except Exception:  # noqa: BLE001 — a hint must never break a turn
+                pass
             extra["tools_schemas"] = base
 
     async def _resolve_code_persona(self, extra: dict[str, Any]) -> None:
@@ -9559,7 +10040,7 @@ class StreamChatUseCase:
             extra[MEMORY_BLOCK_EXTRA_KEY] = block
         if identity and PERSONA_IDENTITY_EXTRA_KEY not in extra:
             extra[PERSONA_IDENTITY_EXTRA_KEY] = identity
-        _log.info(
+        _log.debug(
             "chat.persona_memory.resolved",
             soul_user_block=bool(block),
             block_chars=len(block) if block else 0,
@@ -9634,7 +10115,53 @@ class StreamChatUseCase:
         """
         if "system_prompt" in extra:
             return
+        self._build_system_prompt(extra=extra, request=request)
+        self._apply_prompt_addenda(extra=extra)
 
+    def _apply_prompt_addenda(self, *, extra: dict[str, Any]) -> None:
+        """Add the composition root's prompt addenda (user extensions).
+
+        ``system_suffix`` is appended to the system prompt (it only changes
+        when extensions change, so the cached prefix stays valid turn to
+        turn). ``context`` goes through the ``_skill_instructions`` side
+        channel: a synthetic user message just before the real one, keeping
+        the system prompt byte-stable while the user toggles an entry. Runs
+        once per user turn (the built prompt is persisted for follow-up
+        rounds). Best-effort: a failing provider never breaks the turn.
+        """
+        if self._prompt_addenda_provider is None:
+            return
+        raw = extra.get("active_extensions")
+        selected = (
+            frozenset(n for n in raw if isinstance(n, str) and n)
+            if isinstance(raw, (list, tuple, set, frozenset))
+            else frozenset()
+        )
+        try:
+            addenda = self._prompt_addenda_provider(selected)
+        except Exception as exc:  # noqa: BLE001 - optional contribution
+            _log.warning("chat.prompt_addenda_failed", error=str(exc))
+            return
+        suffix = addenda.system_suffix.strip()
+        if suffix:
+            base = extra.get("system_prompt")
+            extra["system_prompt"] = (
+                f"{base}\n\n{suffix}" if isinstance(base, str) and base.strip() else suffix
+            )
+        context = addenda.context.strip()
+        if context:
+            prior = extra.get("_skill_instructions")
+            extra["_skill_instructions"] = (
+                f"{prior}\n\n{context}" if isinstance(prior, str) and prior.strip() else context
+            )
+
+    def _build_system_prompt(
+        self,
+        *,
+        extra: dict[str, Any],
+        request: "StreamChatInput",
+    ) -> None:
+        """The local / cloud system prompt (see :meth:`_apply_system_prompt`)."""
         # ── V1 parity: local vs cloud dispatch (chat_handler.py:400) ──
         if _is_local_model_hint(request.model_hint):
             local_prompt = self._build_local_system_prompt(
@@ -10651,6 +11178,15 @@ class StreamChatUseCase:
             if live_wire is not None
             else self._assemble_history_wire(conv=conv, request=request)
         )
+        # Replayed history images (``_attach_history_images``) go back to
+        # their markdown text: the compressor keeps recent turns verbatim in
+        # the persisted ``compacted_wire``, which must never hold data URLs
+        # (they would also be re-sent from the head forever, past the budget).
+        if live_wire is not None:
+            assembled = _revert_history_image_blocks(
+                assembled,
+                (request.extra or {}).get(self._HISTORY_IMAGE_REPLAY_KEY),
+            )
         if len(assembled) <= _COMPRESS_PRESERVE_TAIL:
             return False
 
@@ -10783,7 +11319,7 @@ class StreamChatUseCase:
             # BACKWARDS once the first post-compact turn landed.
             wire_anchor_index=anchor_index,
         )
-        _log.info(
+        _log.debug(
             "chat.compaction.overhead_estimate",
             conversation_id=getattr(
                 getattr(conv, "id", None), "value", None,
@@ -12249,6 +12785,8 @@ class StreamChatUseCase:
         # kernel is currently opening (set in ``on_round_open``); the emitter
         # stamps the round's frames with it.
         _round_rid: str | None = None
+        # Wall-clock start of the round the kernel just opened, for the ``chat.round`` line.
+        _round_started_ms: int | None = None
         _no_progress_text: str | None = None
         # Set when the model still answered with nothing after the one-shot
         # empty-completion retry: the turn ends with a visible notice instead
@@ -12265,186 +12803,120 @@ class StreamChatUseCase:
         # up after the turn releases the tab).
         _pending_integration_count: int = 0
         _pending_integration_limited: bool = False
+        # How many times THIS turn already asked the model to wait for a
+        # still-running sub-agent instead of closing (bounded, see
+        # ``MAX_UNSETTLED_REMINDERS``).
+        _unsettled_reminders: int = 0
+        def _record_integrated_notices(
+            round_no: int, keys: tuple[str, ...], *, path: str,
+        ) -> None:
+            """ACK + chip-track notices that just landed on a built wire.
 
-        async def _integrate_pending_notices(
-            round_no: int,
-        ) -> list[dict[str, Any]] | None:
-            """Fold newly-landed SYSTEM_NOTICE rows onto this turn's wire.
-
-            Returns the wire to reopen a round with (this turn's wire plus
-            one folded notice entry per pending key), or ``None`` to let
-            the turn close.
-
-            Why this exists: a SYSTEM_NOTICE that lands while a turn is
-            running used to be left entirely to the coordinator, which
-            fires ONE headless follow-up per notice once the tab goes
-            idle.  A batch of sub-agents finishing together therefore
-            produced 3-4 consecutive follow-up turns, each re-summarising
-            what the previous one had just said.  Folding them into the
-            LIVE turn makes the whole batch one integrated answer.
-
-            The fold shape is deliberately IDENTICAL to the one
-            :func:`rebuild_history_wire_messages` produces for a
-            ``role=system_notice`` row (``role:user`` +
-            :data:`SYSTEM_NOTICE_WIRE_PREFIX`), so the model sees the same
-            bytes whether a notice arrives mid-turn or is replayed from
-            history on a later turn.
-
-            Keys are acked as they are folded: they are on THIS wire, so
-            the model reads them this turn and the post-turn headless
-            drain must not re-summarise them.  Appending to
-            ``wire_messages`` is safe — it is the loop's own send-wire
-            truth, never ``conv.messages`` (durable UI history untouched).
-
-            Best-effort throughout: no coordinator wired, a snapshot
-            failure, a drain already running, or notice rows we cannot
-            read back all mean "let the turn close" — the notices stay
-            pending and the coordinator handles them as it did before.
+            Called only once the folded message is on a request (round-open)
+            or on the retry wire (round-end): same keys, same moment, so the
+            "integrated N notices" chip can never claim a notice the model
+            did not actually receive.
             """
-            nonlocal _pending_integration_count, _pending_integration_limited
+            nonlocal _pending_integration_count
             coord = self._agent_session_coordinator
-            if coord is None:
-                return None
-            try:
-                snap = coord.snapshot(tab.id)
-            except Exception as exc:  # noqa: BLE001 — never break a turn
-                _log.warning(
-                    "chat.coord.pending_snapshot_failed",
-                    tab_id=str(tab.id),
-                    error=type(exc).__name__,
-                    error_msg=str(exc),
-                )
-                return None
-            if not snap.has_pending:
-                return None
-            # A headless drain already owns these keys — it rebuilds its own
-            # wire from the live conversation, so folding them here too would
-            # double-summarise the same rows.
-            if snap.is_headless_running:
-                return None
-            if _pending_integration_count >= _MAX_PENDING_INTEGRATION:
-                _pending_integration_limited = True
-                _log.warning(
-                    "coord.pending_integration.limit_reached",
-                    tab_id=str(tab.id),
-                    conversation_id=conv.id.value,
-                    round_no=round_no,
-                    integrations=_pending_integration_count,
-                    limit=_MAX_PENDING_INTEGRATION,
-                    pending_count=len(snap.pending_keys),
-                    pending_keys=list(snap.pending_keys),
-                )
-                return None
-            # The rows must be readable before we can fold their text in.
-            settled, flushed = await coord.settle_pending(
-                tab.id, _PENDING_SETTLE_TIMEOUT_MS
-            )
-            if not settled:
-                # Partial flush: fold nothing and ack nothing. The un-acked
-                # keys go to the post-turn headless drain, which rebuilds its
-                # wire after the write lands.
-                return None
-            wanted = set(snap.pending_keys)
-            try:
-                snapshot_conv = await self._conversations.find(conv.id)
-            except Exception as exc:  # noqa: BLE001 — never break a turn
-                _log.warning(
-                    "chat.coord.pending_notice_lookup_failed",
-                    tab_id=str(tab.id),
-                    error=type(exc).__name__,
-                    error_msg=str(exc),
-                )
-                return None
-            if snapshot_conv is None:
-                return None
-            folded: list[dict[str, Any]] = []
-            folded_keys: list[str] = []
-            #: ``(source_id, body)`` per readable notice, in transcript order.
-            _bodies: list[tuple[str, str]] = []
-            for _m in snapshot_conv.messages:
-                if _m.role is not MessageRole.SYSTEM_NOTICE:
-                    continue
-                _meta = _m.meta if isinstance(_m.meta, dict) else None
-                if _meta is None:
-                    continue
-                _key = _meta.get(SYSTEM_NOTICE_META_DEDUP_KEY)
-                if not isinstance(_key, str) or _key not in wanted:
-                    continue
-                _text = getattr(getattr(_m, "content", None), "text", "") or ""
-                if not _text:
-                    continue
-                _src = _meta.get(SYSTEM_NOTICE_META_SOURCE_ID)
-                _bodies.append(
-                    (_src if isinstance(_src, str) else "", _text)
-                )
-                folded_keys.append(_key)
-            if not _bodies:
-                # Pending keys with no readable row (a producer that notified
-                # before persisting): nothing to fold, nothing to ack.
-                return None
-            # ONE wire message for the whole batch.  One message PER notice
-            # (the previous shape) left several adjacent user rows the model
-            # had to attribute by position: when two tasks settle in the same
-            # window it could credit task A's output to task B.  A single
-            # envelope with an explicit per-source header makes the mapping
-            # textual, which is how the reference design carries concurrent
-            # results too (one batched message, one header per job).
-            #
-            # Each body is inserted VERBATIM — no re-wrap, no truncation, no
-            # added commentary.  A background result must read exactly like the
-            # same work's foreground result; only the batch header (which task
-            # this is) is added, because with several results in one message
-            # that header is what makes attribution possible at all.
-            if len(_bodies) == 1:
-                _batch_text = _bodies[0][1]
-            else:
-                _parts: list[str] = [
-                    f"{len(_bodies)} background tasks have completed."
-                    f" Resume your work using the results below."
-                ]
-                for _src, _body in _bodies:
-                    _parts.append(
-                        f"\u2500\u2500 {_src} \u2500\u2500\n{_body}"
-                        if _src
-                        else _body
-                    )
-                _batch_text = "\n".join(_parts)
-            folded.append(
-                {
-                    "role": "user",
-                    "content": f"{_SYSTEM_NOTICE_WIRE_PREFIX}{_batch_text}",
-                }
-            )
-            for _key in folded_keys:
+            if coord is None or not keys:
+                return
+            for _key in keys:
                 coord.ack(tab_id=tab.id, dedup_key=_key)
+                # The model now holds this sub-agent's result: record it so a
+                # later ``wait_any`` never hands the same result back again.
+                _parts = _key.split(":")
+                if (
+                    len(_parts) >= 3
+                    and _parts[0] == "subagent"
+                    and self._sub_agent_bridge is not None
+                ):
+                    with contextlib.suppress(Exception):
+                        self._sub_agent_bridge.mark_delivered(_parts[1])
             # §N.53 — remember WHICH notices this turn digested, so the
             # finalised assistant message can carry them in
             # ``meta["integrated_notice_ids"]`` and the UI can show the
-            # "integrated N background notices" chip.  Recorded right beside
-            # the ``ack`` (same keys, same moment) so the chip can never claim
-            # a notice the turn did not actually fold in.
+            # "integrated N background notices" chip.
             if cache_signal_state is not None:
-                cache_signal_state.pending_integration_keys_this_turn.update(
-                    folded_keys
-                )
+                cache_signal_state.pending_integration_keys_this_turn.update(keys)
             _pending_integration_count += 1
             _log.info(
                 "pending.wire_injection.count",
                 tab_id=str(tab.id),
                 conversation_id=conv.id.value,
                 round_no=round_no,
+                path=path,
                 # Count of NOTICES digested, not wire messages appended: the
                 # batch fold emits exactly one message for any number of
                 # notices, and this key's long-standing meaning (used when
                 # reading production logs) is "how many completions did this
                 # turn take in".
-                notice_count_injected=len(_bodies),
-                wire_messages_appended=len(folded),
-                notice_keys=folded_keys,
+                notice_count_injected=len(keys),
+                wire_messages_appended=1,
+                notice_keys=list(keys),
                 integration_attempt=_pending_integration_count,
-                flushed_futures=flushed,
             )
-            return list(wire_messages) + folded
+
+        async def _fold_pending_notices(
+            round_no: int,
+        ) -> "_NoticeFold | None":
+            """Read + batch the pending notices (no ACK), honouring the cap."""
+            nonlocal _pending_integration_limited
+            coord = self._agent_session_coordinator
+            if coord is None:
+                return None
+            if _pending_integration_count >= _MAX_PENDING_INTEGRATION:
+                try:
+                    _snap = coord.snapshot(tab.id)
+                except Exception:  # noqa: BLE001 — never break a turn
+                    return None
+                if _snap.has_pending and not _snap.is_headless_running:
+                    _pending_integration_limited = True
+                    _log.warning(
+                        "coord.pending_integration.limit_reached",
+                        tab_id=str(tab.id),
+                        conversation_id=conv.id.value,
+                        round_no=round_no,
+                        integrations=_pending_integration_count,
+                        limit=_MAX_PENDING_INTEGRATION,
+                        pending_count=len(_snap.pending_keys),
+                        pending_keys=list(_snap.pending_keys),
+                    )
+                return None
+            return await _fold_pending_notices_fn(
+                coordinator=coord,
+                conversations=self._conversations,
+                tab_id=tab.id,
+                conversation_id=conv.id,
+                settle_timeout_ms=_PENDING_SETTLE_TIMEOUT_MS,
+                prefix=_SYSTEM_NOTICE_WIRE_PREFIX,
+            )
+
+        async def _integrate_pending_notices(
+            round_no: int,
+        ) -> list[dict[str, Any]] | None:
+            """Round-END fold: the retry wire that reopens the closing round.
+
+            Fallback seam for a notice that lands while the model is writing
+            its final answer (the round-OPEN seam in ``_on_round_open`` picks
+            up every notice that landed during a tool round). Returns the wire
+            to reopen a round with (this turn's wire plus the ONE folded notice
+            row), or ``None`` to let the turn close.
+
+            The fold shape is the one :func:`rebuild_history_wire_messages`
+            produces for a ``role=system_notice`` row (``role:user`` +
+            :data:`SYSTEM_NOTICE_WIRE_PREFIX`), so the model sees the same
+            bytes whether a notice arrives mid-turn or is replayed later.
+            """
+            fold = await _fold_pending_notices(round_no)
+            if fold is None:
+                return None
+            retry_wire = list(wire_messages)
+            notice_row = fold.wire_message()
+            retry_wire.append(notice_row)
+            # The retry wire is built: the model WILL see these keys.
+            _record_integrated_notices(round_no, fold.keys, path="round_end_retry")
+            return retry_wire
 
         # ── Mid-turn user injection seam (V2 enhancement) ─────────────────
         # ``_inject_hook`` runs inside the kernel's inter-round gap (after the
@@ -12600,7 +13072,11 @@ class StreamChatUseCase:
             if _did_compact:
                 # The checkpoint's ``compacted_wire`` now contains every PRIOR
                 # in-flight round — clear ``completed_rounds`` so the rebuild
-                # below does NOT replay them on top (duplication trap).
+                # below does NOT replay them on top (duplication trap). The
+                # mid-turn user rows (notices / injections) were on the
+                # compressed live wire too, and the compressor keeps them
+                # inside the current turn (``MID_TURN_USER_META_KEY``), so the
+                # head already carries them in the order the model saw.
                 completed_rounds.clear()
             # The synthetic-retry override is swapped in by ``on_round_end``
             # (it sets ``compressed_history_override``); rebuild when either it
@@ -12624,9 +13100,14 @@ class StreamChatUseCase:
                     # ends on ``role:user``/``role:tool`` instead of being
                     # pushed to the very end (Anthropic 400: a wire that does
                     # not end on user/tool).
+                    # A mid-turn user row (injection / folded notice) is NOT
+                    # the turn's anchor: skip it so the blocks land before the
+                    # REAL user prompt, not between two rows of the same turn.
                     _mid_head_len: int | None = len(base_wire)
                     for _i in range(len(base_wire) - 1, -1, -1):
-                        if base_wire[_i].get("role") == "user":
+                        if base_wire[_i].get("role") == "user" and not (
+                            _is_mid_turn_user_row(base_wire[_i])
+                        ):
                             _mid_head_len = _i
                             break
                 else:
@@ -12681,8 +13162,26 @@ class StreamChatUseCase:
         async def _on_round_open(
             round_no: int, send_wire: list[dict[str, Any]]
         ) -> None:
-            nonlocal _round_rid
+            nonlocal _round_rid, _round_started_ms
             _round_rid = None
+            _round_started_ms = _now_ms(self._clock)
+            # ── Round-OPEN notice fold (sub-agent / bg-job results) ─────────
+            # A background result that settled DURING the previous tool round
+            # is folded into THIS round's request, so the model can act on it
+            # right away (e.g. fix what a test sub-agent found) instead of only
+            # when it next stops calling tools. The row goes onto BOTH the
+            # exact send copy and the growing ``wire_messages`` (later rounds
+            # keep it), AFTER the kernel's user-injection drain so a user's own
+            # text stays ahead of system-generated notices. ACK waits until the
+            # request below is built: a raise in between leaves the keys
+            # pending for the coordinator's headless drain, never lost. (A
+            # round the round-END fold reopened finds nothing new here: that
+            # fold already ACKed what it put on the retry wire.)
+            _round_notice = await _fold_pending_notices(round_no)
+            if _round_notice is not None:
+                _notice_row = _round_notice.wire_message()
+                wire_messages.append(_notice_row)
+                send_wire = [*send_wire, _strip_mid_turn_markers([_notice_row])[0]]
             # ── Old-tool-output aging (prune) ─────────────────────────────────
             # ``send_wire`` is the kernel's ``build_send_wire`` output — a FRESH
             # per-round list of the bytes about to be sent (NOT the growing
@@ -12831,6 +13330,11 @@ class StreamChatUseCase:
                 compressed_history=compressed_history_override,
             )
             _round_req["req"] = llm_req
+            if _round_notice is not None:
+                # The request carrying the notice exists: ACK + chip-track.
+                _record_integrated_notices(
+                    round_no, _round_notice.keys, path="round_open",
+                )
             if round_request_ids is None:
                 return
             _round_rid = await self._save_round_snapshot(
@@ -13000,7 +13504,33 @@ class StreamChatUseCase:
             nonlocal _budget_exceeded
             nonlocal _budget_used_at_stop, _budget_max_at_stop
             nonlocal _budget_local_hinted
-            nonlocal _pending_integration_count
+            nonlocal _pending_integration_count, _unsettled_reminders
+            # One line per round: what the model asked for and how long the round took. The
+            # per-round token bookkeeping below is DEBUG; the totals live in the database and
+            # on ``chat.turn.end``.
+            _sent = ((_round_req.get("req") or None) and (_round_req["req"].extra or {})) or {}
+            _log_round(
+                round_no=round_no,
+                model=(_sent.get("__sent_model_out__") or {}).get("model") or request.model_hint,
+                selected_model=request.model_hint,
+                duration_ms=(
+                    max(0, _now_ms(self._clock) - _round_started_ms)
+                    if _round_started_ms is not None
+                    else None
+                ),
+                tool_calls=tool_calls,
+                finish=(
+                    "length"
+                    if _is_length_truncation(end_payload)
+                    else (
+                        "interrupted"
+                        if (end_payload or {}).get("truncated")
+                        else ("tool_calls" if tool_calls else "stop")
+                    )
+                ),
+                conversation_id=conv.id.value,
+                tab_id=tab.id.value,
+            )
             # DIAG (Problem B — turn_usage prompt_tokens explodes to ~10M):
             # ``_accumulate_usage`` SUMs every integer usage key — including
             # ``prompt_tokens`` / ``total_tokens`` — across every agentic round.
@@ -13045,13 +13575,19 @@ class StreamChatUseCase:
             _before_tt = int(usage_accumulator.get("total_tokens", 0) or 0)
             # Accumulate this round's usage into the running turn total.
             self._accumulate_usage(usage_accumulator, _round_usage_in)
+            # Task ledger: follow-up round N (fires exactly once per ended
+            # round — retries / re-opened integration rounds included).
+            self._record_task_round(
+                request,
+                _round_usage_in if isinstance(_round_usage_in, dict) else None,
+            )
             try:
                 _delta_pt = 0
                 _delta_tt = 0
                 if isinstance(_round_usage_in, dict):
                     _delta_pt = int(_round_usage_in.get("prompt_tokens") or 0)
                     _delta_tt = int(_round_usage_in.get("total_tokens") or 0)
-                _log.info(
+                _log.debug(
                     "chat.diag.turn_usage_fold",
                     round_no=round_no,
                     is_anthropic=_is_anthropic_family(request.model_hint or ""),
@@ -13176,8 +13712,11 @@ class StreamChatUseCase:
             # answer. Instead of ending the turn, reopen one more round
             # with the partial answer + a continuation nudge, bounded by
             # ``_MAX_CONSECUTIVE_TRUNCATION_RETRIES`` so a model that keeps
-            # re-hitting the ceiling cannot loop forever.
-            if end_payload.get("truncated") and not has_pending:
+            # re-hitting the ceiling cannot loop forever. A ``truncated`` END
+            # whose ``truncation_cause`` is a transport interruption (see
+            # ``_is_length_truncation``) is NOT a length cap and does not
+            # auto-continue.
+            if _is_length_truncation(end_payload) and not has_pending:
                 _consecutive_length_retries += 1
                 if (
                     _consecutive_length_retries > _MAX_CONSECUTIVE_TRUNCATION_RETRIES
@@ -13293,6 +13832,27 @@ class StreamChatUseCase:
                         "可能是上下文不完整导致；请重述需求或换个说法让我重试。)_"
                     )
                     return RoundEndDecision(stop=True, final_text="")
+                _mid_turn_compacts = (
+                    self._compaction_engine.get_consecutive_mid_turn_compacts(
+                        self._conv_key(conv),
+                    )
+                    if self._compaction_engine is not None
+                    else 0
+                )
+                if _mid_turn_compacts >= _COMPACTION_THRASH_LIMIT:
+                    _log.warning(
+                        "chat.followup_compaction_thrash_break",
+                        round_no=round_no,
+                        mid_turn_compactions=_mid_turn_compacts,
+                        limit=_COMPACTION_THRASH_LIMIT,
+                        request_id=getattr(request, "request_id", None),
+                    )
+                    _no_progress_text = (
+                        f"\n\n_(本轮上下文已反复压缩 {_mid_turn_compacts} 次仍未完成，"
+                        "已自动结束，以免继续消耗额度。建议把任务拆成几步分别发送，"
+                        "或减小工具返回的数据量后新开对话重试。)_"
+                    )
+                    return RoundEndDecision(stop=True, final_text="")
                 return RoundEndDecision()
             # ── Turn-internal SYSTEM_NOTICE integration (§A3) ─────────────
             # No tool calls and no retry: the model is DONE talking, so this
@@ -13302,6 +13862,53 @@ class StreamChatUseCase:
             # more round with THIS wire, without executing tool calls" — with
             # the folded notices appended, so the model integrates the whole
             # batch into the answer it is already writing.
+            # A sub-agent this conversation started is still queued/running:
+            # its result usually decides what the answer (and the next edit)
+            # should be, so closing now would report on work that has not been
+            # judged yet. Ask the model to wait for it. Checked BEFORE the
+            # notice fold: a still-running sub-agent has no notice yet.
+            _unsettled_sa = _unsettled_subagents(
+                self._sub_agent_bridge, conv.id.value,
+            )
+            # Ones the model ALREADY waited on this turn and that were still
+            # running when the budget ran out: asking for yet another wait would
+            # contradict the ``wait`` result it just read ("end your turn") and
+            # only burn another budget. Those are let through; the turn-end fold
+            # and the post-turn drain deliver them when they finish.
+            _waited_sa = _already_waited_subagents(tool_results, _unsettled_sa)
+            _running_sa = [s for s in _unsettled_sa if s not in _waited_sa]
+            if _unsettled_sa and not _running_sa:
+                _log.info(
+                    "chat.unsettled_subagents.released",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                    round_no=round_no,
+                    subagent_ids=_unsettled_sa,
+                )
+            if (
+                _running_sa
+                and _unsettled_reminders < _MAX_UNSETTLED_REMINDERS
+                and not handle.is_set()
+            ):
+                _unsettled_reminders += 1
+                _log.info(
+                    "chat.unsettled_subagents.remind",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                    round_no=round_no,
+                    subagent_ids=_running_sa,
+                    attempt=_unsettled_reminders,
+                    limit=_MAX_UNSETTLED_REMINDERS,
+                )
+                _remind_wire = list(wire_messages)
+                if round_text.strip():
+                    _remind_wire.append({"role": "assistant", "content": round_text})
+                _remind_wire.append(
+                    _mark_mid_turn_user_row(
+                        {"role": "user", "content": _render_unsettled_reminder(_running_sa)}
+                    )
+                )
+                return RoundEndDecision(retry=True, retry_wire=_remind_wire)
             _notice_wire = await _integrate_pending_notices(round_no)
             if _notice_wire is not None:
                 return RoundEndDecision(retry=True, retry_wire=_notice_wire)
@@ -13601,6 +14208,26 @@ class StreamChatUseCase:
                 # every-4th-round compaction and the per-round tool-output
                 # aging) are what cover this case instead. Give the user an
                 # ACTIONABLE next step rather than a bare failure.
+                #
+                # The round whose stream returned this error never reaches
+                # ``_on_round_end`` (no END frame), so its ``chat.round`` is written here.
+                _failed_sent = (
+                    (_round_req["req"].extra or {}) if _round_req.get("req") else {}
+                )
+                _log_round(
+                    round_no=kev.round_no,
+                    model=(_failed_sent.get("__sent_model_out__") or {}).get("model")
+                    or request.model_hint,
+                    selected_model=request.model_hint,
+                    duration_ms=(
+                        max(0, _now_ms(self._clock) - _round_started_ms)
+                        if _round_started_ms is not None
+                        else None
+                    ),
+                    finish="error",
+                    conversation_id=conv.id.value,
+                    tab_id=tab.id.value,
+                )
                 if (
                     kev.frame is not None
                     and kev.frame.payload.get("code") == "prompt_too_long"
@@ -13762,7 +14389,7 @@ class StreamChatUseCase:
                     # wire size for anthropic (e.g. ~135K, NOT millions). If
                     # ``final_prompt`` still balloons into the millions the fix
                     # did not take; if it tracks the last round it is working.
-                    _log.info(
+                    _log.debug(
                         "chat.diag.turn_usage_finalized",
                         is_anthropic=_is_anthropic_family(
                             request.model_hint or ""
@@ -14620,7 +15247,19 @@ class StreamChatUseCase:
             if not gather_task.done():
                 gather_task.cancel()
                 try:
-                    await gather_task
+                    # Bounded: a tool that ignores the cancel must not wedge
+                    # Stop. ``shield`` keeps the timeout from re-cancelling
+                    # the gather task; it keeps unwinding on its own.
+                    await asyncio.wait_for(
+                        asyncio.shield(gather_task),
+                        timeout=_PARALLEL_CANCEL_GRACE_S,
+                    )
+                except TimeoutError:
+                    _log.warning(
+                        "chat.parallel_tools_cancel_timeout",
+                        grace_s=_PARALLEL_CANCEL_GRACE_S,
+                        calls=n,
+                    )
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
 
@@ -14722,6 +15361,13 @@ class StreamChatUseCase:
                 return
             args = tc_frame.payload.get("arguments") or {}
             if not isinstance(args, dict):
+                # e.g. the model emitted arguments that are not a JSON object:
+                # the spawn preflight then refuses the empty task - say why.
+                _log.warning(
+                    "subagent.spawn.arguments_not_object",
+                    conversation_id=conv.id.value,
+                    arguments_type=type(args).__name__,
+                )
                 args = {}
             spawn_request, extra = self._build_spawn_request_from_tool_call(
                 args=args,
@@ -14735,6 +15381,11 @@ class StreamChatUseCase:
                 total_agents=total,
                 model_hint=request.model_hint,
             )
+            # Per-user-task token ledger: the sub-agent (and any nested
+            # child it spawns) books every round into THIS task.
+            _tid = self._task_id_of(request)
+            if _tid is not None:
+                extra["task_id"] = _tid
             try:
                 sub_handle = await self._sub_agent_bridge.spawn(
                     conv_id=conv.id.value,
@@ -14805,7 +15456,12 @@ class StreamChatUseCase:
                 tc_frame=tc_frame,
                 tool_results=tool_results,
                 seq=seq,
-                text=self._render_spawn_ack(sub_handle),
+                text=self._render_spawn_ack(
+                    sub_handle,
+                    hint=_explore_needs_runtime_hint(
+                        spawn_request.agent_type, spawn_request.prompt,
+                    ),
+                ),
                 ok=True,
             ):
                 yield fr
@@ -14896,8 +15552,14 @@ class StreamChatUseCase:
         return spawn_request, extra
 
     @staticmethod
-    def _render_spawn_ack(sub_handle: SubAgentHandle) -> str:
+    def _render_spawn_ack(
+        sub_handle: SubAgentHandle, *, hint: str | None = None,
+    ) -> str:
         """The tool-result text a successful spawn returns to the parent LLM.
+
+        ``hint`` is an optional extra sentence appended inside the bracket (a
+        soft correction, e.g. an ``explore`` sub-agent given a task that needs
+        a browser); the spawn itself already happened and is not undone.
 
         Deliberately states the three things the model needs to behave well
         with an async handle: the id it can act on, that the work is running
@@ -14911,7 +15573,8 @@ class StreamChatUseCase:
             " Its completion will arrive automatically on a later turn with"
             " no user action required. Continue with your other work; if you"
             " need the result before you can proceed, call"
-            f' sub_agent(action="wait", id="{sub_handle.subagent_id}").]'
+            f' sub_agent(action="wait", id="{sub_handle.subagent_id}").'
+            f"{hint or ''}]"
         )
 
     async def _emit_agent_ack(

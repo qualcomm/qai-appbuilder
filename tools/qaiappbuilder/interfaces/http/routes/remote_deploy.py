@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""HTTP routes for ``remote_deploy`` — SSH-based remote QAI AppBuilder management.
+"""HTTP routes for ``remote_deploy`` — SSH-based remote QAI Appbuilder management.
 
 Endpoints
 ---------
@@ -74,6 +74,15 @@ class DeployRequest(BaseModel):
             "Start the remote service with the Okta login gate on "
             "(QAI_AUTH__ENABLED=true) plus a port-scoped session cookie. "
             "Requires remote_port to be an Okta-registered loopback port."
+        ),
+    )
+    version: str = Field(
+        default="3.0.0",
+        pattern=r"^3\.[0-9]+\.[0-9]+$",
+        description=(
+            "QAI Appbuilder release to install (the v<version> tag on GitHub). "
+            "Only used by install / deploy, and only on a board that does not "
+            "have it installed yet."
         ),
     )
 
@@ -188,6 +197,7 @@ def build_router(*, container: "Container") -> APIRouter:
             key_path=req.key_path,
             remote_port=req.remote_port,
             enable_sso=req.enable_sso,
+            version=req.version,
         )
 
     def _sse_response(stream_factory) -> StreamingResponse:
@@ -341,7 +351,7 @@ def build_router(*, container: "Container") -> APIRouter:
 
     @router.post("/deploy")
     async def deploy(req: DeployRequest) -> StreamingResponse:
-        """Install and start QAI AppBuilder on a remote host (one shot).
+        """Install and start QAI Appbuilder on a remote host (one shot).
 
         Returns an SSE stream of log lines followed by a final
         ``event: done`` or ``event: error`` frame.

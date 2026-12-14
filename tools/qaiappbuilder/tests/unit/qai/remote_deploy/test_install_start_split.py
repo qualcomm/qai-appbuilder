@@ -230,7 +230,7 @@ async def test_occupied_by_foreign_process_is_an_error(
     instance = await repository.get("i-1")
     assert instance is not None
     assert instance.state is DeploymentState.FAILED
-    assert "not QAI AppBuilder" in instance.error_message
+    assert "not QAI Appbuilder" in instance.error_message
     assert not executor.ran("setsid nohup")
 
 

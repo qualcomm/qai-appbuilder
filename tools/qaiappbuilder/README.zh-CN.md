@@ -1,4 +1,4 @@
-# 🤖 QAI AppBuilder
+# 🤖 QAI Appbuilder
 
 > **专为 Snapdragon® X-Series PC 打造的本地优先 AI 工作站，构建于干净的 DDD / Clean Architecture 内核之上。核心亮点包括：在骁龙 NPU 上原生运行的端侧 App Builder 工作台（ASR / TTS）、AI 驱动的 QNN 模型转换与优化技能（Model Builder）、多 Agent 流式聊天，以及构建型 Vue 3 WebUI。**
 
@@ -10,7 +10,7 @@
 
 ---
 
-> 一页速查表覆盖安装、构建与运行 QAI AppBuilder 的常用命令。（另有一个可选的、仅供开发者的 Tauri 桌面壳，详见下文。）
+> 一页速查表覆盖安装、构建与运行 QAI Appbuilder 的常用命令。（另有一个可选的、仅供开发者的 Tauri 桌面壳，详见下文。）
 
 ---
 
@@ -57,7 +57,7 @@
 
 ## 🏛️ 架构总览
 
-QAI AppBuilder 已**全面重写为 Clean Architecture / DDD 应用**。代码按限界上下文组织于 `src/qai/`，应用入口层在 `apps/`，薄协议适配层在 `interfaces/`，出厂资产在 `factory/`。
+QAI Appbuilder 已**全面重写为 Clean Architecture / DDD 应用**。代码按限界上下文组织于 `src/qai/`，应用入口层在 `apps/`，薄协议适配层在 `interfaces/`，出厂资产在 `factory/`。
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -94,7 +94,7 @@ QAI AppBuilder 已**全面重写为 Clean Architecture / DDD 应用**。代码�
 
 ## 🧩 App Builder —— 一键运行端侧 AI 模型
 
-> **在骁龙 NPU 上使用 AI 模型最快的方式。** App Builder 在聊天界面中嵌入了一个工作台，每个模型都是位于 `factory/chat_features/app-builder/models/<id>/` 的自包含 **Model Pack**。上传图片 / 录音 / 输入文字，点击 **Run** 即可拿到结果，并由对应查看器渲染。所有推理通过 QAI AppBuilder + QNN HTP 在本机完成——**输入数据不上传**。
+> **在骁龙 NPU 上使用 AI 模型最快的方式。** App Builder 在聊天界面中嵌入了一个工作台，每个模型都是位于 `factory/chat_features/app-builder/models/<id>/` 的自包含 **Model Pack**。上传图片 / 录音 / 输入文字，点击 **Run** 即可拿到结果，并由对应查看器渲染。所有推理通过 QAI Appbuilder + QNN HTP 在本机完成——**输入数据不上传**。
 
 ### 快速上手
 
@@ -190,7 +190,7 @@ QAI AppBuilder 已**全面重写为 Clean Architecture / DDD 应用**。代码�
 
 ## 🌟 核心亮点：Model Builder 技能
 
-> **QAI AppBuilder 的核心能力之一** —— 一个内置聊天技能（`factory/chat_features/model-builder/`），让你借助云端 LLM，通过自然语言对话完成 AI 模型到高通骁龙 NPU 的转换、量化与验证全流程。
+> **QAI Appbuilder 的核心能力之一** —— 一个内置聊天技能（`factory/chat_features/model-builder/`），让你借助云端 LLM，通过自然语言对话完成 AI 模型到高通骁龙 NPU 的转换、量化与验证全流程。
 
 > ### ⚠️ 适用范围说明
 >
@@ -398,7 +398,7 @@ bash start.sh
 **Route1** 是当前内置的默认云端 provider，无需自行申请 API Key、开箱即用，方便快速体验本系统的功能。**Route1 为每个Qualcomm账号分配了固定额度的 token 用量**：额度用尽后该 provider 将不可用，可切换到你自己配置的第三方云端模型（见下文接入步骤）。如需长期 / 大量使用，建议接入自有的云端模型 provider。
 
 
-> **QAI AppBuilder 可以接入任意 OpenAI 兼容的第三方云端 AI 模型**（如 OpenAI、Azure OpenAI、DeepSeek、通义千问、Kimi 等），用于模型转换、驱动 [LLM 多模型 Agent Pipeline](#llm-多模型-agent-pipeline) 自主编排本地 App Builder Pack。
+> **QAI Appbuilder 可以接入任意 OpenAI 兼容的第三方云端 AI 模型**（如 OpenAI、Azure OpenAI、DeepSeek、通义千问、Kimi 等），用于模型转换、驱动 [LLM 多模型 Agent Pipeline](#llm-多模型-agent-pipeline) 自主编排本地 App Builder Pack。
 
 ### 接入步骤
 
@@ -601,13 +601,13 @@ use_for: 适用场景描述
 
 **Q：App Builder 在云端还是本机推理？**
 
-**始终在本机。** 每个 Pack 都通过 QAI AppBuilder + QNN HTP 在本地 NPU 运行。输入永不离开本机；云端 LLM（如使用）只能看到你主动发送的结果摘要文本。
+**始终在本机。** 每个 Pack 都通过 QAI Appbuilder + QNN HTP 在本地 NPU 运行。输入永不离开本机；云端 LLM（如使用）只能看到你主动发送的结果摘要文本。
 
 ---
 
 ## 📄 许可证
 
-QAI AppBuilder 采用 BSD 3-Clause "New" or "Revised" License 授权。详情请查阅 [LICENSE](LICENSE) 文件。
+QAI Appbuilder 采用 BSD 3-Clause "New" or "Revised" License 授权。详情请查阅 [LICENSE](LICENSE) 文件。
 
 ---
 

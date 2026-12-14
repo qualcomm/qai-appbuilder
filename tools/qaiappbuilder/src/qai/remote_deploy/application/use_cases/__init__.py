@@ -22,6 +22,7 @@ successful install could not be inspected before the service came up.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from qai.platform.config.ports import fallback_ports
@@ -62,7 +63,15 @@ __all__ = [
 # Releases rather than git-cloning the source. The zip ships a ready-to-run
 # bundle (frontend/dist/ already built), so only `setup.sh --no-frontend`
 # (Python venv + deps + data init) is needed — no Node/pnpm required.
-_RELEASE_URL = "https://github.com/qualcomm/qai-appbuilder/releases/download/v3.0.0/qaiappbuilder.zip"
+_RELEASE_URL_TEMPLATE = (
+    "https://github.com/qualcomm/qai-appbuilder/releases/download/v{version}/qaiappbuilder.zip"
+)
+#: Release the board gets when the caller does not choose one (the version this flow always used).
+_DEFAULT_VERSION = "3.0.0"
+#: ``major.minor.patch`` of the 3.x line. Strict on purpose: the value is spliced into a shell
+#: command that runs on the board. ``[0-9]`` and ``fullmatch`` (not ``\d`` / ``$``) so neither
+#: other Unicode digits nor a trailing newline get through.
+_VERSION_PATTERN = re.compile(r"3\.[0-9]+\.[0-9]+")
 _REMOTE_INSTALL_DIR = "~/qaiappbuilder"
 
 #: Default remote application port. 28688 rather than 8989 on purpose: the
@@ -143,12 +152,14 @@ class InstallRemoteUseCase:
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
         enable_sso: bool = True,
+        version: str = _DEFAULT_VERSION,
     ):
         """Async generator — yields log lines during install."""
         _validate_host_params(host, ssh_port, username)
         # Validated here too, even though only start uses the port: failing
         # before a 45 MB download beats failing after it.
         _validate_remote_port(remote_port, enable_sso=enable_sso)
+        _validate_version(version)
         remote = _build_remote_host(
             host, ssh_port, username, auth_method, auth_ref, key_path
         )
@@ -181,7 +192,7 @@ class InstallRemoteUseCase:
         instance.state = DeploymentState.INSTALLING
         await self.repository.save(instance)
         yield (
-            "[install] Downloading QAI AppBuilder release "
+            f"[install] Downloading QAI Appbuilder v{version} release "
             "(~14 MB, no progress output — this can take a few minutes on a "
             "slow link) …"
         )
@@ -196,14 +207,16 @@ class InstallRemoteUseCase:
         # step timeout below MUST outlive ``--max-time`` or paramiko's
         # inactivity timeout fires first and reports a misleading SSH error
         # instead of curl's own diagnosis.
+        release_url = _RELEASE_URL_TEMPLATE.format(version=version)
         download_cmd = (
             f"if [ -f {_REMOTE_INSTALL_DIR}/start.sh ]; then "
-            f"  echo 'Already installed — skipping download.'; "
+            f"  echo 'Already installed — skipping download (the selected version "
+            f"only applies to a fresh install; remove {_REMOTE_INSTALL_DIR} to switch).'; "
             f"else "
             f"  _TMP=/tmp/qaiappbuilder_extract_$$ && "
             f"  mkdir -p \"$_TMP\" && "
             f"  curl -fsSL --connect-timeout 20 --max-time 600 "
-            f"    '{_RELEASE_URL}' -o /tmp/qaiappbuilder.zip && "
+            f"    '{release_url}' -o /tmp/qaiappbuilder.zip && "
             f"  unzip -qo /tmp/qaiappbuilder.zip -d \"$_TMP\" && "
             f"  rm -f /tmp/qaiappbuilder.zip && "
             # If we got here, {_REMOTE_INSTALL_DIR}/start.sh does not exist (the
@@ -258,7 +271,7 @@ class InstallRemoteUseCase:
 
         instance.state = DeploymentState.INSTALLED
         await self.repository.save(instance)
-        yield f"[done] QAI AppBuilder installed at {_REMOTE_INSTALL_DIR} on {host}."
+        yield f"[done] QAI Appbuilder installed at {_REMOTE_INSTALL_DIR} on {host}."
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +297,7 @@ class StartRemoteUseCase:
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
         enable_sso: bool = True,
+        version: str = _DEFAULT_VERSION,  # install-only; start shares its kwargs
     ):
         """Async generator — yields log lines during start."""
         _validate_host_params(host, ssh_port, username)
@@ -326,7 +340,7 @@ class StartRemoteUseCase:
                 instance.state = DeploymentState.FAILED
                 instance.error_message = (
                     f"Port {remote_port} on {host} is held by something that is "
-                    f"not QAI AppBuilder."
+                    f"not QAI Appbuilder."
                 )
                 await self.repository.save(instance)
                 yield "[start] ERROR: port is held by a foreign process."
@@ -334,13 +348,13 @@ class StartRemoteUseCase:
             instance.state = DeploymentState.RUNNING
             instance.remote_url = f"http://{host}:{remote_port}"
             await self.repository.save(instance)
-            yield f"[done] QAI AppBuilder already running at http://{host}:{remote_port}"
+            yield f"[done] QAI Appbuilder already running at http://{host}:{remote_port}"
             return
 
         # --- Step 2: start service ---
         instance.state = DeploymentState.STARTING
         await self.repository.save(instance)
-        yield f"[start] Starting QAI AppBuilder on port {remote_port} …"
+        yield f"[start] Starting QAI Appbuilder on port {remote_port} …"
 
         # setsid + nohup: fully detach from the SSH session so the process
         # survives after the SSH channel closes (plain nohup is not enough on
@@ -485,7 +499,7 @@ class StartRemoteUseCase:
         instance.remote_url = f"http://{host}:{remote_port}"
         instance.remote_pid = pid
         await self.repository.save(instance)
-        yield f"[done] QAI AppBuilder running at http://{host}:{remote_port}"
+        yield f"[done] QAI Appbuilder running at http://{host}:{remote_port}"
 
     async def _is_healthy(self, remote: RemoteHost, remote_port: int) -> bool:
         """True iff ``/api/system/health`` answers on ``remote_port``."""
@@ -513,7 +527,7 @@ class DeployRemoteResult:
 
 @dataclass(slots=True)
 class DeployRemoteUseCase:
-    """Install then start QAI AppBuilder on the remote host.
+    """Install then start QAI Appbuilder on the remote host.
 
     A thin composition of :class:`InstallRemoteUseCase` and
     :class:`StartRemoteUseCase`, kept so the original one-click
@@ -541,6 +555,7 @@ class DeployRemoteUseCase:
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
         enable_sso: bool = True,
+        version: str = _DEFAULT_VERSION,
     ) -> DeployRemoteResult:
         """Run the full deploy pipeline and return the final state."""
         async for _line in self.stream(
@@ -553,6 +568,7 @@ class DeployRemoteUseCase:
             key_path=key_path,
             remote_port=remote_port,
             enable_sso=enable_sso,
+            version=version,
         ):
             pass  # drain the generator (side-effects update the instance)
         instance = await self.repository.get(instance_id)
@@ -614,7 +630,7 @@ class StopInstanceResult:
 
 @dataclass(slots=True)
 class StopInstanceUseCase:
-    """Stop a running remote QAI AppBuilder instance.
+    """Stop a running remote QAI Appbuilder instance.
 
     Killing the remote process needs SSH credentials, which the instance
     entity deliberately does not retain. The caller therefore passes the
@@ -726,6 +742,15 @@ def _validate_host_params(host: str, ssh_port: int, username: str) -> None:
         )
     if not username or not username.strip():
         raise RemoteHostValidationError("username must not be empty.")
+
+
+def _validate_version(version: str) -> None:
+    """Only ``3.<minor>.<patch>`` may reach the shell command that downloads the release."""
+    if not isinstance(version, str) or _VERSION_PATTERN.fullmatch(version) is None:
+        raise RemoteHostValidationError(
+            f"version must look like 3.<minor>.<patch>, got {version!r}.",
+            {"version": version},
+        )
 
 
 def _validate_remote_port(remote_port: int, *, enable_sso: bool) -> None:

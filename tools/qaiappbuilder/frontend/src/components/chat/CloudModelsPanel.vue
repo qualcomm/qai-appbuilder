@@ -36,6 +36,10 @@ import { useI18n } from "vue-i18n";
 import { apiJson } from "@/api";
 import { useToast } from "@/composables/useToast";
 import { useConfirm } from "@/composables/useConfirm";
+// The model-id -> context-window table lives ONLY in the backend
+// (``qai/chat/domain/model_profiles.py``); the probe endpoint returns a suggested
+// ``context_length`` per model. This constant is just the offline fallback.
+const DEFAULT_CONTEXT_LENGTH = 200_000;
 import ToggleSwitch from "@/components/chat/service-config/ToggleSwitch.vue";
 // Shared help-manual affordance — see components/common/HelpButton.vue.
 // Docs live under `frontend/src/help-content/cloud-models.<locale>.md`.
@@ -109,12 +113,38 @@ interface ModelForm {
   // Vertex AI thinking models require the prior tool_calls' thought_signature
   // to be echoed back; turning this on enables the history-flatten safety net.
   param_thought_signature_required: boolean;
+  // Qwen3 hybrid thinking (``params.thinking.enabled``; default true). Off = the backend sends
+  // ``enable_thinking: false``. Only shown for switchable Qwen models.
+  param_thinking_enabled: boolean;
 }
 
 //: Raw ``params`` object preserved verbatim across an edit so user-authored
 //: fine-grained constraints (min / max / default) are never clobbered when
 //: only the support toggles change.
 type RawParams = Record<string, unknown>;
+
+interface ProviderPreset {
+  id: string;
+  name: string;
+  name_zh: string;
+  region: string;
+  category: string;
+  base_url: string;
+  api_key_url: string;
+  requires_api_key: boolean;
+}
+
+interface ProbedModel {
+  model_id: string;
+  context_length: number;
+}
+
+interface ProbeResponse {
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+  models: ProbedModel[];
+}
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
@@ -147,7 +177,7 @@ function emptyForm(): ModelForm {
     provider: "",
     provider_base_url: "",
     provider_api_key: "",
-    context_length: 128000,
+    context_length: DEFAULT_CONTEXT_LENGTH,
     description: "",
     supports_streaming: true,
     api_model_id: "",
@@ -155,7 +185,35 @@ function emptyForm(): ModelForm {
     param_top_p_supported: true,
     param_max_tokens_supported: true,
     param_thought_signature_required: false,
+    param_thinking_enabled: true,
   };
+}
+
+/**
+ * temperature / top_p are never sent to cloud models any more and thought_signature is decided by the
+ * backend from the model family, so their toggles are hidden. The form fields stay so stored values
+ * round-trip unchanged.
+ */
+const SHOW_RETIRED_PARAM_TOGGLES = false;
+
+// Same split as the backend (provider_routing_stream.is_qwen_thinking_switchable): Qwen models whose
+// thinking can be switched off; thinking-only variants (QwQ / QVQ / "...-thinking") are excluded.
+const QWEN_RE = /qwen/i;
+const QWEN_THINKING_ONLY_RE = /qwq|qvq|qwen.*think/i;
+
+function isQwenThinkingSwitchable(...ids: string[]): boolean {
+  const list = ids.filter((id) => id.trim() !== "");
+  return list.some((id) => QWEN_RE.test(id)) && !list.some((id) => QWEN_THINKING_ONLY_RE.test(id));
+}
+
+/** Read ``params.thinking.enabled``, defaulting to ``true`` (thinking on). */
+function readThinkingEnabled(params: RawParams | undefined): boolean {
+  const slice = params?.thinking;
+  if (slice !== null && typeof slice === "object") {
+    const e = (slice as Record<string, unknown>).enabled;
+    if (typeof e === "boolean") return e;
+  }
+  return true;
 }
 
 /** Read a ``params[key].supported`` flag, defaulting to ``true`` (supported). */
@@ -346,12 +404,219 @@ function onProviderInputChange(): void {
   }
 }
 
-// ─── Model CRUD (side panel) ─────────────────────────────────────────────────
+// ─── Presets + live model fetch (add form) ──────────────────────────────────────
+
+// Built-in presets carry only endpoint info (no models). Picking one fills the
+// Base URL; "custom" leaves it for the user. Both then use the SAME probe call.
+const CUSTOM_PRESET = "__custom__";
+const presets = ref<ProviderPreset[]>([]);
+const presetChoice = ref<string>(CUSTOM_PRESET);
+const fetchedModels = ref<ProbedModel[]>([]);
+const fetchingModels = ref(false);
+const fetchError = ref("");
+const fetchedSearch = ref("");
+
+const selectedPreset = computed<ProviderPreset | undefined>(() =>
+  presets.value.find((p) => p.id === presetChoice.value),
+);
+
+const visibleFetchedModels = computed<ProbedModel[]>(() => {
+  const q = fetchedSearch.value.trim().toLowerCase();
+  if (q === "") return fetchedModels.value;
+  return fetchedModels.value.filter((m) => m.model_id.toLowerCase().includes(q));
+});
+
+async function fetchPresets(): Promise<void> {
+  try {
+    const res = await apiJson<{ presets: ProviderPreset[] }>(
+      "GET",
+      "/api/model-catalog/presets",
+    );
+    presets.value = res.presets ?? [];
+  } catch {
+    presets.value = []; // presets are a convenience; custom entry still works
+  }
+}
+
+function resetFetched(): void {
+  fetchedModels.value = [];
+  fetchError.value = "";
+  fetchedSearch.value = "";
+}
+
+// Combobox (type to filter) in front of ``presetChoice``. The text box shows the picked
+// preset's label; while the user types it is a search over the English and Chinese names.
+const presetOpen = ref(false);
+const presetQuery = ref("");
+const presetTyping = ref(false);
+const presetActive = ref(0);
+
+function presetLabel(p: ProviderPreset): string {
+  return p.name_zh ? `${p.name} · ${p.name_zh}` : p.name;
+}
+
+// Empty when nothing is picked (= Custom) and while the box is focused, so the user can
+// type straight away; the current pick is then shown as the placeholder instead.
+const presetInputText = computed<string>(() => {
+  if (presetTyping.value) return presetQuery.value;
+  const p = selectedPreset.value;
+  return p === undefined ? "" : presetLabel(p);
+});
+
+const presetPlaceholder = computed<string>(() => {
+  const p = selectedPreset.value;
+  return p !== undefined ? presetLabel(p) : t("cloudModels.presetSearch");
+});
+
+/** Presets matching the query (empty query = all), Custom always offered first. */
+const filteredPresets = computed<ProviderPreset[]>(() => {
+  const q = presetTyping.value ? presetQuery.value.trim().toLowerCase() : "";
+  if (q === "") return presets.value;
+  return presets.value.filter((p) =>
+    [p.name, p.name_zh].some((s) => (s ?? "").toLowerCase().includes(q)),
+  );
+});
+
+/** Rows shown in the list: index 0 is the Custom entry, then the filtered presets. */
+const presetRows = computed<Array<ProviderPreset | null>>(() => [null, ...filteredPresets.value]);
+
+function openPresetList(): void {
+  presetOpen.value = true;
+  presetTyping.value = true;
+  presetQuery.value = "";
+  presetActive.value = 0;
+}
+
+function onPresetClick(): void {
+  // Focus already opened it; a later click must not wipe what the user has typed.
+  if (!presetOpen.value) openPresetList();
+}
+
+function onPresetInput(ev: Event): void {
+  presetTyping.value = true;
+  presetQuery.value = (ev.target as HTMLInputElement).value;
+  presetOpen.value = true;
+  // First real match is highlighted so Enter picks it; Custom stays reachable with Up.
+  presetActive.value = filteredPresets.value.length > 0 ? 1 : 0;
+}
+
+function choosePreset(p: ProviderPreset | null): void {
+  presetChoice.value = p === null ? CUSTOM_PRESET : p.id;
+  presetTyping.value = false;
+  presetQuery.value = "";
+  presetOpen.value = false;
+  onPresetChange();
+}
+
+function closePresetList(): void {
+  presetOpen.value = false;
+  presetTyping.value = false;
+  presetQuery.value = "";
+}
+
+function onPresetKeydown(ev: KeyboardEvent): void {
+  const n = presetRows.value.length;
+  if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    if (!presetOpen.value) openPresetList();
+    else presetActive.value = (presetActive.value + 1) % n;
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    if (!presetOpen.value) openPresetList();
+    else presetActive.value = (presetActive.value - 1 + n) % n;
+  } else if (ev.key === "Enter") {
+    if (presetOpen.value) {
+      ev.preventDefault();
+      choosePreset(presetRows.value[presetActive.value] ?? null);
+    }
+  } else if (ev.key === "Escape" && presetOpen.value) {
+    // Close the list only; the panel-level Escape handler must not also close the panel.
+    ev.stopPropagation();
+    closePresetList();
+  }
+}
+
+function onPresetBlur(): void {
+  // Rows use @mousedown.prevent, so a click never blurs first; this only fires on Tab / click-away.
+  closePresetList();
+}
+
+function onPresetChange(): void {
+  resetFetched();
+  const p = selectedPreset.value;
+  if (p === undefined) return; // custom: keep whatever the user has typed
+  form.value.provider = p.id;
+  form.value.provider_base_url = p.base_url;
+  // A saved provider with the same id already has a key; blank key = keep it.
+}
+
+async function fetchModels(): Promise<void> {
+  fetchError.value = "";
+  const baseUrl = form.value.provider_base_url.trim();
+  if (baseUrl === "") {
+    fetchError.value = t("cloudModels.fetchModelsNeedUrl");
+    return;
+  }
+  const keyOptional = selectedPreset.value?.requires_api_key === false;
+  const typedKey = form.value.provider_api_key.trim();
+  if (typedKey === "" && !keyOptional) {
+    fetchError.value = t("cloudModels.fetchModelsNeedKey");
+    return;
+  }
+  fetchingModels.value = true;
+  try {
+    // Nothing is saved: the key travels in this one request only.
+    const res = await apiJson<ProbeResponse>("POST", "/api/model-catalog/probe", {
+      base_url: baseUrl,
+      api_key: typedKey === "" ? null : typedKey,
+    });
+    if (!res.ok) {
+      fetchedModels.value = [];
+      fetchError.value = t("cloudModels.fetchModelsFailed", {
+        error: res.error ?? `HTTP ${res.status ?? "?"}`,
+      });
+      return;
+    }
+    fetchedModels.value = res.models ?? [];
+    if (fetchedModels.value.length === 0) {
+      fetchError.value = t("cloudModels.fetchModelsEmpty");
+    }
+  } catch (e) {
+    fetchedModels.value = [];
+    fetchError.value = t("cloudModels.fetchModelsFailed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  } finally {
+    fetchingModels.value = false;
+  }
+}
+
+/** Pick a fetched model: fill Model ID / name and the backend-suggested context window. */
+function pickFetchedModel(m: ProbedModel): void {
+  form.value.model_id = m.model_id;
+  if (form.value.name.trim() === "") form.value.name = m.model_id;
+  if (editKey.value === null && !contextLengthTouched.value) {
+    form.value.context_length = m.context_length > 0 ? m.context_length : DEFAULT_CONTEXT_LENGTH;
+  }
+}
+
+// ─── Model CRUD (side panel) ──────────────────────────────────────────────────
+
+// Once the user types their own context length, picking a fetched model no
+// longer overwrites it. Edit mode never touches a saved value.
+const contextLengthTouched = ref(false);
+
+function onContextLengthInput(): void {
+  contextLengthTouched.value = true;
+}
 
 function openAddForm(): void {
   formError.value = "";
   showFormKey.value = false;
   editKey.value = null;
+  contextLengthTouched.value = false;
+  presetChoice.value = CUSTOM_PRESET;
+  resetFetched();
   form.value = emptyForm();
   formRawParams.value = {};
   panelOpen.value = true;
@@ -374,7 +639,7 @@ function openEditForm(providerId: string, model: CloudModel): void {
     provider_base_url: prov?.config.base_url ?? "",
     provider_api_key: "",
     context_length:
-      typeof model.context_length === "number" ? model.context_length : 128000,
+      typeof model.context_length === "number" ? model.context_length : DEFAULT_CONTEXT_LENGTH,
     description: model.description ?? "",
     supports_streaming: model.supports_streaming ?? true,
     api_model_id: typeof model.api_model_id === "string" ? model.api_model_id : "",
@@ -382,6 +647,7 @@ function openEditForm(providerId: string, model: CloudModel): void {
     param_top_p_supported: readSupported(rawParams, "top_p"),
     param_max_tokens_supported: readSupported(rawParams, "max_tokens"),
     param_thought_signature_required: readThoughtSigRequired(rawParams),
+    param_thinking_enabled: readThinkingEnabled(rawParams),
   };
   panelOpen.value = true;
 }
@@ -390,6 +656,10 @@ function cloneForm(providerId: string, model: CloudModel): void {
   formError.value = "";
   showFormKey.value = false;
   editKey.value = null; // add mode
+  // A copied value the source model had set is the user's choice; keep it.
+  contextLengthTouched.value = typeof model.context_length === "number";
+  presetChoice.value = CUSTOM_PRESET;
+  resetFetched();
   const prov = findProvider(providerId);
   const rawParams: RawParams =
     model.params !== null && typeof model.params === "object"
@@ -403,7 +673,7 @@ function cloneForm(providerId: string, model: CloudModel): void {
     provider_base_url: prov?.config.base_url ?? "",
     provider_api_key: "",
     context_length:
-      typeof model.context_length === "number" ? model.context_length : 128000,
+      typeof model.context_length === "number" ? model.context_length : DEFAULT_CONTEXT_LENGTH,
     description: model.description ?? "",
     supports_streaming: model.supports_streaming ?? true,
     api_model_id: typeof model.api_model_id === "string" ? model.api_model_id : "",
@@ -411,6 +681,7 @@ function cloneForm(providerId: string, model: CloudModel): void {
     param_top_p_supported: readSupported(rawParams, "top_p"),
     param_max_tokens_supported: readSupported(rawParams, "max_tokens"),
     param_thought_signature_required: readThoughtSigRequired(rawParams),
+    param_thinking_enabled: readThinkingEnabled(rawParams),
   };
   panelOpen.value = true;
 }
@@ -445,9 +716,35 @@ function buildModelFromForm(f: ModelForm): CloudModel {
     "thought_signature",
     f.param_thought_signature_required,
   );
+  applyThinkingToggle(params, f.param_thinking_enabled);
   if (Object.keys(params).length > 0) m.params = params;
   return m;
 }
+
+/**
+ * Overlay the Qwen thinking toggle onto ``params.thinking``: on (the default) removes ``enabled`` and
+ * prunes an empty slice, off stores ``{enabled: false}`` - the stored JSON only records the deviation.
+ */
+function applyThinkingToggle(params: RawParams, enabled: boolean): void {
+  const existing =
+    params.thinking !== null && typeof params.thinking === "object"
+      ? { ...(params.thinking as Record<string, unknown>) }
+      : {};
+  if (enabled) {
+    delete existing.enabled;
+  } else {
+    existing.enabled = false;
+  }
+  if (Object.keys(existing).length > 0) {
+    params.thinking = existing;
+  } else {
+    delete params.thinking;
+  }
+}
+
+const showThinkingToggle = computed(() =>
+  isQwenThinkingSwitchable(form.value.model_id, form.value.api_model_id),
+);
 
 /**
  * Overlay a ``supported`` toggle onto ``params[key]``. ``true`` (the default)
@@ -634,6 +931,7 @@ async function confirmDelete(providerId: string, model: CloudModel): Promise<voi
 
 onMounted(() => {
   void fetchProviders();
+  void fetchPresets();
   // V1 parity (app.js:2295-2298): Escape closes the cloud-model side panel.
   window.addEventListener("keydown", onGlobalKeydown);
 });
@@ -867,6 +1165,126 @@ function onGlobalKeydown(event: KeyboardEvent): void {
           ⚠️ {{ formError }}
         </div>
         <div class="cloud-model-side-panel-body">
+          <!-- Step 1 (add mode): pick a built-in provider, or Custom. Both then use the same
+               Base URL / API Key inputs and the same "Fetch models" probe below. -->
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.presetLabel") }}</label>
+            <div class="preset-combo">
+              <input
+                :value="presetInputText"
+                class="config-input"
+                data-testid="preset-select"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-expanded="presetOpen"
+                :placeholder="presetPlaceholder"
+                autocomplete="off"
+                @focus="openPresetList"
+                @click="onPresetClick"
+                @input="onPresetInput"
+                @keydown="onPresetKeydown"
+                @blur="onPresetBlur"
+              />
+              <div v-if="presetOpen" class="preset-combo-list" data-testid="preset-list" role="listbox">
+                <div
+                  v-for="(row, i) in presetRows"
+                  :key="row === null ? CUSTOM_PRESET : row.id"
+                  class="preset-combo-row"
+                  :class="{
+                    active: i === presetActive,
+                    selected: (row === null ? CUSTOM_PRESET : row.id) === presetChoice,
+                  }"
+                  role="option"
+                  :data-testid="row === null ? 'preset-option-custom' : `preset-option-${row.id}`"
+                  @mousedown.prevent="choosePreset(row)"
+                  @mousemove="presetActive = i"
+                >
+                  {{ row === null ? t("cloudModels.presetCustom") : presetLabel(row) }}
+                </div>
+                <div v-if="filteredPresets.length === 0" class="preset-combo-empty" data-testid="preset-empty">
+                  {{ t("cloudModels.presetNoMatch") }}
+                </div>
+              </div>
+            </div>
+            <div v-if="selectedPreset" class="config-comment">
+              <a
+                v-if="selectedPreset.api_key_url"
+                :href="selectedPreset.api_key_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ t("cloudModels.presetGetKey") }}</a>
+              <span v-if="!selectedPreset.requires_api_key">{{ t("cloudModels.presetLocalNoKey") }}</span>
+            </div>
+          </div>
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.provider") }}</label>
+            <input
+              v-model="form.provider"
+              class="config-input"
+              list="cloud-model-providers"
+              @change="onProviderInputChange"
+            />
+          </div>
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.providerBaseUrl") }}</label>
+            <input
+              v-model="form.provider_base_url"
+              class="config-input mono"
+              data-testid="base-url"
+            />
+            <div class="config-comment">{{ t("cloudModels.providerBaseUrlDesc") }}</div>
+          </div>
+          <div v-if="!editKey" class="config-field">
+            <label class="config-label">{{ t("cloudModels.providerApiKey") }}</label>
+            <div class="config-input-wrap">
+              <input
+                v-model="form.provider_api_key"
+                :type="showFormKey ? 'text' : 'password'"
+                class="config-input mono"
+                data-testid="api-key"
+                :placeholder="t('cloudModels.apiKeyKeepHint')"
+              />
+              <button type="button" class="config-eye-btn" @click="showFormKey = !showFormKey">
+                {{ showFormKey ? "🙈" : "👁" }}
+              </button>
+            </div>
+          </div>
+          <!-- Step 2 (add mode): fetch the live model list with the values typed above (nothing saved yet). -->
+          <div v-if="!editKey" class="config-field">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              data-testid="fetch-models"
+              :disabled="fetchingModels"
+              @click="fetchModels"
+            >
+              {{ fetchingModels ? t("cloudModels.fetchingModels") : t("cloudModels.fetchModels") }}
+            </button>
+            <div v-if="fetchError !== ''" class="config-comment" style="color:var(--error)" data-testid="fetch-error">
+              {{ fetchError }}
+            </div>
+            <template v-if="fetchedModels.length > 0">
+              <div class="config-comment">{{ t("cloudModels.fetchedModelsCount", { count: fetchedModels.length }) }} · {{ t("cloudModels.fetchedModelsPick") }}</div>
+              <input
+                v-model="fetchedSearch"
+                class="config-input"
+                :placeholder="t('cloudModels.fetchedModelsSearch')"
+              />
+              <div v-if="form.model_id !== ''" class="config-comment" data-testid="fetched-selected">✔ {{ form.model_id }}</div>
+              <div style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;margin-top:6px" data-testid="fetched-models">
+                <div
+                  v-for="m in visibleFetchedModels"
+                  :key="m.model_id"
+                  class="fetched-model-row mono"
+                  :class="{ active: form.model_id === m.model_id }"
+                  style="padding:4px 8px;cursor:pointer"
+                  @click="pickFetchedModel(m)"
+                >
+                  {{ m.model_id }}
+                </div>
+              </div>
+            </template>
+          </div>
           <div class="config-field">
             <label class="config-label">{{ t("cloudModels.modelId") }} <span style="color:var(--error)">*</span></label>
             <input
@@ -895,7 +1313,15 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               class="config-input"
             />
           </div>
-          <div class="config-field">
+          <datalist id="cloud-model-providers">
+            <option
+              v-for="p in knownProviderIds"
+              :key="p"
+              :value="p"
+            />
+          </datalist>
+          <!-- Edit mode keeps the original provider fields (add mode shows them at the top). -->
+          <div v-if="editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.provider") }}</label>
             <input
               v-model="form.provider"
@@ -903,15 +1329,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               list="cloud-model-providers"
               @change="onProviderInputChange"
             />
-            <datalist id="cloud-model-providers">
-              <option
-                v-for="p in knownProviderIds"
-                :key="p"
-                :value="p"
-              />
-            </datalist>
           </div>
-          <div class="config-field">
+          <div v-if="editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.providerBaseUrl") }}</label>
             <input
               v-model="form.provider_base_url"
@@ -921,7 +1340,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               {{ t("cloudModels.providerBaseUrlDesc") }}
             </div>
           </div>
-          <div class="config-field">
+          <div v-if="editKey" class="config-field">
             <label class="config-label">{{ t("cloudModels.providerApiKey") }}</label>
             <div class="config-input-wrap">
               <input
@@ -947,6 +1366,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
             <input
               v-model.number="form.context_length"
               type="number"
+              @input="onContextLengthInput"
               min="1024"
               class="config-input config-number"
             />
@@ -980,14 +1400,20 @@ function onGlobalKeydown(event: KeyboardEvent): void {
             <div class="config-comment" style="margin-bottom:8px">
               {{ t("cloudModels.paramsDesc") }}
             </div>
-            <label class="cloud-model-param-row">
+            <label
+              v-if="SHOW_RETIRED_PARAM_TOGGLES"
+              class="cloud-model-param-row"
+            >
               <span class="cloud-model-param-name">temperature</span>
               <ToggleSwitch
                 v-model="form.param_temperature_supported"
                 aria-label="temperature"
               />
             </label>
-            <label class="cloud-model-param-row">
+            <label
+              v-if="SHOW_RETIRED_PARAM_TOGGLES"
+              class="cloud-model-param-row"
+            >
               <span class="cloud-model-param-name">top_p</span>
               <ToggleSwitch
                 v-model="form.param_top_p_supported"
@@ -1001,7 +1427,10 @@ function onGlobalKeydown(event: KeyboardEvent): void {
                 aria-label="max_tokens"
               />
             </label>
-            <label class="cloud-model-param-row">
+            <label
+              v-if="SHOW_RETIRED_PARAM_TOGGLES"
+              class="cloud-model-param-row"
+            >
               <span class="cloud-model-param-name">
                 thought_signature
                 <span class="cloud-model-param-hint">{{ t("cloudModels.paramThoughtSigHint") }}</span>
@@ -1009,6 +1438,20 @@ function onGlobalKeydown(event: KeyboardEvent): void {
               <ToggleSwitch
                 v-model="form.param_thought_signature_required"
                 aria-label="thought_signature"
+              />
+            </label>
+            <label
+              v-if="showThinkingToggle"
+              class="cloud-model-param-row"
+              data-testid="cloud-model-param-thinking"
+            >
+              <span class="cloud-model-param-name">
+                thinking
+                <span class="cloud-model-param-hint">{{ t("cloudModels.paramThinkingHint") }}</span>
+              </span>
+              <ToggleSwitch
+                v-model="form.param_thinking_enabled"
+                aria-label="thinking"
               />
             </label>
           </div>
@@ -1041,6 +1484,48 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
+.preset-combo {
+  position: relative;
+}
+.preset-combo-list {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg-elevated, var(--bg-secondary, #1e1e2a));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.preset-combo-row {
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.preset-combo-row.active {
+  background: var(--accent-bg, rgba(124, 92, 255, 0.25));
+}
+.preset-combo-row.selected {
+  font-weight: 600;
+}
+.preset-combo-empty {
+  padding: 6px 10px;
+  color: var(--text-secondary);
+}
+.fetched-model-row {
+  user-select: none;
+  border-left: 3px solid transparent;
+}
+.fetched-model-row:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+.fetched-model-row.active {
+  background: var(--accent-bg, rgba(124, 92, 255, 0.25));
+  border-left-color: var(--accent, #7c5cff);
+  font-weight: 600;
+}
 .cloud-models-empty-hint {
   margin-top: var(--space-1, 4px);
   font-size: var(--text-sm, 0.85rem);

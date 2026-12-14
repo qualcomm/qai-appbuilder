@@ -99,10 +99,12 @@ from qai.platform.background_process.id import new_bgp_id
 from qai.platform.background_process.ports import (
     BackgroundProcessManagerPort,
     Info,
+    MAIN_AGENT_ID,
     Logs,
     ManagerError,
     Ready,
     ReadyPortInUse,
+    ShellUnavailable,
     StartInput,
     Status,
     TERMINAL_STATUSES,
@@ -253,43 +255,17 @@ class Active:
 
 
 def _resolve_portable_git_shell(shell_name: str) -> str | None:
-    r"""Resolve PortableGit's ``sh.exe`` / ``bash.exe`` to an absolute path.
+    r"""Resolve a Git ``sh.exe`` / ``bash.exe`` to an absolute path.
 
-    Mirrors the resolver used by the ``exec`` tool
-    (``qai.ai_coding.infrastructure.tools.handlers.exec._resolve_portable_git_shell``)
-    so ``background_process`` and ``exec`` present a consistent shell
-    surface to the LLM. Kept local (not imported from ai_coding) to avoid a
-    cross-module import (``background_process`` is a
-    ``qai.platform`` bounded context; it must not depend on
-    ``qai.ai_coding``).
-
-    State-Truth-First: Windows has no ``sh`` on PATH; the anchor is
-    ``%LOCALAPPDATA%\QAIModelBuilder\git``, matching Setup.bat / the
-    exec-tool env builder. Returns None when PortableGit is absent or
-    ``LOCALAPPDATA`` is empty; callers fall back to the shell auto-picker.
-
-    Architecture: PortableGit ships both ``bin\`` and ``usr\bin\``; on
-    WoS these can differ in PE machine (ARM64 vs x86-64). We return the
-    first existing candidate — we do NOT try to arch-match the current
-    process here because the caller path is a background daemon that may
-    be a different arch from the eventual child; the child surfacing a
-    normal spawn error is preferable to us pre-emptively disabling a
-    working shell.
+    Delegates to :func:`qai.platform.process.git_shell.resolve_git_shell`, the
+    single resolver shared with the ``exec`` tool, so ``background_process`` and
+    ``exec`` present a consistent shell surface: the system Git for Windows
+    (``bin\{sh,bash}.exe``). Returns None when none is found; callers fall back
+    to the shell auto-picker.
     """
-    if sys.platform != "win32":
-        return None
-    if shell_name not in ("sh", "bash"):
-        return None
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if not local_app_data:
-        return None
-    git_root = Path(local_app_data) / "QAIModelBuilder" / "git"
-    exe = f"{shell_name}.exe"
-    candidates = [git_root / "bin" / exe, git_root / "usr" / "bin" / exe]
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    from qai.platform.process import git_shell
+
+    return git_shell.resolve_git_shell(shell_name)
 
 
 def _resolve_shell_alias(alias: str | None) -> str:
@@ -298,27 +274,42 @@ def _resolve_shell_alias(alias: str | None) -> str:
     Aliases (mirrors the ``exec`` tool for a consistent LLM UX):
 
     * ``None`` / ``"auto"`` — :func:`shell.acceptable` auto-select.
-    * ``"sh"`` / ``"bash"``  — PortableGit ``bash.exe`` (POSIX tools such
+    * ``"sh"`` / ``"bash"``  — Git Bash ``bash.exe`` (POSIX tools such
                               as ``ls`` / ``grep`` / ``mv`` require it).
     * ``"powershell"``      — ``powershell.exe`` (PowerShell 5.1) on
                               PATH, else ``pwsh.exe``, else fallback.
     * ``"cmd"``             — ``cmd.exe`` (``%COMSPEC%`` fallback).
 
-    Falls back to :func:`shell.acceptable` when a specific alias cannot
-    be resolved on the current platform (e.g. ``"sh"`` on a machine
-    without PortableGit). The caller (``start``) uses the returned path
-    directly; :func:`shell.build_argv` dispatches on its basename.
+    ``"sh"`` / ``"bash"`` on Windows with no Git Bash raises
+    :class:`ShellUnavailable` (same contract as the ``exec`` tool) instead of
+    silently running a POSIX command under cmd / PowerShell. Other aliases that
+    cannot be resolved fall back to :func:`shell.acceptable`. The caller
+    (``start``) uses the returned path directly; :func:`shell.build_argv`
+    dispatches on its basename.
     """
     if alias in (None, "", "auto"):
         return shell_module.acceptable()
     if alias in ("sh", "bash"):
-        # LLM-facing ``sh``/``bash`` map to PortableGit's ``bash.exe`` (the
+        # LLM-facing ``sh``/``bash`` map to Git Bash's ``bash.exe`` (the
         # kind ``build_argv`` dispatches on is bash — MSYS bash is the
-        # canonical POSIX shell on this platform). If PortableGit is
-        # missing, fall back to the platform default so we still spawn.
+        # canonical POSIX shell on this platform).
         resolved = _resolve_portable_git_shell("bash")
         if resolved is not None:
             return resolved
+        if sys.platform == "win32":
+            # Windows has no system sh/bash. Falling back to cmd / PowerShell
+            # would run POSIX syntax (``&&``, heredoc, ``grep``) under the
+            # wrong shell and "succeed" at starting a doomed process, whereas
+            # ``exec`` refuses. Refuse here too, with the same guidance.
+            raise ShellUnavailable(
+                f"background_process: shell='{alias}' is not available on this "
+                "machine (Git for Windows bash.exe not found via the registry "
+                "InstallPath or Program Files\\Git). Do NOT retry shell='sh': "
+                "start the command again with shell='cmd' or "
+                "shell='powershell' (use native syntax for that shell). If the "
+                "user wants POSIX tools, they can install Git for Windows."
+            )
+        # POSIX: the OS provides sh/bash; ``acceptable()`` picks it.
         return shell_module.acceptable()
     if alias == "powershell":
         if sys.platform == "win32":
@@ -602,6 +593,50 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
                     "stop_session terminate failed id=%s", active.info.id
                 )
 
+    async def stop_owner(
+        self, session_id: str, owner_agent_id: str
+    ) -> list[Info]:
+        """Terminate the live processes ``owner_agent_id`` started in ``session_id``.
+
+        Used when an agent's loop ends: whatever it left running must not
+        outlive it. Only NON-terminal records are touched.
+
+        The ``stopping`` / ``stopped`` updates ARE published, deliberately: other
+        subscribers need them to settle (the async-job ledger frees the job's
+        concurrency slot on the terminal update; the UI card leaves "running").
+        ``silent`` only drops the final ``Deleted``. Keeping a stale notice away
+        from an owner that is gone is the notice channel's job (its mailbox is
+        closed), not a reason to hide the event from everyone else.
+
+        Returns the :class:`Info` snapshots of the processes that were stopped
+        (taken BEFORE termination, so the caller can name them in a report).
+        """
+        targets = [
+            a
+            for a in list(self._state.processes.values())
+            if a.info.session_id == session_id
+            and a.info.owner_agent_id == owner_agent_id
+            and a.info.status not in TERMINAL_STATUSES
+        ]
+        stopped: list[Info] = []
+
+        async def _stop_one(active: Active) -> Info | None:
+            snapshot = _clone_info(active.info)
+            try:
+                await self._terminate(active, remove=True, silent=True)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "stop_owner terminate failed id=%s", active.info.id
+                )
+                return None
+            return snapshot
+
+        # Concurrently: each kill may wait out a grace period, and the owner's
+        # run is held open until this returns.
+        results = await asyncio.gather(*(_stop_one(a) for a in targets))
+        stopped.extend(s for s in results if s is not None)
+        return stopped
+
     async def adopt(
         self,
         *,
@@ -610,6 +645,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
         command: str,
         cwd: str,
         description: str | None = None,
+        owner_agent_id: str = MAIN_AGENT_ID,
     ) -> Info:
         """M5 auto-background: adopt an already-running subprocess.
 
@@ -677,6 +713,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             extra_env=None,
             shell=None,
             inject_file_guard=False,
+            owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
         )
         info = Info(
             id=process_id,
@@ -695,6 +732,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             signal=None,
             output="",
             time=Time(started=now_ms, updated=now_ms, ended=None),
+            owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
         )
         active = Active(
             info=info,
@@ -1028,6 +1066,7 @@ class SubprocessBackgroundProcessManager(BackgroundProcessManagerPort):
             signal=None,
             output="",
             time=Time(started=now_ms, updated=now_ms, ended=None),
+            owner_agent_id=input.owner_agent_id,
         )
         return Active(
             info=info,

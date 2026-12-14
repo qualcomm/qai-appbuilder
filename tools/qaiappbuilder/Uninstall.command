@@ -28,7 +28,7 @@ MANIFEST="$REPO_ROOT/data/setup_mac_manifest.txt"
 
 echo ""
 echo "  +------------------------------------------+"
-echo "  |   QAI AppBuilder — macOS Uninstall       |"
+echo "  |   QAI Appbuilder — macOS Uninstall       |"
 echo "  +------------------------------------------+"
 echo ""
 

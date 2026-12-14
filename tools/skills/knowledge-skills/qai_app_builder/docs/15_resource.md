@@ -9,13 +9,13 @@
 
 ### 教程和博客
 
-- [QAI AppBuilder Guide](https://github.com/qualcomm/qai-appbuilder/blob/main/docs/guide_zh.md)
+- [QAI Appbuilder Guide](https://github.com/qualcomm/qai-appbuilder/blob/main/docs/guide_zh.md)
 - [GenieAPIService (OpenAI Compatible API Service)](https://github.com/qualcomm/qai-appbuilder/blob/main/docs/genie_guide_zh.md)
 - [大语言模型系列(1): 3分钟上手，在骁龙AI PC上部署DeepSeek!](https://blog.csdn.net/csdnsqst0050/article/details/149425691)
 - [大语言模型系列(2): 本地 OpenAI 兼容 API 服务的配置与部署](https://blog.csdn.net/csdnsqst0050/article/details/150208814)
 - [大语言模型系列(3): Qwen2.5-VL-3B 多模态模型端侧部署](https://blog.csdn.net/csdnsqst0050/article/details/157474571)
 - [高通平台大语言模型精选](https://www.aidevhome.com/?id=51)
-- [QAI AppBuilder on Linux (QCS6490)](https://docs.radxa.com/en/dragon/q6a/app-dev/npu-dev/qai-appbuilder)
+- [QAI Appbuilder on Linux (QCS6490)](https://docs.radxa.com/en/dragon/q6a/app-dev/npu-dev/qai-appbuilder)
 
 ### 示例代码
 
@@ -90,7 +90,7 @@
 
 ## 许可证
 
-QAI AppBuilder 采用 **BSD 3-Clause "New" or "Revised" License**。
+QAI Appbuilder 采用 **BSD 3-Clause "New" or "Revised" License**。
 
 详见：https://github.com/qualcomm/qai-appbuilder/blob/main/LICENSE
 
@@ -130,4 +130,4 @@ QAI AppBuilder 采用 **BSD 3-Clause "New" or "Revised" License**。
 
 **文档版本**：2.1  
 **最后更新**：2026年1月26日  
-**适用于**：QAI AppBuilder v2.0.0+
+**适用于**：QAI Appbuilder v2.0.0+

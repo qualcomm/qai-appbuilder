@@ -14,7 +14,7 @@ Note: Contributions are welcome. Please ensure thorough testing before deploying
 
 ## Introduction
 
-This directory contains three Gradio-based WebUI applications that run AI models locally on the Snapdragon NPU (HTP) via QAI AppBuilder on **Windows on Snapdragon (WoS)** platforms:
+This directory contains three Gradio-based WebUI applications that run AI models locally on the Snapdragon NPU (HTP) via QAI Appbuilder on **Windows on Snapdragon (WoS)** platforms:
 
 | App | Port | Model | Description |
 |-----|------|-------|-------------|
@@ -35,11 +35,11 @@ This directory contains three Gradio-based WebUI applications that run AI models
 
 Refer to [python.md](../../../docs/python.md) for instructions on setting up the **x64** Python environment on WoS.
 
-> **Note:** Use the **x64** version of Python (not ARM64), as QAI AppBuilder requires x64 Python on WoS.
+> **Note:** Use the **x64** version of Python (not ARM64), as QAI Appbuilder requires x64 Python on WoS.
 
-You can also use the [QAI AppBuilder Launcher](../../../tools/launcher/) batch file to set up the environment automatically.
+You can also use the [QAI Appbuilder Launcher](../../../tools/launcher/) batch file to set up the environment automatically.
 
-### Step 2: Install QAI AppBuilder and QNN Libraries
+### Step 2: Install QAI Appbuilder and QNN Libraries
 
 Run the following commands in a Windows terminal:
 
@@ -48,7 +48,7 @@ cd qai-appbuilder\samples\shared\python
 python setup.py
 ```
 
-This automatically downloads and installs the QAI AppBuilder Python package and the required QNN runtime libraries for your device.
+This automatically downloads and installs the QAI Appbuilder Python package and the required QNN runtime libraries for your device.
 
 ### Step 3: Install Python Dependencies for WebUI
 

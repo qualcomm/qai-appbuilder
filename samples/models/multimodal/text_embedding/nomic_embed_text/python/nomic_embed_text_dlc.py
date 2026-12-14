@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Run a Nomic text-embedding DLC through QAI AppBuilder.
+"""Run a Nomic text-embedding DLC through QAI Appbuilder.
 
 DLC Model Download URL:
     https://aihub.qualcomm.com/iot/models/nomic_embed_text
@@ -128,7 +128,7 @@ def _cosine(first: np.ndarray, second: np.ndarray) -> float:
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run text embedding DLC on QAI AppBuilder HTP backend")
+    parser = argparse.ArgumentParser(description="Run text embedding DLC on QAI Appbuilder HTP backend")
     parser.add_argument("--model", required=True, help="Path to the DLC file")
     parser.add_argument("--text", help="Single text to encode. If not provided, enters interactive CLI mode.")
     parser.add_argument("--tokenizer", default="bert-base-uncased", help="Transformers tokenizer name or local path (default: bert-base-uncased)")

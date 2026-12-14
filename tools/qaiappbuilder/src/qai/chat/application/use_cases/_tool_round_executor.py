@@ -44,6 +44,36 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from qai.platform.logging import get_logger
+
+_log = get_logger(__name__)
+
+# Upper bound on reaping one cancelled per-call task (Stop / outer cancel).
+# Same rationale and value as ``streaming._PARALLEL_CANCEL_GRACE_S``: a tool
+# that swallows CancelledError must not keep the round from ending. The task
+# is shielded, so a slow-but-progressing teardown (e.g. exec's shielded
+# tree-kill reap) still completes in the background.
+_CANCEL_REAP_GRACE_S = 5.0
+
+
+async def _reap_cancelled(task: Any, *, tool: str) -> None:
+    """Await a cancelled task for at most :data:`_CANCEL_REAP_GRACE_S`.
+
+    Swallows the reap's own exceptions (incl. CancelledError), like the bare
+    ``await`` it replaces; on timeout it logs and returns.
+    """
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=_CANCEL_REAP_GRACE_S)
+    except TimeoutError:
+        _log.warning(
+            "chat.parallel_tools_cancel_timeout",
+            grace_s=_CANCEL_REAP_GRACE_S,
+            tool=tool,
+            where="tool_round_executor",
+        )
+    except (asyncio.CancelledError, Exception):  # noqa: BLE001
+        pass
+
 # Per-call execution body injected by the caller: given (tool_name, arguments,
 # call_id) returns the raw result (any type) or raises. The skeleton never
 # inspects the value — the caller's result handler does (truncation / ok
@@ -245,17 +275,15 @@ async def execute_tools_in_parallel_stream(
                 for t in (exec_task, abort_task, *interruptible_tasks):
                     if t is None:
                         continue
-                    try:
-                        # ``exec.py`` shields its ``terminate_process_tree``
-                        # reap, so awaiting the cancelled ``exec_task`` here
-                        # blocks until the subprocess is actually killed
-                        # (not merely signalled) before we unwind.
-                        await t
-                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                        # Swallow ONLY this inner reap's exceptions (incl. a
-                        # nested cancel delivered while we await) — the outer
-                        # ``raise`` below preserves the real cancel.
-                        pass
+                    # ``exec.py`` shields its ``terminate_process_tree``
+                    # reap, so awaiting the cancelled ``exec_task`` here
+                    # normally blocks until the subprocess is actually killed
+                    # (not merely signalled) before we unwind. Bounded so a
+                    # tool that ignores the cancel cannot wedge Stop. Swallows
+                    # ONLY this inner reap's exceptions (incl. a nested cancel
+                    # delivered while we await) — the outer ``raise`` below
+                    # preserves the real cancel.
+                    await _reap_cancelled(t, tool=name)
                 raise
             finally:
                 # Reap whatever is still pending on ANY loop exit (the abort or
@@ -267,10 +295,7 @@ async def execute_tools_in_parallel_stream(
                     if t is None or t.done():
                         continue
                     t.cancel()
-                    try:
-                        await t
-                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                        pass
+                    await _reap_cancelled(t, tool=name)
             if outcome_kind == "done":
                 # Surface the real result (or its exception) — re-raising here
                 # lets the ``return_exceptions=True`` capture below record it as

@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import platform
 import re
 import sys
 import tempfile
@@ -50,6 +49,7 @@ from qai.platform.child_process_deny_audit import (
     notify_child_protected_deny,
     parse_and_strip_deny_markers,
 )
+from qai.platform.background_process.shell import nul_redirects_to_dev_null
 from qai.platform.logging import get_logger
 from qai.platform.process import (
     best_effort_tree_kill,
@@ -57,6 +57,7 @@ from qai.platform.process import (
     no_window_creationflags,
     terminate_process_tree,
 )
+from qai.platform.process import git_shell as _git_shell
 from qai.platform.process.ports import (
     ProcessExecutionRequest,
     ProcessRunnerPort,
@@ -65,7 +66,10 @@ from qai.platform.process.ports import (
     ProcessStdoutFrame,
     ProcessTerminatedFrame,
 )
-from qai.platform.turn_soft_steer_ctx import get_turn_soft_steer_ctx
+from qai.platform.turn_soft_steer_ctx import (
+    get_tool_caller,
+    get_turn_soft_steer_ctx,
+)
 
 # ---------------------------------------------------------------------------
 # D2-B: native FileGuard denial probe type alias.
@@ -158,7 +162,25 @@ _PS_OPERATOR_PATTERN = re.compile(
     r"\s-(?:eq|ne|gt|lt|ge|le|like|notlike|match|notmatch|contains|in|notin)\s"
 )
 _PS_PIPE_SHORTCUT_PATTERN = re.compile(r"\|\s*[%?]\s")
+_PS_LAST_STATUS_PATTERN = re.compile(r"\$\?")
+# A here-string opener ``@'`` / ``@"`` ends its line (PowerShell requires the newline); cmd and
+# sh have no such thing. Matched on the FULL text: the body is quoted and may hold anything.
+_PS_HERESTRING_PATTERN = re.compile(r"(?<![\w'\"])@['\"][ \t]*\r?$", re.MULTILINE)
+# The call operator after a pipe / ``;``: ``@'...'@ | & 'python.exe' -``. Rule 1 only knows it
+# at the START of a command. (cmd's ``a & b`` is a separator, so it is not matched bare.)
+_PS_CALL_OPERATOR_PATTERN = re.compile(r"(?:\|\s*|;\s*)&\s+(?:['\"$]|\w)")
 _PS_OUTFILE_PATTERN = re.compile(r"\|\s*Out-File\b", re.IGNORECASE)
+
+# A quoted string (``"..."`` / ``'...'``, backslash escapes honoured). Its CONTENT is data for
+# the program being run, not shell syntax: ``node -e "...getElementById('new-game')..."`` has
+# ``new-game`` in it, which the Verb-Noun cmdlet pattern reads as the cmdlet ``New-Game``. That
+# routed a node command to PowerShell (2026-12-07), where a failing native command exits 0.
+_QUOTED_STRING_PATTERN = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
+
+
+def _strip_quoted_strings(command: str) -> str:
+    """Return *command* with the content of every quoted string removed (quotes kept)."""
+    return _QUOTED_STRING_PATTERN.sub('""', command)
 
 # POSIX-only syntax markers (2026-08-09).  These decide ``sh`` BEFORE the
 # PowerShell heuristics below, because several of them co-occur with ``$VAR``
@@ -197,34 +219,51 @@ def _detect_shell_type(command: str) -> str:
 
     The POSIX arm runs FIRST and deliberately precedes rule 3 (``$VAR`` →
     PowerShell): a heredoc body legitimately contains ``$HOME``, and routing
-    that to PowerShell truncates the payload.  It is also gated on a RUNNABLE
-    PortableGit shell — ``auto`` is an IMPLICIT choice, so when no ``sh`` can
+    that to PowerShell truncates the payload.  It is also gated on a usable
+    Git Bash — ``auto`` is an IMPLICIT choice, so when no ``sh`` can
     be spawned we fall through to the previous cmd/PowerShell verdict rather
     than turning a command that used to run into a hard ``ToolError``.  An
     EXPLICIT ``shell='sh'`` still raises in :func:`_select_shell`, because
     that is what the caller asked for.
     """
     cmd = command.strip()
-    # 0. POSIX-only syntax → sh, provided a runnable PortableGit shell exists.
+    # -1. A here-string is definitive PowerShell and is checked BEFORE the POSIX arm: its body is
+    #     free text and may contain ``&&`` / ``$(`` that would send it to sh. Run as cmd it died
+    #     with ``'import' is not recognized`` and ``Unable to initialize device PRN`` (2026-12-07).
+    if _PS_HERESTRING_PATTERN.search(cmd):
+        return "powershell"
+    # 0. POSIX-only syntax → sh, provided a Git Bash exists.
     if _uses_posix_syntax(cmd) and _resolve_portable_git_shell("sh") is not None:
         return "sh"
     # 1. Starts with the call operator ``& `` — definitive PowerShell.
     if re.match(r"^&\s", cmd):
         return "powershell"
+    # Rules 2 and 4-6 look for SYNTAX, so they read the command with quoted strings emptied: a
+    # word like ``new-game`` or `` -in `` inside a string belongs to the program, not the shell.
+    # (Rule 3 keeps the full text: ``"$env:X"`` interpolates in PowerShell.)
+    syntax = _strip_quoted_strings(cmd)
     # 2. Verb-Noun cmdlet pattern (Get-ChildItem, Test-Path, ...).
-    if _PS_CMDLET_PATTERN.search(cmd):
+    if _PS_CMDLET_PATTERN.search(syntax):
         return "powershell"
     # 3. $-variable syntax ($env:VAR, $x) but not cmd-style %VAR%.
     if re.search(r"\$\w+", cmd) and not re.search(r"%\w+%", cmd):
         return "powershell"
+    # 3b. ``$?`` (last-command-succeeded) is not matched by ``\$\w+``. Only OUTSIDE quotes: inside
+    #     a string it is usually a regex (``/a$?/``) belonging to the program being run.
+    #     ``node --version; if ($?) { ... }`` was sent to cmd, which passed ``--version;`` to node.
+    if _PS_LAST_STATUS_PATTERN.search(syntax):
+        return "powershell"
+    # 3c. ``| & 'exe'`` / ``; & 'exe'``: the call operator after a pipe or ``;``.
+    if _PS_CALL_OPERATOR_PATTERN.search(syntax):
+        return "powershell"
     # 4. PowerShell comparison / logic operators.
-    if _PS_OPERATOR_PATTERN.search(cmd):
+    if _PS_OPERATOR_PATTERN.search(syntax):
         return "powershell"
     # 5. Pipeline shortcuts |% / |? (ForEach-Object / Where-Object aliases).
-    if _PS_PIPE_SHORTCUT_PATTERN.search(cmd):
+    if _PS_PIPE_SHORTCUT_PATTERN.search(syntax):
         return "powershell"
     # 6. Out-File pipelines.
-    if _PS_OUTFILE_PATTERN.search(cmd):
+    if _PS_OUTFILE_PATTERN.search(syntax):
         return "powershell"
     return "cmd"
 
@@ -261,6 +300,16 @@ _POWERSHELL_ALIAS_REMOVAL_PRELUDE = (
 # serialisation (verified empirically).
 _POWERSHELL_PROGRESS_SILENCE_PRELUDE = "$ProgressPreference='SilentlyContinue';"
 
+# ``powershell -File script.ps1`` exits 0 when the script's last statement is a NATIVE command
+# that failed (``node bad.js`` -> stderr trace, exit code 0): ``-File`` does not forward
+# ``$LASTEXITCODE``. The exec tool then reported ``ok`` for a failed command. Reset it first so a
+# stale value from the host cannot leak in, and re-raise it as the script's exit code at the end -
+# only when the LAST statement failed (``$?``), so ``native-fail; Write-Host done`` still exits 0.
+_POWERSHELL_EXITCODE_RESET = "$global:LASTEXITCODE=0;"
+_POWERSHELL_EXITCODE_EPILOGUE = (
+    "\nif (-not $? -and $LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+)
+
 
 def _wrap_powershell_command(command: str) -> str:
     """Prefix a PowerShell command with the noise-suppression preludes.
@@ -285,13 +334,21 @@ def _wrap_powershell_command(command: str) -> str:
     ):
         # Alias prelude already present in the user command; still prepend the
         # progress-silence prelude (it never conflicts with alias removal).
-        return _POWERSHELL_PROGRESS_SILENCE_PRELUDE + " " + command
+        return (
+            _POWERSHELL_PROGRESS_SILENCE_PRELUDE
+            + _POWERSHELL_EXITCODE_RESET
+            + " "
+            + command
+            + _POWERSHELL_EXITCODE_EPILOGUE
+        )
     return (
         _POWERSHELL_PROGRESS_SILENCE_PRELUDE
+        + _POWERSHELL_EXITCODE_RESET
         + " "
         + _POWERSHELL_ALIAS_REMOVAL_PRELUDE
         + " "
         + command
+        + _POWERSHELL_EXITCODE_EPILOGUE
     )
 
 
@@ -397,115 +454,20 @@ def _write_powershell_script_temp(wrapped_command: str) -> Path:
 
 
 def _pe_machine(path: Path) -> int | None:
-    """Return the PE ``Machine`` value of a Windows executable, or ``None``.
-
-    Reads the COFF header machine field (offset ``e_lfanew + 4``). Used to
-    verify a PortableGit ``sh.exe`` / ``bash.exe`` (and its real MSYS backend)
-    matches the CURRENT process architecture BEFORE spawning it — a mismatched
-    binary (e.g. an x86-64 backend spawned from an ARM64-native parent, with
-    x64 emulation disabled) fails to load with ``0xC000007B``
-    (STATUS_INVALID_IMAGE_FORMAT), not a clean error. Any read failure returns
-    ``None``.
-
-    PE machine constants: ``0x8664`` = x86-64, ``0xAA64`` = ARM64,
-    ``0x014C`` = x86-32.
-    """
-    try:
-        with path.open("rb") as fh:
-            if fh.read(2) != b"MZ":
-                return None
-            fh.seek(0x3C)
-            e_lfanew = int.from_bytes(fh.read(4), "little")
-            fh.seek(e_lfanew)
-            if fh.read(4) != b"PE\x00\x00":
-                return None
-            return int.from_bytes(fh.read(2), "little")
-    except OSError:
-        return None
-
-
-def _current_pe_machine() -> int | None:
-    """PE ``Machine`` value matching the current Python process architecture.
-
-    Uses ``platform.machine()`` (the running interpreter's arch) so we only
-    accept a PortableGit shell the OS can actually run in THIS process. Returns
-    ``None`` for an unrecognised arch (then no PE-arch check is applied).
-    """
-    machine = platform.machine().upper()
-    if machine in ("AMD64", "X86_64", "EM64T"):
-        return 0x8664
-    if machine in ("ARM64", "AARCH64"):
-        return 0xAA64
-    if machine in ("X86", "I386", "I686"):
-        return 0x014C
-    return None
+    """PE ``Machine`` of an executable (shared impl: ``qai.platform.process.git_shell``)."""
+    return _git_shell.pe_machine(path)
 
 
 def _resolve_portable_git_shell(shell_name: str) -> str | None:
-    r"""Resolve the FULL path to PortableGit's ``sh.exe`` / ``bash.exe``, or None.
+    r"""Resolve the absolute path of a Git ``sh.exe`` / ``bash.exe``, or None.
 
-    State-Truth-First (AGENTS.md 铁律4): Windows has no ``sh`` on PATH, and a
-    bare ``argv[0]="sh"`` cannot be spawned by ``create_subprocess_exec``. We
-    resolve the ABSOLUTE path from the same structural anchor ``_build_exec_env``
-    uses (``%LOCALAPPDATA%\QAIModelBuilder\git``) — never a hard-coded per-user
-    path.
-
-    Architecture selection (2026-07-12): PortableGit ships the shell under both
-    ``bin\`` and ``usr\bin\``, and on a Windows-on-Snapdragon install these can
-    differ (``bin\sh.exe`` = ARM64 native, ``usr\bin\sh.exe`` = x86-64). We
-    prefer the candidate whose PE machine MATCHES the current process (so the
-    front-end we spawn is native and directly loadable). We do NOT try to
-    predict whether the MSYS backend it may fork into can run — that depends on
-    the host's runtime x86 emulation, which is not knowable from the file
-    headers; if it genuinely cannot run, the child surfaces a normal non-zero
-    exit rather than us pre-emptively disabling a working shell.
-
-    Returns the arch-matching front-end path; if none matches the process arch,
-    the first existing candidate; ``None`` when PortableGit is absent /
-    ``LOCALAPPDATA`` is empty (caller raises a friendly ToolError).
+    Thin wrapper over :func:`qai.platform.process.git_shell.resolve_git_shell`
+    (shared with ``background_process``).
+    Looks for the system Git for Windows (registry ``InstallPath`` /
+    ``Program Files\Git``, ``bin\`` wrapper only). The name is kept because
+    callers and tests patch it.
     """
-    if shell_name not in ("sh", "bash"):
-        return None
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if not local_app_data:
-        return None
-    git_root = Path(local_app_data) / "QAIModelBuilder" / "git"
-    exe = f"{shell_name}.exe"
-    # ``bin\`` first: on WoS it holds the ARM64-native front-end; ``usr\bin\``
-    # is the fallback (and the x86-64 build on WoS).
-    candidates = [git_root / "bin" / exe, git_root / "usr" / "bin" / exe]
-    existing = [c for c in candidates if c.is_file()]
-    if not existing:
-        return None
-    want = _current_pe_machine()
-    chosen: str | None = None
-    if want is not None:
-        # Prefer the front-end whose arch matches this process (native, no
-        # cross-arch load of argv[0] itself).
-        for candidate in existing:
-            if _pe_machine(candidate) == want:
-                chosen = str(candidate)
-                break
-    if chosen is None:
-        chosen = str(existing[0])
-    # TEMP DIAGNOSTIC (2026-07-12): capture daemon-side resolution truth.
-    try:
-        import platform as _plat
-        _diag = (
-            f"resolve({shell_name}) LOCALAPPDATA={local_app_data!r} "
-            f"machine={_plat.machine()!r} want=0x{want or 0:X} "
-            f"existing={[(str(c), '0x%X' % (_pe_machine(c) or 0)) for c in existing]} "
-            f"chosen={chosen!r}"
-        )
-        with open(
-            Path(os.environ.get("TEMP", "C:/Windows/Temp")) / "qai_sh_debug.log",
-            "a", encoding="utf-8",
-        ) as _fh:
-            import datetime as _dt
-            _fh.write(f"[{_dt.datetime.now().isoformat()}] pid={os.getpid()} {_diag}\n")
-    except Exception:
-        pass
-    return chosen
+    return _git_shell.resolve_git_shell(shell_name)
 
 
 _WIN_PATH_RE = re.compile(
@@ -624,12 +586,11 @@ def _select_shell(
     Callers that cannot pass *tmp_paths_out* can recover the path from the
     argv (``argv[argv.index("-File") + 1]``) instead.
 
-    ``sh`` / ``bash`` on Windows are resolved to a USABLE PortableGit shell
-    (arch-matching front-end AND backend, see :func:`_resolve_portable_git_shell`);
-    when no runnable shell exists (PortableGit missing, or its MSYS backend is a
-    non-matching architecture such as x86-64 on an ARM64 host without x64
-    emulation) a friendly :class:`ToolError` is raised — steering the model to
-    ``cmd`` / ``powershell`` — rather than spawning a child that crashes with
+    ``sh`` / ``bash`` on Windows are resolved to the system Git for Windows'
+    ``bin/{sh,bash}.exe`` (see :func:`_resolve_portable_git_shell`; only the
+    file's existence is checked, the shell is not launched to probe it);
+    when none exists a friendly :class:`ToolError` is raised — steering the
+    model to ``cmd`` / ``powershell`` — rather than spawning a child that crashes with
     ``0xC000007B``.
     """
     shell = _resolve_shell(command, shell)
@@ -654,19 +615,21 @@ def _select_shell(
         # POSIX: rely on PATH resolution (``/bin/sh`` / ``/bin/bash``).
         if sys.platform != "win32":
             return [shell, "-c", command], False
-        # Windows: resolve the PortableGit shell's absolute path (arch-matching
+        # Windows: resolve the Git Bash absolute path (system Git for Windows;
         # front-end). A bare ``argv[0]="sh"`` cannot be spawned by
-        # create_subprocess_exec, so a missing PortableGit must fail with a
+        # create_subprocess_exec, so a missing Git Bash must fail with a
         # clear hint rather than a spawn crash.
         resolved = _resolve_portable_git_shell(shell)
         if resolved is None:
             raise ToolError(
-                f"exec: shell='{shell}' 在本机不可用（未找到 PortableGit "
-                f"{shell}.exe）。请运行 Setup.bat --git 安装 PortableGit 到 "
-                "%LOCALAPPDATA%\\QAIModelBuilder\\git，或改用 shell='cmd' / "
-                "shell='powershell' 执行该命令。"
+                f"exec: shell='{shell}' is not available on this machine "
+                f"(Git for Windows {shell}.exe not found via the registry "
+                "InstallPath or Program Files\\Git). Do NOT retry shell='sh': "
+                "re-run this command with shell='cmd' or shell='powershell' "
+                "(use native syntax for that shell). If the user wants POSIX "
+                "tools, they can install Git for Windows."
             )
-        command = _sanitize_win_paths_for_bash(command)
+        command = nul_redirects_to_dev_null(_sanitize_win_paths_for_bash(command))
         return [resolved, "-c", command], False
     raise ToolError(f"exec: unknown shell {shell!r}")
 
@@ -977,6 +940,10 @@ async def _dispatch_exec(
             # Windows: don't flash a console window for the child (no-op on
             # POSIX). stdout/stderr are still captured via the pipes above.
             creationflags=no_window_creationflags(),
+            # POSIX: lead a new session / process group so Stop / timeout can
+            # kill the whole subtree, not just the shell. See
+            # ``qai.platform.process.tree_kill``.
+            start_new_session=sys.platform != "win32",
         )
     except FileNotFoundError as e:
         raise ToolError(f"exec: shell binary not found: {e}") from e
@@ -1194,13 +1161,25 @@ async def _dispatch_exec(
                 " — cannot adopt, command will keep blocking",
             )
             return False
+        # Who is running this exec decides who owns (and is told about) the
+        # process. ``session_id`` must be the CONVERSATION id - the key
+        # ``stop_owner`` and the ``background_process`` tool match on - not the
+        # tab id this context carries. Without a caller (non-chat use) the old
+        # attribution stands.
+        _caller = get_tool_caller()
+        _owner = _caller[0] if _caller else "main"
+        _session = (
+            (_caller[1] if _caller and _caller[1] else None)
+            or _soft_ctx.owner_session_id
+        )
         try:
             info = await bg_mgr.adopt(
                 proc=proc,
-                session_id=_soft_ctx.owner_session_id,
+                session_id=_session,
                 command=command,
                 cwd=str(cwd_str) if cwd_str else "",
                 description=None,
+                owner_agent_id=_owner,
             )
         except Exception as adopt_exc:  # noqa: BLE001 — never break the tool
             _log.warning(
@@ -1429,7 +1408,10 @@ async def _dispatch_exec(
             f" result will be delivered to you automatically when it"
             f" finishes — you do NOT need to poll for it. Handle the new"
             f" message; do not report this command as finished or failed,"
-            f" and do not re-run it.",
+            f" and do not re-run it. If you are a sub-agent and your answer"
+            f" depends on this job's result, wait for it with"
+            f" background_process wait before you finish: a job still"
+            f" running when you finish is stopped.",
             command=command,
             shell=shell,
             stdout=out_text,
@@ -1917,23 +1899,6 @@ async def _run_via_process_runner(
         output_byte_cap=EXEC_MAX_OUTPUT_BYTES,
         ask_pending_probe=ask_pending_probe,
     )
-    # TEMP DIAGNOSTIC (2026-07-12): capture the EXACT argv + PATH the daemon
-    # hands to the runner, so a spawn crash (0xC000007B) can be diagnosed.
-    try:
-        _env = _build_exec_env(guard_token=guard_token, allow_x86=allow_x86)
-        with open(
-            Path(os.environ.get("TEMP", "C:/Windows/Temp")) / "qai_sh_debug.log",
-            "a", encoding="utf-8",
-        ) as _fh:
-            import datetime as _dt
-            _fh.write(
-                f"[{_dt.datetime.now().isoformat()}] pid={os.getpid()} "
-                f"RUNNER argv={list(argv)} cwd={cwd!r} "
-                f"runner={type(runner).__name__} "
-                f"PATH_head={_env.get('PATH','')[:400]!r}\n"
-            )
-    except Exception:
-        pass
     # D2-B: sample wall-clock BEFORE the runner spawns the child so the
     # post-run audit query can filter to denies triggered by THIS subprocess.
     spawn_started_at = datetime.now(tz=timezone.utc)

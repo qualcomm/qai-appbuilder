@@ -2,7 +2,7 @@
 
 ## Overview
 
-**QuickSRNet Medium** is a lightweight image super-resolution model that upscales images by 4×, running on the Snapdragon NPU (HTP) via QAI AppBuilder. It is faster and more efficient than Real-ESRGAN variants.
+**QuickSRNet Medium** is a lightweight image super-resolution model that upscales images by 4×, running on the Snapdragon NPU (HTP) via QAI Appbuilder. It is faster and more efficient than Real-ESRGAN variants.
 
 - **Task**: Image Super-Resolution (4× upscaling)
 - **Input**: Any RGB image

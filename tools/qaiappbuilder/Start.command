@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 # =============================================================================
-# Start.command — macOS launcher for QAI AppBuilder
+# Start.command — macOS launcher for QAI Appbuilder
 #
 # STARTER SCRIPT. Checks for existing Python environment, bootstraps if missing.
 #   1. Resolves the repo root directory
@@ -91,7 +91,7 @@ else
     mkdir -p "$REPO_ROOT/envs"
     "$PYTHON" -m venv "$VENV_DIR"
     "$VENV_DIR/bin/pip" install --upgrade pip
-    echo "[INFO] Installing QAI AppBuilder (pip install -e .)..."
+    echo "[INFO] Installing QAI Appbuilder (pip install -e .)..."
     "$VENV_DIR/bin/pip" install -e .
     echo "[OK]   Minimal environment ready."
     echo ""
@@ -149,7 +149,7 @@ free_port_mac() {
 # --- 6. Launch server (background) + show clickable WebUI URL --------------
 echo ""
 echo "  +------------------------------------------+"
-echo "  |   QAI AppBuilder  -  Starting...         |"
+echo "  |   QAI Appbuilder  -  Starting...         |"
 echo "  +------------------------------------------+"
 echo ""
 echo "[INFO] Launching server on port $PORT (bind $HOST) ..."
@@ -160,7 +160,7 @@ echo "[INFO] Browser will auto-open once the server is ready..."
 # closes or Ctrl+C is pressed.
 cleanup() {
     echo ""
-    echo "[INFO] Shutting down QAI AppBuilder..."
+    echo "[INFO] Shutting down QAI Appbuilder..."
     [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
     pkill -f "apps.cli.serve" 2>/dev/null
     pkill -f "apps.api" 2>/dev/null

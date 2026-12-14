@@ -57,7 +57,7 @@ const index = {
     modelsDescShort: "查看可用模型列表",
     newDescFull: "<strong>保存</strong>当前会话历史后开启新会话，历史记录保留在 Chat 界面可查看。<br><em>回复：已开启新会话 ✨</em>",
     newDescShort: "保存当前会话后开启新会话",
-    rebootDescFull: "重启整个 QAIModelBuilder 服务，重启完成后微信和飞书通道将自动重连。<br><em>回复：系统正在重启，请稍候... 🔄</em>",
+    rebootDescFull: "重启整个 QAI Appbuilder 服务，重启完成后微信和飞书通道将自动重连。<br><em>回复：系统正在重启，请稍候... 🔄</em>",
     rebootFeishuDesc: "重启服务，重启后飞书通道自动重连",
     rebootWechatDesc: "重启服务，重启后微信通道自动重连",
     renameDescFull: "重命名当前会话。",
@@ -436,7 +436,7 @@ const index = {
   sshInstances: "{count} 个远端实例",
   sshKeyPath: "私钥路径",
   sshMode: "SSH 部署",
-  sshModeHint: "通过 SSH 将 QAI AppBuilder 部署到远端设备",
+  sshModeHint: "通过 SSH 将 QAI Appbuilder 部署到远端设备",
   sshNewServer: "新服务器",
   sshOpen: "打开",
   sshOpenBlocked: "浏览器拦截了启动后自动打开的标签页。请手动打开：",
@@ -445,6 +445,9 @@ const index = {
   sshPassword: "密码",
   sshPort: "SSH 端口",
   sshRemotePort: "远端应用端口",
+  sshVersion: "QAI Appbuilder 版本",
+  sshVersionHint:
+    "安装时使用。板子上已有 ~/qaiappbuilder 时会跳过下载，此选择不生效——要换版本请先删除该目录。",
   sshEnableSso: "启用 SSO 登录（Okta）",
   sshEnableSsoHint:
     "以 Okta 登录门禁启动远端服务。隧道会在本机绑定同一个端口，这是登录回调能回到板子的前提。只有上面列出的端口在 Okta 注册过。",
