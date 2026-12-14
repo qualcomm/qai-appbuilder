@@ -774,16 +774,20 @@ iotensor::StatusCode iotensor::IOTensor::convertToFloat(float** out, Qnn_Tensor_
   // caller did not supply a buffer: zero-filling would touch every page of a possibly huge
   // (tens of MB) logits/KV tensor a second time.
   float* localBuf = nullptr;
-  if (nullptr == *out) {
-    // nosemgrep: reusable-workflows.semgrep_rules.uninit.heap.must
+  // Read *out once, before it can be assigned the malloc'ed pointer below, and use 'dst' from here
+  // on. Re-reading *out after the allocation is reported by the Semgrep rule uninit.heap.must as a
+  // read of uninitialized heap memory, although it only copies the pointer; the buffer itself is
+  // fully written by the conversion in the switch below.
+  float* dst = *out;
+  if (nullptr == dst) {
     localBuf = static_cast<float*>(malloc((elementCount ? elementCount : 1) * sizeof(float)));
     if (nullptr == localBuf) {
       QNN_ERROR("failure in allocateBuffer<float>");
       return StatusCode::FAILURE;
     }
+    dst  = localBuf;
     *out = localBuf;
   }
-  float* const dst = *out;
   switch (QNN_TENSOR_GET_DATA_TYPE(tensor)) {
     case QNN_DATATYPE_FLOAT_16:     // zw. Enabling fp16 execution
       if (!datautil::floatNToFloat32(
