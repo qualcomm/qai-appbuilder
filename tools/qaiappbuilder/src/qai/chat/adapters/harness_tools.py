@@ -222,6 +222,13 @@ QUESTION_TOOL_SCHEMA: dict[str, Any] = {
                                     "Allow selecting more than one option."
                                 ),
                             },
+                            "optional": {
+                                "type": "boolean",
+                                "description": (
+                                    "True = the user may skip this question "
+                                    "(Next / Review enabled with no answer)."
+                                ),
+                            },
                         },
                     },
                 },
@@ -819,6 +826,9 @@ def _parse_one_question(raw: Any) -> dict[str, Any] | None:
     multiple = raw.get("multiple")
     if isinstance(multiple, bool):
         parsed["multiple"] = multiple
+
+    if raw.get("optional") is True:
+        parsed["optional"] = True
 
     options = raw.get("options")
     if isinstance(options, list):

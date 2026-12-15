@@ -27,6 +27,7 @@ QNNContext::QNNContext(const std::string& model_name,
                        bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs) {
     m_model_name = model_name;
 
+    dropInputMeta(model_name);  // a re-created model may have new metadata
     g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
 }
 
@@ -48,6 +49,7 @@ QNNContext::QNNContext(const std::string& model_name,
     m_model_name = model_name;
     m_lora_adapters = lora_adapters;
 
+    dropInputMeta(model_name);  // a re-created model may have new metadata
     g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
 }
 
@@ -120,9 +122,10 @@ uint64_t QNNContext::getProfilingEvent(uint32_t eventType){
 }
 
 QNNContext::~QNNContext() {
-    if (m_proc_name.empty())
+    if (m_proc_name.empty()) {
+        dropInputMeta(m_model_name);
         g_LibAppBuilder.ModelDestroy(m_model_name);
-    else {
+    } else {
         dropNativeInputMeta_P(m_model_name, m_proc_name);
         g_LibAppBuilder.ModelDestroy(m_model_name, m_proc_name);
     }
@@ -148,10 +151,11 @@ QNNContext::InferenceAsync(const ShareMemory& share_memory, const std::vector<py
     std::vector<py::array> keepAlive;
     const bool floatMode = isFloat32Request(input_data_type);
 
-    // NATIVE mode: model input metadata (cached per model/proc) to validate input dtype/size.
-    NativeInputMeta inMeta;
+    // NATIVE mode: model input metadata (cached per model/proc) to validate input dtype/size. The Svc
+    // metadata describes graph 0 only, so the inputs of other graphs are not validated.
+    NativeInputMetaPtr inMeta = noInputMeta();
     if (!floatMode) {
-        inMeta = getNativeInputMeta_P(m_model_name, m_proc_name);
+        inMeta = getProcInputMeta(m_model_name, m_proc_name, graphIndex);
     }
 
     for (auto i = 0; i < (int)input.size(); i++) {
@@ -164,7 +168,7 @@ QNNContext::InferenceAsync(const ShareMemory& share_memory, const std::vector<py
         } else {
             py::array carr = py::array::ensure(input[i], py::array::c_style);
             if (!carr) throw std::runtime_error("Failed to ensure contiguous input array");
-            validateNativeInput(m_model_name, static_cast<size_t>(i), carr, inMeta.dtypes, inMeta.shapes);
+            validateNativeInput(m_model_name, static_cast<size_t>(i), carr, inMeta->dtypes, inMeta->shapes);
             py::buffer_info buf = carr.request();
             keepAlive.push_back(carr);
             inputBuffers.push_back(reinterpret_cast<uint8_t*>(buf.ptr));
@@ -287,6 +291,16 @@ PYBIND11_MODULE(appbuilder, m) {
     m.def("set_profiling_level", &set_profiling_level, "Set QNN profiling level.");
     m.def("set_perf_profile", &set_perf_profile, "Set HTP perf profile.");
     m.def("rel_perf_profile", &rel_perf_profile, "Release HTP perf profile.");
+
+    // Output buffer pool used by model_inference() (see QNN_OutputPoolAlloc() in LibAppBuilder.hpp).
+    m.def("output_pool_trim", []() { QNN_OutputPoolTrim(); },
+          "Free all idle blocks held by the output buffer pool.");
+    m.def("output_pool_set_limit_mb", [](size_t mb) { return QNN_OutputPoolSetLimitMB(mb); }, py::arg("mb"),
+          "Set the output buffer pool idle limit in MB (0 disables pooling). Returns the previous limit.");
+    m.def("output_pool_get_limit_mb", []() { return QNN_OutputPoolGetLimitMB(); },
+          "Get the output buffer pool idle limit in MB.");
+    m.def("output_pool_get_idle_bytes", []() { return QNN_OutputPoolGetIdleBytes(); },
+          "Get the number of bytes currently held idle by the output buffer pool.");
 
 
     py::class_<ShareMemory>(m, "ShareMemory")

@@ -28,11 +28,13 @@
  */
 import type { ChatStreamFrame } from "@/types/streaming";
 import { IS_INTERNAL } from "@/edition";
+import { queuePanelForToolResult } from "@/composables/extensionToolPanels";
 import type {
   ChatMessage,
   ChatTab,
   ChatToolCall,
   ChatMessageUsage,
+  TaskSummary,
   ImplementationItemVM,
   SubAgentBlock,
   SubAgentErrorKind,
@@ -208,7 +210,7 @@ export function looksLikeQuotaExhaustion(message: string): boolean {
  *  An unrecognised kind (a backend newer than this client) returns `undefined`
  *  so the card degrades to the plain `error` string rather than rendering an
  *  unstyled slot keyed by a value `ERROR_STYLES` has no entry for. */
-function _asSubAgentErrorKind(raw: unknown): SubAgentErrorKind | undefined {
+export function _asSubAgentErrorKind(raw: unknown): SubAgentErrorKind | undefined {
   return typeof raw === "string" && raw in _SUB_AGENT_ERROR_KINDS
     ? (raw as SubAgentErrorKind)
     : undefined;
@@ -1483,6 +1485,20 @@ const handleToolResult: FrameHandler = (tab, frame, ctx) => {
 
   const output = stringifyToolResult(payload.result);
   const isError = isToolErrorOutput(output);
+  // An extension tool may ask for one of its panels (manifest `tools[].opens_panel`), e.g. the
+  // Qualcomm Case Manager form once the assistant saved a draft. It is only QUEUED here and opens
+  // when the turn ends (`confirmDone`), so it never covers the assistant's closing words. A
+  // replayed frame (reconnect / reload) is history, not a new result. Never lets a bad result break
+  // the card below.
+  try {
+    if (ctx.isBackfill !== true) {
+      queuePanelForToolResult(tab.id, tool, output, isError || payload.error_code !== undefined, () =>
+        ctx.setActiveMode(null),
+      );
+    }
+  } catch {
+    /* the panel is a convenience; the tool card must still settle */
+  }
   // Structured, user-fixable failure code (e.g. TLS-untrusted from web_search).
   // The backend now carries it as a dedicated `tool_result` frame field
   // (`payload.error_code`, a string) because the rendered `result` text drops
@@ -1711,6 +1727,12 @@ const handleEnd: FrameHandler = (_tab, frame, ctx) => {
   const rid = payload.request_id;
   if (typeof rid === "string" && rid !== "") {
     ctx.patchTab({ streamingRequestId: rid });
+  }
+  // Per-user-task totals (main + every sub-agent round, wall-clock) on the
+  // supplementary end frame; stamped onto `meta.task_summary` in confirmDone.
+  const ts = payload.task_summary;
+  if (ts !== null && typeof ts === "object") {
+    ctx.patchTab({ streamingTaskSummary: ts as TaskSummary });
   }
   // §3.1 tail-append: the persisted assistant Message id for this turn (same
   // supplementary end frame that carries `request_id`). Capture it so

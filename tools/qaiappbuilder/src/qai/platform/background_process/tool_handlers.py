@@ -41,12 +41,14 @@ import dataclasses
 from typing import Any
 
 from .ports import (
+    MAIN_AGENT_ID,
     BackgroundProcessManagerPort,
     Info,
     InvalidReadyPattern,
     ManagerError,
     Ready,
     ReadyPortInUse,
+    ShellUnavailable,
     StartInput,
 )
 from .tool_schemas import validate_params
@@ -115,6 +117,7 @@ async def handle_background_process(
     *,
     manager: BackgroundProcessManagerPort,
     session_id: str,
+    owner_agent_id: str = MAIN_AGENT_ID,
 ) -> dict[str, Any]:
     """Dispatch a ``background_process`` LLM tool invocation.
 
@@ -127,6 +130,9 @@ async def handle_background_process(
             :class:`StartInput.session_id` for ``start`` and as the
             ``list`` filter so the LLM only sees its own session's
             processes.
+        owner_agent_id: The agent making the call (:data:`MAIN_AGENT_ID`
+            or a sub-agent id); recorded on a ``start`` so the process can
+            be attributed to, and cleaned up with, its starter.
 
     Returns:
         JSON-serializable response dict.  Successful responses carry
@@ -170,6 +176,7 @@ async def handle_background_process(
                 # False, so their child processes are never subject to the
                 # native hook and will not trigger authorization dialogs.
                 inject_file_guard=bool(params.get("_inject_file_guard", False)),
+                owner_agent_id=owner_agent_id or MAIN_AGENT_ID,
             )
             info = await manager.start(start_input)
         except InvalidReadyPattern as e:
@@ -182,6 +189,12 @@ async def handle_background_process(
             return {
                 "ok": False,
                 "error_code": "ready_port_in_use",
+                "message": str(e),
+            }
+        except ShellUnavailable as e:
+            return {
+                "ok": False,
+                "error_code": "shell_unavailable",
                 "message": str(e),
             }
         except ManagerError as e:

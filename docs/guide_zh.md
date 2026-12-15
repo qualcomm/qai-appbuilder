@@ -1,4 +1,4 @@
-# QAI AppBuilder 使用指南
+# QAI Appbuilder 使用指南
 
 <div align="center">
   <h2>基于 Qualcomm® AI Runtime SDK 的快速 AI 应用开发框架</h2>
@@ -11,7 +11,7 @@
 
 1. [简介](#1-简介)
    
-   - 1.1 [什么是 QAI AppBuilder？](#11-什么是-qai-appbuilder)
+   - 1.1 [什么是 QAI Appbuilder？](#11-什么是-qai-appbuilder)
    - 1.2 [主要特性](#12-主要特性)
    - 1.3 [系统架构](#13-系统架构)
    - 1.4 [适用平台](#14-适用平台)
@@ -88,9 +88,9 @@
 
 ## 1. 简介
 
-### 1.1 什么是 QAI AppBuilder？
+### 1.1 什么是 QAI Appbuilder？
 
-QAI AppBuilder（Quick AI Application Builder）是 [Qualcomm® AI Runtime SDK](https://softwarecenter.qualcomm.com/#/catalog/item/Qualcomm_AI_Runtime_SDK) 的扩展工具，旨在**简化 QNN 模型的部署流程**。它将复杂的模型执行 API 封装成一组简化的接口，使开发者能够轻松地在 CPU或NPU(HTP) 上加载模型并执行推理，大幅降低了在 Windows on Snapdragon (WoS) 和 Linux 平台上部署 AI 模型的复杂度。
+QAI Appbuilder（Quick AI Application Builder）是 [Qualcomm® AI Runtime SDK](https://softwarecenter.qualcomm.com/#/catalog/item/Qualcomm_AI_Runtime_SDK) 的扩展工具，旨在**简化 QNN 模型的部署流程**。它将复杂的模型执行 API 封装成一组简化的接口，使开发者能够轻松地在 CPU或NPU(HTP) 上加载模型并执行推理，大幅降低了在 Windows on Snapdragon (WoS) 和 Linux 平台上部署 AI 模型的复杂度。
 
 ### 1.2 主要特性
 
@@ -114,7 +114,7 @@ QAI AppBuilder（Quick AI Application Builder）是 [Qualcomm® AI Runtime SDK](
 └─────────────────────────────────────────────────────┘
                         ↓
 ┌─────────────────────────────────────────────────────┐
-│         QAI AppBuilder API Layer                    │
+│         QAI Appbuilder API Layer                    │
 │  ┌──────────────────┐    ┌──────────────────┐       │
 │  │  Python Binding  │    │   C++ Library    │       │
 │  │  (qai_appbuilder)│    │ (libappbuilder)  │       │
@@ -187,7 +187,7 @@ https://aka.ms/vs/17/release/vc_redist.x64.exe
 https://aka.ms/vs/17/release/vc_redist.arm64.exe
 ```
 
-#### 步骤 2：克隆 QAI AppBuilder 仓库
+#### 步骤 2：克隆 QAI Appbuilder 仓库
 
 ```bash
 # 克隆仓库
@@ -198,7 +198,7 @@ cd qai-appbuilder
 git pull --recurse-submodules
 ```
 
-#### 步骤 3：安装或编译 QAI AppBuilder Python 扩展
+#### 步骤 3：安装或编译 QAI Appbuilder Python 扩展
 直接运行'pip install qai-appbuilder'来安装，
 或者从 [GitHub Release](https://github.com/qualcomm/qai-appbuilder/releases) 下载对应版本的 `.whl` 文件，再运行：
 
@@ -212,7 +212,7 @@ pip install qai_appbuilder-{version}-cp312-cp312-win_arm64.whl
 
 或者参考文档[BUILD.md](../BUILD.md)来编译自己需要的qai-appbuilder whl版本。
 
-💡 **重要提示**：从 v2.0.0 版本开始，QAI AppBuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。这大大简化了 Python 开发者的环境配置过程。
+💡 **重要提示**：从 v2.0.0 版本开始，QAI Appbuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。这大大简化了 Python 开发者的环境配置过程。
 
 ### 2.2 Linux 环境配置
 
@@ -237,7 +237,7 @@ pip3 --version
 pip3 install numpy pillow opencv-python
 ```
 
-#### 步骤 2：克隆 QAI AppBuilder 仓库
+#### 步骤 2：克隆 QAI Appbuilder 仓库
 
 ```bash
 # 克隆仓库
@@ -248,7 +248,7 @@ cd qai-appbuilder
 git pull --recurse-submodules
 ```
 
-#### 步骤 3：安装或编译 QAI AppBuilder Python 扩展
+#### 步骤 3：安装或编译 QAI Appbuilder Python 扩展
 
 直接运行'pip install qai-appbuilder'来安装，
 或者从 [GitHub Release](https://github.com/qualcomm/qai-appbuilder/releases) 下载对应版本的 `.whl` 文件，再运行：
@@ -260,7 +260,7 @@ pip3 install qai_appbuilder-{version}-cp312-cp312-linux_aarch64.whl
 
 或者参考文档[BUILD.md](../BUILD.md)来编译自己需要的qai-appbuilder whl版本。
 
-💡 **重要提示**：从 v2.0.0 版本开始，QAI AppBuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。
+💡 **重要提示**：从 v2.0.0 版本开始，QAI Appbuilder Python 扩展已经包含了所有必需的依赖库（包括 Qualcomm® AI Runtime SDK 运行时库），无需额外安装 Qualcomm® AI Runtime SDK。
 
 #### 步骤 4：配置环境变量（可选）
 
@@ -389,7 +389,7 @@ class QNNConfig:
 
 | 参数                | 类型  | 默认值                | 说明                                                                        |
 | ----------------- | --- | ------------------ | ------------------------------------------------------------------------- |
-| `qnn_lib_path`    | str | "None"             | QNN 库文件目录路径（包含 QnnHtp.dll 等，**从QAI AppBuilder v2.0.0开始，不需要设置此参数，默认置空即可**） |
+| `qnn_lib_path`    | str | "None"             | QNN 库文件目录路径（包含 QnnHtp.dll 等，**从QAI Appbuilder v2.0.0开始，不需要设置此参数，默认置空即可**） |
 | `runtime`         | str | Runtime.HTP        | `Runtime.HTP` (NPU) 或 `Runtime.CPU`                                       |
 | `log_level`       | int | LogLevel.ERROR     | ERROR(1), WARN(2), INFO(3), VERBOSE(4), DEBUG(5)                          |
 | `profiling_level` | int | ProfilingLevel.OFF | OFF(0), BASIC(1), DETAILED(2)                                             |
@@ -433,13 +433,13 @@ class QNNContext:
 | ------------------ | ---- | -------------- | -------------------------------------------------------------------- |
 | `model_name`       | str  | "None"         | 模型唯一标识符，用于区分不同模型                                                     |
 | `model_path`       | str  | "None"         | 模型文件路径（支持 `.bin` 和 `.dlc` 格式）                                        |
-| `backend_lib_path` | str  | "None"         | QnnHtp.dll 或 QnnCpu.dll 路径（可选，**从QAI AppBuilder v2.0.0开始，不需要设置此参数**） |
-| `system_lib_path`  | str  | "None"         | QnnSystem.dll 路径（可选，**从QAI AppBuilder v2.0.0开始，不需要设置此参数**）           |
+| `backend_lib_path` | str  | "None"         | QnnHtp.dll 或 QnnCpu.dll 路径（可选，**从QAI Appbuilder v2.0.0开始，不需要设置此参数**） |
+| `system_lib_path`  | str  | "None"         | QnnSystem.dll 路径（可选，**从QAI Appbuilder v2.0.0开始，不需要设置此参数**）           |
 | `is_async`         | bool | False          | 是否启用异步推理                                                             |
 | `input_data_type`  | str  | DataType.FLOAT | `DataType.FLOAT` 或 `DataType.NATIVE`                                 |
 | `output_data_type` | str  | DataType.FLOAT | `DataType.FLOAT` 或 `DataType.NATIVE`                                 |
 
-💡 **提示**：从QAI AppBuilder **v2.0.0** 开始，不需要设置参数：`backend_lib_path` 和 `system_lib_path` 。
+💡 **提示**：从QAI Appbuilder **v2.0.0** 开始，不需要设置参数：`backend_lib_path` 和 `system_lib_path` 。
 
 #### 核心方法
 
@@ -468,6 +468,26 @@ def Inference(
 - 输出数据列表，每个元素是一个 NumPy 数组
 
 💡 **提示**：不推荐使用perf_profile参数，建议通过配对使用PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST) 、PerfProfile.RelPerfProfileGlobal()来实现设置 NPU 为高性能模式。
+
+💡 **输出内存池**：`Inference()` 返回的 256 KB 及以上的输出数组来自进程级缓冲池。数组被回收后，其内存会保留下来供下次推理复用，而不是立即归还操作系统，从而加速大输出模型（如 LLM 的 logits）。代价是进程中最多可能保留 256 MB（默认值）已释放的输出内存。销毁模型时会自动释放，也可以手动控制：
+
+```python
+from qai_appbuilder import OutputPool
+
+OutputPool.Trim()            # 立即释放池中所有空闲内存
+OutputPool.SetLimitMB(64)    # 将空闲池上限设为 64 MB（0 表示禁用），返回原上限
+OutputPool.GetIdleBytes()    # 当前池中空闲保留的字节数
+```
+
+也可以在首次推理前通过环境变量 `QAI_APPBUILDER_OUTPUT_POOL_MB` 设置上限（`0` 表示禁用）。`QNNContextProc` 不使用该内存池。
+
+💡 **零拷贝 I/O**：对 `QNNContext`，`Inference()` 会把输入数组原地交给 QNN（C 连续、16 字节对齐的 float32 数组或 NATIVE 模式数组不再先拷贝一份），并让 QNN 把 float32/NATIVE 输出直接写入返回的数组。这样每次推理省去所有输入和输出各一次完整拷贝，对 I/O 达到数十 MB 的模型（例如 KV-cache 张量）效果明显。需要转换的输入（float32 数据对应量化张量）仍按原方式拷贝。
+
+- 由于 QNN 在推理过程中直接读取输入数组，在 `Inference()` 返回之前不要修改这些数组（例如在其他线程中修改）。
+- `QNNContextProc`：共享内存中的输入在服务进程中仍会拷贝；无需转换的输出由 QNN 写入服务进程的缓冲区，然后像以前一样拷贝到共享内存。
+- 设置环境变量 `QAI_APPBUILDER_ZERO_COPY_IO=0` 可关闭该功能。该变量只在进程首次推理时读取一次（对 `QNNContextProc` 而言是服务进程），因此需在此之前设置，之后再修改不会生效。
+
+在 FLOAT 模式（默认的 `input_data_type`）下，每个输入的元素个数不能少于模型张量的元素个数（见 `getInputShapes()`）：元素更少会抛出 `ValueError`，元素更多会给出 `RuntimeWarning`，并且只使用前面的元素。对于 `QNNContextProc`，服务进程只会返回图 0 的输入元数据，因此仅当 `graphIndex` 为 0 时才会检查输入（其他图的输入不做检查，FLOAT 和 NATIVE 模式均如此）。
 
 ##### 模型信息查询方法
 
@@ -2215,7 +2235,7 @@ del model
 
 ### 5.3 支持的模型格式
 
-QAI AppBuilder 支持多种模型格式，适用于不同的运行时和场景。
+QAI Appbuilder 支持多种模型格式，适用于不同的运行时和场景。
 
 #### 5.3.1 支持的模型格式列表
 
@@ -2376,7 +2396,7 @@ del model
 # 下载 ARM64 Python
 https://www.python.org/ftp/python/3.12.8/python-3.12.8-arm64.exe
 
-# 安装 ARM64 版本的 QAI AppBuilder
+# 安装 ARM64 版本的 QAI Appbuilder
 pip install qai_appbuilder-{version}-cp312-cp312-win_arm64.whl
 ```
 
@@ -2632,7 +2652,7 @@ PerfProfile.RelPerfProfileGlobal()
 - [大语言模型系列(1): 3分钟上手，在骁龙AI PC上部署DeepSeek!](https://blog.csdn.net/csdnsqst0050/article/details/149425691)
 - [大语言模型系列(2): 本地 OpenAI 兼容 API 服务的配置与部署](https://blog.csdn.net/csdnsqst0050/article/details/150208814)
 - [高通平台大语言模型精选](https://www.aidevhome.com/?id=51)
-- [QAI AppBuilder on Linux (QCS6490)](https://docs.radxa.com/en/dragon/q6a/app-dev/npu-dev/qai-appbuilder)
+- [QAI Appbuilder on Linux (QCS6490)](https://docs.radxa.com/en/dragon/q6a/app-dev/npu-dev/qai-appbuilder)
 
 ### 8.3 示例代码
 
@@ -2818,7 +2838,7 @@ int main() {
 
 ## 11. 许可证
 
-QAI AppBuilder 采用 **BSD 3-Clause "New" or "Revised" License**。
+QAI Appbuilder 采用 **BSD 3-Clause "New" or "Revised" License**。
 
 详见：https://github.com/qualcomm/qai-appbuilder/blob/main/LICENSE
 
@@ -2858,4 +2878,4 @@ QAI AppBuilder 采用 **BSD 3-Clause "New" or "Revised" License**。
 
 **文档版本**：2.1  
 **最后更新**：2025年1月26日  
-**适用于**：QAI AppBuilder v2.0.0+
+**适用于**：QAI Appbuilder v2.0.0+

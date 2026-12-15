@@ -367,6 +367,8 @@ const chat = {
   modelDropdownSearchPlaceholder: "搜索模型...",
   modelDropdownLoading: "加载模型中...",
   modelDropdownGroupLocal: "本机",
+  modelDropdownDblClickExpand: "双击展开",
+  modelDropdownDblClickCollapse: "双击收起",
   modelDropdownGroupCloud: "云端模型",
   modelDropdownGroupQueryServices: "查询服务",
   modelDropdownQueryServiceBadge: "查询",

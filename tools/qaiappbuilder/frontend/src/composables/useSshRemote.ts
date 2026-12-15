@@ -36,6 +36,16 @@ export const DEFAULT_REMOTE_PORT = 28688;
  */
 export const OKTA_REGISTERED_PORTS = [28688, 8989] as const;
 
+/**
+ * QAI Appbuilder releases a board can be installed from (the `v<version>` tag
+ * on GitHub). A fixed list on purpose: the dropdown must not depend on
+ * reaching GitHub. Add a new release here once it is published.
+ */
+export const SSH_DEPLOY_VERSIONS = ["3.0.0", "3.2.0", "3.2.1"] as const;
+
+/** What the deploy used before the version could be chosen. */
+export const DEFAULT_SSH_DEPLOY_VERSION = "3.0.0";
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -57,6 +67,8 @@ export interface SshDeployParams extends SshConnectParams {
    * Okta-registered loopback ports.
    */
   enable_sso?: boolean;
+  /** Release to install, e.g. `"3.2.0"`. Omitted = the backend default. */
+  version?: string;
 }
 
 /**

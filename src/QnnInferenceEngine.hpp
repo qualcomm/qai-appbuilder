@@ -162,7 +162,8 @@ class QnnInferenceEngine {
 // zw.
   StatusCode executeGraphsBuffers(std::vector<uint8_t*>& inputBuffers,
                                   std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
-                                  std::string perfProfile, size_t graphIndex = 0, size_t share_memory_size = 0);
+                                  std::string perfProfile, size_t graphIndex = 0, size_t share_memory_size = 0,
+                                  bool pooledOutputs = false);
   // issue#24
   std::vector<std::vector<size_t>> getInputShapes(size_t graphIdx = 0);
   std::vector<std::string> getInputDataType(size_t graphIdx = 0);

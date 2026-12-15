@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from apps.api import _aihub_di
 
 import pytest
@@ -18,7 +20,9 @@ def test_config_is_app_owned_and_environment_token_wins(tmp_path, monkeypatch) -
 
     assert manager._get_config_path() == tmp_path / "config" / "aihub_config.json"
     assert manager.get_api_token() == "stored-secret"
-    assert manager._get_config_path().stat().st_mode & 0o777 == 0o600
+    # POSIX permission bits: on Windows chmod() only toggles read-only and st_mode always reads 0o666.
+    if sys.platform != "win32":
+        assert manager._get_config_path().stat().st_mode & 0o777 == 0o600
 
     monkeypatch.setenv("AIHUB_API_TOKEN", "environment-secret")
     assert manager.get_api_token() == "environment-secret"

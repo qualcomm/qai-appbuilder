@@ -11,14 +11,16 @@ in ``chat_conversation`` plus N child rows in ``chat_message`` -- so
 :meth:`save` is a single ``BEGIN IMMEDIATE`` transaction that
 
 * upserts the header row;
-* deletes every existing message row for the conversation;
-* inserts the current ``messages`` list.
+* inserts the messages that are new (at the DB tail position);
+* upserts the existing messages by id, but only rewrites a row when one of
+  its columns actually differs (``DO UPDATE ... WHERE ... IS NOT ...``).
 
-This DELETE-then-INSERT shape mirrors PR-040's
-:class:`SqlitePolicyRepository` and accepts the modest write
-amplification because conversations are append-only in the domain layer
-(``Conversation.append_message``) so the savings from a smarter diff
-would be marginal.
+A turn save hands over the WHOLE aggregate, so without that WHERE every
+save rewrote every row of the conversation - and fired the FTS update
+trigger for each - even though only the newest rows changed (a 480-row
+agent run rewrote ~21 MB per round). Unchanged rows are now left alone by
+SQLite itself: no page writes, no WAL growth, no FTS churn, and no cache
+that could go stale.
 
 Free-text search (``search``) uses the FTS5 ``chat_message_fts`` virtual
 table (migration 016) for message-body matching plus snippet highlighting,
@@ -38,6 +40,7 @@ row of the next page; ``None`` means "no more pages".
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -52,6 +55,7 @@ from qai.chat.domain.errors import ConversationNotFoundError
 from qai.chat.domain.ids import ConversationId, MessageId
 from qai.chat.domain.message import Message
 from qai.platform.errors import PersistenceError
+from qai.platform.logging import get_logger
 from qai.platform.persistence import write_transaction
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -61,6 +65,48 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 __all__ = ["SqliteConversationRepository"]
+
+_log = get_logger(__name__)
+
+# Columns an existing message row can differ in; the upsert rewrites a row
+# only when at least one of them changed. ``IS NOT`` is NULL-safe.
+_MSG_UPDATABLE_COLUMNS = (
+    "parent_id", "role", "content_text", "media_refs_json",
+    "tool_calls_json", "tool_results_json", "created_at", "position",
+    "usage_json", "model_id", "model_provider", "meta_json", "sender_id",
+)
+_MSG_CHANGED_WHERE = "WHERE " + " OR ".join(
+    f"chat_message.{c} IS NOT excluded.{c}" for c in _MSG_UPDATABLE_COLUMNS
+)
+
+# A save at least this slow is logged at INFO (every save is at DEBUG).
+_SLOW_SAVE_MS = 250.0
+
+
+def _log_save_timing(
+    conversation_id: str,
+    *,
+    started: float,
+    rows_total: int,
+    rows_new: int,
+    rows_written: int,
+) -> None:
+    """Report one conversation save (observation only; never raises)."""
+    try:
+        ms = round((time.perf_counter() - started) * 1000, 1)
+        fields = {
+            "conversation_id": conversation_id,
+            "rows_total": rows_total,
+            "rows_new": rows_new,
+            "rows_written": rows_written,
+            "ms": ms,
+        }
+        if ms >= _SLOW_SAVE_MS:
+            _log.info("persistence.conversation_save_slow", **fields)
+        else:
+            _log.debug("persistence.conversation_save", **fields)
+    except Exception:  # noqa: BLE001 — logging must not fail a save
+        pass
 
 
 _HEADER_COLUMNS = (
@@ -685,6 +731,7 @@ class SqliteConversationRepository:
         header_mode: str,
         conn: "Any | None" = None,
     ) -> None:
+        started = time.perf_counter()
         header_params = (
             conversation.id.value,
             conversation.title,
@@ -855,13 +902,24 @@ class SqliteConversationRepository:
                     " model_id=excluded.model_id, "
                     " model_provider=excluded.model_provider, "
                     " meta_json=excluded.meta_json, "
-                    " sender_id=excluded.sender_id"
+                    " sender_id=excluded.sender_id "
+                    + _MSG_CHANGED_WHERE
                 )
+                written = 0
                 if update_rows:
-                    await tx.executemany(_MSG_UPSERT, update_rows)
+                    cur = await tx.executemany(_MSG_UPSERT, update_rows)
+                    written += max(0, int(getattr(cur, "rowcount", 0) or 0))
                 if new_rows:
-                    await tx.executemany(_MSG_UPSERT, new_rows)
+                    cur = await tx.executemany(_MSG_UPSERT, new_rows)
+                    written += max(0, int(getattr(cur, "rowcount", 0) or 0))
                 await tx.commit()
+            _log_save_timing(
+                conv_id_str,
+                started=started,
+                rows_total=len(message_rows),
+                rows_new=len(new_rows),
+                rows_written=written,
+            )
         except PersistenceError:
             raise
         except Exception as exc:  # noqa: BLE001

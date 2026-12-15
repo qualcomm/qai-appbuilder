@@ -1,4 +1,4 @@
-# Core dependency for every QAI AppBuilder app.
+# Core dependency for every QAI Appbuilder app.
 qai_appbuilder>=2.24.0
 
 # Add your app's dependencies below, for example:

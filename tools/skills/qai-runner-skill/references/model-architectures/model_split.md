@@ -7,7 +7,7 @@ SMMU on the target device, causing context load failure at runtime.
 > - Context binary generation on the host succeeds, but loading on the target fails
 > - Runtime log contains `fastrpc memory map` errors or `err 1002`
 > - Context binary file size exceeds ~1 GB
-> - VTCM sweep (`vtcm_mb=0,1,2,3,4,8`) does not resolve the failure
+> - Stepping `vtcm_mb` down from the SoC maximum does not resolve the failure
 > - You need the context binary path (not JIT `.so`) for production deployment
 
 ---

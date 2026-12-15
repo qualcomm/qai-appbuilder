@@ -40,6 +40,14 @@ const ports = JSON.parse(
   dev_backend_proxy: number;
 };
 
+// `version` from <repo-root>/build_info.json (single source of truth for the app version), or "" when absent.
+function buildInfoVersion(): string {
+  const path = fileURLToPath(new URL("../build_info.json", import.meta.url));
+  if (!existsSync(path)) return "";
+  const info = JSON.parse(readFileSync(path, "utf-8")) as { version?: unknown };
+  return typeof info.version === "string" ? info.version.trim() : "";
+}
+
 // `edition` from <repo-root>/build_info.json, or "" when the file is absent.
 // A present but unreadable marker fails the build rather than silently
 // producing an internal bundle.
@@ -139,7 +147,7 @@ export default defineConfig(({ mode }) => {
     cacheDir: "../data/caches/vite",
 
     define: {
-      __APP_VERSION__: JSON.stringify(pkg.version as string),
+      __APP_VERSION__: JSON.stringify(buildInfoVersion() || (pkg.version as string)),
       __EDITION__: JSON.stringify(edition),
     },
 

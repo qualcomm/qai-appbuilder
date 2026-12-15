@@ -607,6 +607,8 @@ _CONTEXT_LIMITS: dict[str, int] = {
     "claude-sonnet-4":  200_000,
     "claude-opus-4":    200_000,
     "claude-haiku-4":   200_000,
+    # Any other Claude (e.g. claude-5-5-opus): the standard Claude window.
+    "claude":           200_000,
     "gemini-2.5":     1_000_000,
     "gemini-2-5":     1_000_000,
     # Open-weights families
@@ -641,6 +643,8 @@ _CONTEXT_PREFIX_BUCKETS: tuple[tuple[str, str], ...] = (
     ("llama-3",          "llama-3"),
     ("deepseek-v3",      "deepseek-v3"),
     ("glm-4",            "glm-4"),
+    # Generic family fallback LAST, after every specific Claude entry.
+    ("claude",           "claude"),
 )
 
 

@@ -635,30 +635,29 @@ Paths relative to `<qairt_sdk_root>/`; strip HTML tags before grepping
 
 ## VTCM Sweep
 
-Host-generated context binaries always succeed for any `vtcm_mb`; failures only appear at runtime. Sweep and select the maximum passing value:
+Deployment needs **one** workable `vtcm_mb`. Context generation does not check
+the budget; a bad value fails only at runtime on the target.
 
-> 💡 **Large models (weights > 500 MB): don't stop at the first passing value.**
-> Higher VTCM pressure means even a config that loads and runs at `vtcm_mb=0` may
-> still get faster on real HTP at a higher budget (fewer DDR spills). A lower
-> value passing does **not** imply a higher one fails — always finish the full
-> sweep (`vtcm_mb=0,1,2,3,4,8`) and pick the **maximum passing** value, not the
-> first. Record both the preferred value (if it failed, with its error) and the
-> selected fallback (max passing) used for final deployment.
->
-> Runtime failure fingerprints for a bad `vtcm_mb`: `Failed to create context
-> from binary with err 0x138d` and `Failed to register context to device and
-> backend`. Both point at the VTCM budget, not a generic OOM/compile failure —
+- `vtcm_mb=0` = SoC maximum (needs a valid `soc_id`).
+  The maximum depends on the SoC: detect it, do not ask the user
+  (`vtcmSize` from `qnn-context-binary-utility` on a `vtcm_mb=0` binary, or the
+  SDK SoC table `PyBackendInfo('HTP', '<SOC_NAME>').get_soc_info_subset().vtcmSizeinMB`).
+- Start with `0` and validate on the target (load + one inference + accuracy).
+  If it passes, deploy it.
+- Only on a VTCM runtime error, step down: the SoC maximum as a number, then
+  halve it; stop at the first passing value. Record tried values, errors, and
+  the selected value.
+
+> Runtime failure fingerprints for a bad `vtcm_mb`: `Request feature vtcm size
+> with value <N> unsupported`, `Failed to create context from binary with err
+> 0x138d` and `Failed to register context to device and backend`. They point
+> at the VTCM budget, not a generic OOM/compile failure —
 > don't route these to `references/model-architectures/model_split.md`'s memory-based split
-> heuristic; a VTCM sweep on the existing binary is the fix, not re-splitting the graph.
+> heuristic; stepping `vtcm_mb` down on the existing model is the fix, not re-splitting the graph.
 
-| vtcm_mb | Load | Latency | Error |
+| vtcm_mb tried | Load | 1 inference + accuracy | Error |
 |---------|------|---------|-------|
-| 0 | | | |
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
-| 4 | | | |
-| 8 | | | |
+| 0 (SoC max = <N> MB) | | | |
 
 Preflight — verify host library architecture before generating:
 ```bash

@@ -12,7 +12,7 @@
   "version": "1.0.0",
   "vendor": "OpenAI",
   "description": "English speech-to-text on Snapdragon QNN HTP. / 基于 QNN HTP 的英文语音识别。",
-  "longDescription": "OpenAI Whisper base.en (~74M params) running on Snapdragon QNN HTP. Two-stage encoder/decoder pipeline with 30-second sequential chunking. Outputs English text with chunk-level timestamps. Adapted from the QAI AppBuilder reference sample whisper_base_en.py. App Builder Pack — fully isolated from features/model-builder.",
+  "longDescription": "OpenAI Whisper base.en (~74M params) running on Snapdragon QNN HTP. Two-stage encoder/decoder pipeline with 30-second sequential chunking. Outputs English text with chunk-level timestamps. Adapted from the QAI Appbuilder reference sample whisper_base_en.py. App Builder Pack — fully isolated from features/model-builder.",
   "tags": ["audio", "asr", "english", "timestamps"],
 
   "runtime": {

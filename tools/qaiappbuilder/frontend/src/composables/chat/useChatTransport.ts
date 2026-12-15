@@ -50,6 +50,7 @@ import { attachActiveChatRun } from "./useActiveChatRunAttach";
 import { useConversationsStore } from "@/stores/conversations";
 import { useUiStore } from "@/stores/ui";
 import { gomasterMode } from "@/composables/useForgeConfig";
+import { activeExtensionsFor } from "@/composables/useExtensionModes";
 
 export type TransportKind = "ws" | "sse";
 
@@ -1072,6 +1073,9 @@ export function useChatTransport(
         maxTokens: sampling.maxTokens,
         disabledTools: sessionOverride.disabledTools,
         disabledSkills: sessionOverride.disabledSkills,
+        // The extension whose mode is selected in this tab (its "active"
+        // prompt fragments join the turn's context).
+        activeExtensions: toolMode === null ? activeExtensionsFor(tab?.id) : [],
         // UI language so the backend localizes its feature-mode system-prompt
         // framing to the language the user selected (additive; §3.1).
         locale: uiStore.locale,
@@ -1097,21 +1101,24 @@ export function useChatTransport(
     // independent WS (`/api/chat/control`) that hits the SAME
     // `stop_chat_use_case` immediately, so it actually sets the abort Event for
     // the running turn (this is why "Stop" appeared to do nothing for long
-    // MB Pro / query-service turns). Fall back to the locked REST stop endpoint
-    // when the control WS is not ready. Mirrors `cancelSse`.
-    const sentStopOverWs = useChatControlChannel().sendStop(
-      tabId,
-      "user_requested",
-    );
-    if (!sentStopOverWs) {
-      void apiJson("POST", "/api/chat/stop", {
-        tab_id: tabId,
-        reason: "user_requested",
-      }).catch(() => {
-        // ignore — cancel is local-authoritative; the data-plane stop already
-        // requested cancellation. A failed stop call must not break UX.
-      });
-    }
+    // MB Pro / query-service turns).
+    //
+    // ALSO always send the locked REST stop. `sendStop` only checks
+    // `readyState === 1` and never waits for an ack, so a half-open control
+    // socket (proxy / NAT / sleeping laptop) reports "sent" while the frame is
+    // silently lost; 1.5 s later we close the data WS, which the backend reads
+    // as a disconnect and keeps the turn running in the background. The
+    // backend stop is idempotent (`StopChatUseCase` returns aborted=false for
+    // an already-stopped / unknown tab), so sending both is harmless and
+    // guarantees at least one reaches the server. Mirrors `cancelSse`.
+    useChatControlChannel().sendStop(tabId, "user_requested");
+    void apiJson("POST", "/api/chat/stop", {
+      tab_id: tabId,
+      reason: "user_requested",
+    }).catch(() => {
+      // ignore — cancel is local-authoritative; the data-plane stop already
+      // requested cancellation. A failed stop call must not break UX.
+    });
     // The server will close after `done`/error envelope from the stop
     // path; if it doesn't (e.g. WS hung), close locally after a short
     // grace period.
@@ -1479,6 +1486,11 @@ export function useChatTransport(
         `disabled_skills=${encodeURIComponent(JSON.stringify(sessionOverride.disabledSkills))}`,
       );
     }
+    // Exclusive with built-in modes: never both on one turn.
+    const activeExtensions = toolMode === null ? activeExtensionsFor(tabId) : [];
+    if (activeExtensions.length > 0) {
+      qs.push(`active_extensions=${encodeURIComponent(JSON.stringify(activeExtensions))}`);
+    }
     const url = `${path}?${qs.join("&")}`;
 
     // ── Network-retry loop (V1 useChat.js:2227-2313 parity) ───────────
@@ -1650,24 +1662,21 @@ export function useChatTransport(
     //
     // Control-plane fast path (same root-cause as the answer hang): prefer the
     // page-global control WebSocket, which bypasses the HTTP/1.1 6-connection
-    // pool that SSE data streams saturate. Fall back to the locked REST
+    // pool that SSE data streams saturate. ALSO always send the locked REST
     // endpoint (POST /api/chat/stop body { tab_id } -> { aborted, reason };
-    // TestClient-verified) when the WS is not ready. Both hit the SAME
-    // server-side `stop_chat_use_case` with identical idempotency.
-    // Fire-and-forget; never block or surface errors on cancel.
-    const sentStopOverWs = useChatControlChannel().sendStop(
-      tabId,
-      "user_requested",
-    );
-    if (!sentStopOverWs) {
-      void apiJson("POST", "/api/chat/stop", {
-        tab_id: tabId,
-        reason: "user_requested",
-      }).catch(() => {
-        // ignore — cancel is local-authoritative; the SSE abort already
-        // detached the client. A failed stop call must not break UX.
-      });
-    }
+    // TestClient-verified): `sendStop` does not wait for an ack, so a
+    // half-open control socket would otherwise swallow the stop. Both hit the
+    // SAME server-side `stop_chat_use_case`, which is idempotent, so the
+    // duplicate is harmless. Fire-and-forget; never block or surface errors
+    // on cancel.
+    useChatControlChannel().sendStop(tabId, "user_requested");
+    void apiJson("POST", "/api/chat/stop", {
+      tab_id: tabId,
+      reason: "user_requested",
+    }).catch(() => {
+      // ignore — cancel is local-authoritative; the SSE abort already
+      // detached the client. A failed stop call must not break UX.
+    });
     // Fallback (parity with cancelWs): normally the AbortError propagates to
     // the SSE read loop's catch which calls confirmAbort() → idle. But if the
     // stream is half-dead / the abort never surfaces, the tab would stay stuck

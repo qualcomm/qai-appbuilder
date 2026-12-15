@@ -57,7 +57,7 @@ const index = {
     modelsDescShort: "View available models list",
     newDescFull: "<strong>Save</strong> current session history and start new; history remains in Chat interface.<br><em>Reply: New session started ✨</em>",
     newDescShort: "Save current session and start a new one",
-    rebootDescFull: "Restart the entire QAIModelBuilder service; WeChat and Feishu channels auto-reconnect after restart.<br><em>Reply: System restarting, please wait... 🔄</em>",
+    rebootDescFull: "Restart the entire QAI Appbuilder service; WeChat and Feishu channels auto-reconnect after restart.<br><em>Reply: System restarting, please wait... 🔄</em>",
     rebootFeishuDesc: "Restart service; Feishu channel auto-reconnects after restart",
     rebootWechatDesc: "Restart service; WeChat channel auto-reconnects after restart",
     renameDescFull: "Rename current session.",
@@ -437,7 +437,7 @@ const index = {
   sshInstances: "{count} remote instance(s)",
   sshKeyPath: "Private Key Path",
   sshMode: "SSH Deploy",
-  sshModeHint: "Deploy QAI AppBuilder to remote targets via SSH",
+  sshModeHint: "Deploy QAI Appbuilder to remote targets via SSH",
   sshNewServer: "New Server",
   sshOpen: "Open",
   sshOpenBlocked: "Your browser blocked the tab that opens automatically after a start. Open it manually:",
@@ -446,6 +446,9 @@ const index = {
   sshPassword: "Password",
   sshPort: "SSH Port",
   sshRemotePort: "Remote App Port",
+  sshVersion: "QAI Appbuilder version",
+  sshVersionHint:
+    "Used by Install. If ~/qaiappbuilder already exists on the board the download is skipped and this choice has no effect — remove that folder first to switch versions.",
   sshEnableSso: "Enable SSO login (Okta)",
   sshEnableSsoHint:
     "Starts the remote service behind the Okta login gate. The tunnel binds the same port locally, which is what lets the login callback reach the board. Only the ports listed above are registered with Okta.",

@@ -163,6 +163,13 @@ python scripts/qai_convert_aimet.py \
 
 ## Manual Toolchain Fallback (Under the Hood)
 
+> **AIMET encodings are already calibrated.** When
+> `--quantization_overrides` is supplied, do not pass `--input_list` to
+> `qnn-onnx-converter` or `snpe-onnx-to-dlc`. The input list is for dynamic
+> converter calibration and can trigger a second quantization stage, which may
+> significantly reduce accuracy. Use the input list only during the AIMET
+> calibration stage.
+
 If the conversion script fails in an edge case, use these direct CLI commands to compile the pre-calibrated AIMET artifacts manually.
 
 ### QNN Direct CLI Fallback
@@ -206,4 +213,5 @@ snpe-onnx-to-dlc \
 ## Common Troubleshooting
 
 - **`--input_list` rejected by qnn-onnx-converter**: Ensure you omit `--input_list` from the converter command. Pass scale and offsets using `--quantization_overrides` instead.
+- **AIMET accuracy drops after QNN conversion**: Check that the conversion command does not combine `--input_list` with `--quantization_overrides`. Compare the no-input-list QNN output against the ONNX baseline before changing model precision or head structure.
 - **Accuracy loss**: Ensure representative calibration samples are used (unlabeled dataset matching pre-processing exactly). If accuracy is still low, transition sensitive layers to 16-bit using Mixed Representation.

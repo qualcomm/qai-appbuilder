@@ -283,6 +283,14 @@ falls below threshold, and whether this affects final QAI wrapper acceptance.
 
 #### AIMET encoding diagnostics: `validate_encoding` / `compare_encodings`
 
+For AIMET validation, use the original `.encodings` file exported by AIMET,
+including its `version`, `producer`, `activation_encodings`, and
+`param_encodings` fields. Do not use a hand-converted legacy JSON file with
+`compare_encodings`; QAIRT Accuracy Debugger can reject it with
+`UnsupportedEncodingsVersionError` before the comparison starts. Record this
+as an encoding-format diagnostic failure and continue with real QNN wrapper
+outputs and layerwise tensor comparison.
+
 When `{QUANT_TOOL} = AIMET`, and the project passes AIMET-exported `.encodings` to QAIRT / SNPE
 through `--quantization_overrides`, Accuracy Debugger should also cover these two encoding checks:
 
@@ -480,7 +488,84 @@ Open the Accuracy Debugger / Evaluator summary CSV or HTML report and inspect `c
 
 ---
 
-## 6. Solutions and mitigation strategies
+## 6. Stateful Decoder and FP16 State Diagnosis
+
+Use this protocol for decoder models with KV cache, recurrent state, convolution
+state, or any other tensor that is fed from one token/step into the next. It is
+also the default diagnostic path when CPU FP32 is correct but HTP FP16 begins to
+drift. A high final-logit cosine or plausible final text is not sufficient: the
+first bad state tensor or decode step is the useful debugging boundary.
+
+### 6.1 Step-by-step refinement protocol
+
+Run the same prompt, token IDs, position IDs, and initial state through the
+reference and target paths:
+
+```text
+prefill -> save raw outputs + state
+decode step 1 -> save raw outputs + state
+decode step 2 -> save raw outputs + state
+... continue for the required token count
+```
+
+For every output and state tensor, compare in this order:
+
+```text
+name/order -> shape -> dtype -> finite values
+  -> max_abs / MAE -> cosine -> SNR
+  -> token ID / task output / decoded text
+```
+
+The first failure determines the next action:
+
+| First mismatch | Likely boundary | Action |
+|---|---|---|
+| Name, order, shape, or dtype | Cache/output ABI or wrapper mapping | Fix the contract before numeric diagnosis |
+| State tensor before logits | Cache update, recurrent transition, or FP16-sensitive operator | Inspect the state producer and its inputs |
+| State matches but logits diverge | Downstream attention, norm, projection, or output layout | Trace consumers after the state boundary |
+| Raw logits match but token/text differs | Argmax, vocabulary indexing, tokenizer, or output post-processing | Validate output order and post-processing |
+
+Record the first step, tensor name, node name/type, and all metrics. A later
+cosine increase does not erase an earlier anomaly; stateful recurrence can mask a
+failure temporarily and diverge again on a later token.
+
+### 6.2 FP16-sensitive state calculations
+
+At the first numeric boundary, inspect both inputs and outputs of nonlinear,
+normalization, reduction, and recurrent-update operators, including `Exp`,
+`Log`, `Sigmoid`, `Softplus`, gates, `RMSNorm`/`LayerNorm`, and state updates.
+Check range, finite values, zero/subnormal behavior, and the same tensor at the
+same decode step on CPU and real HTP. FP16 overflow, underflow, and flush-to-zero
+can accumulate across state transitions even when one isolated operator looks
+acceptable.
+
+Do not apply a stability rewrite merely because an operator is numerically
+sensitive. First preserve the original semantics with PyTorch/ONNX CPU parity,
+then rebuild the QNN artifact and repeat the multi-step HTP test. Use the
+mitigation strategies below only after the first anomalous boundary is known.
+
+### 6.3 Debugger and acceptance boundaries
+
+Reuse saved wrapper outputs with `verification` first. Use `snooping` or
+`tensor_visualizer` only when saved outputs do not identify the first boundary or
+additional intermediate tensors are required. Debugger output is supplemental;
+final acceptance remains the real remote `python qai` path with the deployed
+context and the project YAML output mapping.
+
+For a stateful decoder, the report must include:
+
+- the first anomalous step and tensor/node;
+- per-step state and logits metrics;
+- cache/state names, order, shapes, and dtypes;
+- PyTorch/ONNX CPU parity after each repair;
+- real HTP multi-step token IDs and decoded output.
+
+Do not declare a stateful decoder fixed from a single prefill, a single decode
+step, or final text alone.
+
+---
+
+## 7. Solutions and mitigation strategies
 
 For the identified accuracy-sensitive node, choose among the following options based on the
 performance / accuracy tradeoff:
@@ -567,7 +652,7 @@ Choose scale factor `S` according to these rules:
 
 ---
 
-## 7. Summary comparison of strategies
+## 8. Summary comparison of strategies
 
 | Solution | Accuracy gain | Performance impact | Implementation complexity | Recommendation |
 | :--- | :--- | :--- | :--- | :--- |

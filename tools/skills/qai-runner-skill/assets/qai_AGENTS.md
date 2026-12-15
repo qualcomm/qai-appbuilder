@@ -205,6 +205,10 @@ Orchestrator Agent  ◄─── plan.md (Config + Progress Summary)
 - Update `plan.md` Progress Summary after each phase completes
 - Log all decisions and blockers in `plan.md` Issue Log
 - Enforce Issue Log completion gate (B9) before every phase handoff
+- Reconcile `plan.md` with actual logs, artifacts, reports, and exit codes before
+  declaring a phase complete or reporting final acceptance
+- Do not leave completed converter, inference, HTP validation, or handoff items
+  marked `Not Started` or unchecked
 
 **Key Decisions**:
 - Confirm `{FLOW}` = QNN or SNPE
@@ -238,6 +242,12 @@ Orchestrator Agent  ◄─── plan.md (Config + Progress Summary)
    - latest phase has at least one General Issues row updated
    - commands/artifacts are recorded
    - operator patch fields + iteration log updated when applicable
+17. Run the plan/result reconciliation gate:
+   - compare every completed phase against actual command exit status and artifacts
+   - update stale `Open`, `Not Started`, and unchecked handoff entries
+   - close or supersede stale Issue Log rows when later evidence resolves them
+   - record the acceptance environment snapshot path and verify required fields are non-empty
+   - ensure `plan.md`, `REPORT.md`, and final logs report the same acceptance result
 
 **Batch mode note**: Steps 5–14 execute without pausing for user confirmation unless a Blocking Condition is hit.
 
@@ -253,6 +263,9 @@ Orchestrator Agent  ◄─── plan.md (Config + Progress Summary)
 **Scope**:
 - Use this agent whenever the model needs any model-side change before ONNX export, regardless of source framework.
 - For transformer decoder models: prepare explicit prefill/decode wrappers, KV-cache inputs/outputs, fixed-shape decode bring-up, and PyTorch-side validation.
+- For transformer decoder models: freeze a Prefill/Decode contract before Phase 2,
+  including AR, position rules, KV-cache rules, state shapes, state count, state order,
+  dtype, finite-value requirements, and the state handoff/update rule.
 - For non-transformer models: prepare wrappers, operator substitutions, or forward-path adjustments that preserve semantics and make ONNX/QNN conversion feasible.
 - If `PYTORCH_ADAPTATION_NEEDED = No`: mark Phase 1 ✅ Done immediately and hand off to Phase 2 without doing any work.
 
@@ -262,6 +275,8 @@ Orchestrator Agent  ◄─── plan.md (Config + Progress Summary)
 - For transformer decoder models, expose `past_key_values` and `present_key_values` explicitly through prefill/decode wrappers.
 - Preserve model semantics; if a required change alters semantics, stop under Blocking Condition B4.
 - Validate adapted PyTorch outputs before ONNX export, including output shapes, dtypes, finite values, and nonzero counts.
+- For hybrid-cache Transformers, run Prefill followed by two consecutive Decode steps
+  and validate the frozen contract, including state ordering and all state updates.
 - Hand off validated PyTorch wrappers or adaptation code to the Model Export Agent.
 
 **Inputs**:
@@ -285,8 +300,13 @@ Orchestrator Agent  ◄─── plan.md (Config + Progress Summary)
 **Responsibilities**:
 - Write a dedicated `export_onnx.py` script (never rely solely on CLI)
 - Apply safe operator patching for QNN-incompatible ops (e.g., `Einsum`, custom attention)
+- Prefer PyTorch-level surgery for high fan-out or semantic rewrites; treat post-export ONNX surgery as a last resort
+- Before and after every ONNX surgery pass, record node, initializer, ONNX byte, external-data byte, and rewrite-fan-out metrics
+- Stop unexplained graph growth and run a bounded converter/libgen validation before scaling a rewrite across layers or components
 - Set `opset_version` = `{OPSET}` (prefer 13–17)
 - Verify with `onnx.checker.check_model()` and run `onnxsim`
+- Inspect open-ended ONNX boundaries, especially `Slice` nodes using `INT64_MAX`;
+  use `references/openend_onnx.md` and classify fixed-shape versus dynamic-shape use
 
 **Inputs**:
 - Source model weights; `PATCH_NEEDED`, `PATCH_OPS` from `plan.md` Prerequisites
@@ -317,9 +337,11 @@ Orchestrator Agent  ◄─── plan.md (Config + Progress Summary)
    onnx.save(model_simplified, "{ONNX_FILE}")
    ```
 3. Verify numerical parity vs {SRC_FRAMEWORK} baseline
-4. Update `plan.md` Phase 2 checkboxes → hand off to Model Inspector Agent
+4. Run the open-ended-boundary check and record fixed-AR risks in `plan.md`
+5. If ONNX surgery was used, attach the graph-growth report and bounded converter/libgen result
+6. Update `plan.md` Phase 2 checkboxes → hand off to Model Inspector Agent
 
-**Batch mode**: steps 1–4 execute autonomously. Log patch decisions in Issue Log.
+**Batch mode**: steps 1–5 execute autonomously. Log patch decisions in Issue Log.
 
 **Iterative Patching — EXHAUSTIVE Requirement:**
 Patches may expose previously-hidden unsupported ops. After each patch:
@@ -337,8 +359,12 @@ Patches may expose previously-hidden unsupported ops. After each patch:
 - [ ] `onnx.checker.check_model()` passes
 - [ ] Inference output matches {SRC_FRAMEWORK} baseline
 - [ ] No unsupported operators (confirmed by inspector)
+- [ ] If ONNX surgery was used, graph-growth metrics and bounded converter/libgen validation are recorded
+- [ ] For decoder Transformers, the frozen Prefill/Decode contract is recorded in `plan.md`
+      and PyTorch validation covers Prefill plus two consecutive Decode steps
 
 **Reference**: `skills/aipc-toolkit/references/model_export_validation.md`
+Additional boundary reference: `skills/aipc-toolkit/references/openend_onnx.md`
 
 ---
 
@@ -364,8 +390,9 @@ Patches may expose previously-hidden unsupported ops. After each patch:
    {QAIRT_ROOT}/bin/{HOST_ARCH}/qairt-converter --input_network {ONNX_FILE} --dry_run
    ```
 4. Document issues in `plan.md` Phase 3 task 2.3
-5. If issues found → escalate to Model Export Agent; re-inspect after patching
-6. If clean → update Phase 3 checkboxes; hand off to Conversion Agent
+5. Re-check open-ended Slice bounds and expected output lengths after shape inference
+6. If issues found → escalate to Model Export Agent; re-inspect after patching
+7. If clean → update Phase 3 checkboxes; hand off to Conversion Agent
 
 **Batch mode**: steps 1–6 execute autonomously. Log all findings in Issue Log.
 
@@ -375,6 +402,7 @@ Patches may expose previously-hidden unsupported ops. After each patch:
 - [ ] `INPUT_NAME`, `INPUT_SHAPE`, `OUTPUT_NAMES` recorded in `plan.md`
 
 **Reference**: `skills/aipc-toolkit/references/model_export_validation.md` §2
+Additional boundary reference: `skills/aipc-toolkit/references/openend_onnx.md`
 
 ---
 
@@ -416,6 +444,14 @@ python skills/aipc-toolkit/scripts/qai_convert_snpe.py \
 - Attempt 2: retry with adjusted parameters
 - After 7 failed attempts → **Blocking Condition B3**: stop and escalate
 
+**Post-conversion contract gate**:
+- Re-check external I/O names, rank, dimensions, dtype, order, and declared layout
+- QNN: inspect converted metadata/library/context and runtime-visible I/O
+- SNPE: inspect DLC metadata and runtime-visible I/O
+- Do not assume that ONNX/YAML metadata proves target runtime shape correctness
+- Record the selected preserve-I/O/layout mode
+- Stop before inference if the observed contract differs from the ONNX contract
+
 **Batch mode**: run conversion autonomously; log each attempt in Issue Log. Stop only on B3.
 
 **Verification** (QNN-4A / SNPE-4 exit criteria):
@@ -425,6 +461,7 @@ python skills/aipc-toolkit/scripts/qai_convert_snpe.py \
 - [ ] **Flow B**: `{OUTPUT_DIR}/{MODEL_NAME}.dlc` exists and is non-zero
 
 **Reference**: `skills/aipc-toolkit/references/qnn_conversion.md` (Flow A), `skills/aipc-toolkit/references/snpe_conversion.md` (Flow B)
+Additional contract reference: `skills/aipc-toolkit/references/openend_onnx.md`
 
 ---
 
@@ -536,7 +573,7 @@ If cosine similarity < 0.95 → **Blocking Condition B6**: stop and report to us
 5. **Windows only**: If all patches exhausted → Suggest SNPE flow alternative
 6. **Linux only**: Can proceed to inference with `.so` library directly only after all applicable host-context methods have been attempted and logged:
    - correct `soc_id`/`dsp_arch` confirmation
-   - `vtcm_mb` sweep (`0,1,2,3,4,8`)
+   - `vtcm_mb` selection on target per `host_context_binary_gen.md` → General VTCM guidance
    - `soc_id`/`dsp_arch` alternatives from mapping
    - `htp_arch` / no-`soc_id` path when applicable
 
@@ -691,6 +728,17 @@ See `references/inference.md` → "Always Use `qai` Launcher" for full details.
    - Write an issue report in `plan.md` Issue Log summarizing all problems encountered, decisions made, and their resolutions.
    - Update Progress Summary
 
+For transformer decoder models, record separate statuses for:
+(a) graph or shard execution smoke,
+(b) decoder execution with a declared initial state, and
+(c) end-to-end prefill-to-decode generation.
+Do not mark the applicable validation gate or Phase 7 complete from synthetic
+zero or constant cache state, or from a single temporal decode step. Final
+acceptance requires real task input, prefill-produced state, the required
+decode-step loop, and task-level output validation. If a model is partitioned
+across multiple contexts, acceptance evidence must cover all contexts and the
+temporal state handoff.
+
 If cosine similarity < threshold → **Blocking Condition B6**.
 
 **Batch mode**: run all validation steps autonomously; write `REPORT.md`; update Progress Summary. Stop only on B6.
@@ -713,6 +761,9 @@ ls REPORT.md   # must exist — if missing, write it NOW before proceeding
 - [ ] Latency meets performance target
 - [ ] **`REPORT.md` exists on disk** (`ls REPORT.md` confirms)
 - [ ] `END_TIME` and `WORK_TIME` recorded in `REPORT.md` and `plan.md` Config
+- [ ] Progress Summary and Phase Handoff Checklist match the verified result
+- [ ] No stale unresolved Issue Log entry contradicts the final result
+- [ ] Acceptance environment snapshot exists, is referenced, and has no required empty fields
 
 ---
 

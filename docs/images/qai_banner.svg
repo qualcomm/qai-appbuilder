@@ -121,11 +121,11 @@
 
   <!-- ═══ MAIN CONTENT ═══ -->
 
-  <!-- Main title: QAI AppBuilder -->
+  <!-- Main title: QAI Appbuilder -->
   <text x="450" y="62" text-anchor="middle"
         font-family="'Segoe UI', Arial, sans-serif"
         font-size="42" font-weight="900" letter-spacing="2"
-        fill="#ffffff" filter="url(#glow)">QAI AppBuilder</text>
+        fill="#ffffff" filter="url(#glow)">QAI Appbuilder</text>
 
   <!-- Blue underline -->
   <rect x="230" y="72" width="440" height="2" rx="1" fill="url(#blueAccent)" opacity="0.6"/>
@@ -137,7 +137,7 @@
         font-family="'Segoe UI', Arial, sans-serif"
         font-size="13.5" font-weight="400" letter-spacing="0.5"
         fill="#a0c8e8">Powering
-    <tspan font-weight="700" fill="#f59e0b"> QAI AppBuilder</tspan>
+    <tspan font-weight="700" fill="#f59e0b"> QAI Appbuilder</tspan>
     <tspan fill="#a0c8e8"> — Local-first AI Workspace · QNN Model Conversion · On-Device App Builder</tspan>
   </text>
 </svg>

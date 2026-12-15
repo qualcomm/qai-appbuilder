@@ -2,7 +2,7 @@
 
 ## Overview
 
-**U-Net Segmentation** is a semantic segmentation model that produces a binary segmentation mask overlay, running on the Snapdragon NPU (HTP) via QAI AppBuilder.
+**U-Net Segmentation** is a semantic segmentation model that produces a binary segmentation mask overlay, running on the Snapdragon NPU (HTP) via QAI Appbuilder.
 
 - **Task**: Semantic Segmentation (binary mask)
 - **Input**: RGB image (resized to 640×1280)

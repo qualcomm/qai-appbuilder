@@ -6,7 +6,7 @@ REM SPDX-License-Identifier: BSD-3-Clause
 REM ---------------------------------------------------------------------
 
 REM ===========================================================================
-REM   QAI AppBuilder v2 -- Uninstaller (Clean Cutover)
+REM   QAI Appbuilder v2 -- Uninstaller (Clean Cutover)
 REM
 REM   Thin wrapper that delegates to ``scripts/init/uninstall.py``.
 REM   Rolls back ONLY what Setup.bat installed OUTSIDE the project directory:
@@ -16,7 +16,7 @@ REM     3. Delete temp files (%TEMP%\QAIModelBuilder\)
 REM     4. Clean install temp archives in data\downloads\ (whitelist)
 REM     5. Remove data\bin (uv / aria2c / 7zr Setup-installed tooling)
 REM     6. (--clean-uv / --all only) Remove uv-managed Python interpreters (%APPDATA%\uv\python\)
-REM        They are SHARED: the installed QAI AppBuilder's venv (and any other venv built
+REM        They are SHARED: the installed QAI Appbuilder's venv (and any other venv built
 REM        from them) points at them, so a default uninstall leaves them alone.
 REM
 REM   Note: previous versions also cleaned AppContainer sandbox ACEs and
@@ -70,7 +70,7 @@ for %%a in (%*) do (
 
 echo.
 echo  +--------------------------------------------------+
-echo  ^|   QAI AppBuilder v2 - Uninstaller             ^|
+echo  ^|   QAI Appbuilder v2 - Uninstaller             ^|
 echo  +--------------------------------------------------+
 echo  ^|   Removes what Setup.bat installed OUTSIDE the  ^|
 echo  ^|   project (venvs, PortableGit, temp). Your      ^|

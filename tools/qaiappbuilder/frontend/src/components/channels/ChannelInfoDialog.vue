@@ -23,6 +23,8 @@ const props = defineProps<{
   icon: string;
   title: string;
   subtitle: string;
+  /** Wider, taller frame for long documents (default keeps the compact size). */
+  wide?: boolean;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
@@ -51,6 +53,7 @@ useFocusTrap(dialogEl, {
       <div
         ref="dialogEl"
         class="channel-info-modal"
+        :class="{ 'channel-info-modal--wide': wide }"
         role="dialog"
         aria-modal="true"
       >
@@ -107,6 +110,9 @@ useFocusTrap(dialogEl, {
         </div>
 
         <div class="channel-info-footer">
+          <div class="channel-info-footer__extra">
+            <slot name="footer" />
+          </div>
           <button
             class="btn btn-primary btn-sm"
             type="button"
@@ -159,6 +165,12 @@ useFocusTrap(dialogEl, {
   box-shadow: var(--shadow-lg);
   overflow: hidden;
   animation: channel-info-modal-in 0.2s ease;
+}
+
+.channel-info-modal.channel-info-modal--wide {
+  width: min(960px, 94vw);
+  max-width: min(960px, 94vw);
+  max-height: 90vh;
 }
 
 @keyframes channel-info-modal-in {
@@ -240,7 +252,9 @@ useFocusTrap(dialogEl, {
 
 .channel-info-footer {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
   padding: var(--space-3) var(--space-5);
   border-top: 1px solid var(--border);
   flex-shrink: 0;

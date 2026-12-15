@@ -11,7 +11,7 @@ REM       characters from command output on some Windows versions (known OS bug)
 
 echo.
 echo  +--------------------------------------------------+
-echo  ^|   QAI AppBuilder  -  Setup Python Environment  ^|
+echo  ^|   QAI Appbuilder  -  Setup Python Environment  ^|
 echo  +--------------------------------------------------+
 echo.
 
@@ -35,7 +35,9 @@ REM                     models; pre-built models run without it.
 REM   --voice-models  : pre-download Whisper / Zipformer / MeloTTS weights (Step
 REM                     7b). Otherwise fetched on first use by the runtime
 REM                     (weight_downloader.py).
-REM   --git           : PortableGit (Step 5). Only needed for exec shell='sh'.
+REM   --git           : PortableGit (Step 5). Puts git + Unix tools (grep/sed/ls ...) on the
+REM                     PATH of exec's cmd/PowerShell commands. It does NOT enable exec
+REM                     shell='sh': that uses the system Git for Windows (install it separately).
 REM   --frontend      : portable Node.js + pnpm (Step 5b). Only needed for Build.bat.
 REM   --full          : all of the above (the old default on arm64).
 REM   --desktop       : Rust + tauri-cli (Step 9). Implies --builder (the MSVC C++
@@ -1025,7 +1027,7 @@ echo.
 echo -- Step 5: PortableGit -------------------------------------------------------
 if not "%WITH_GIT%"=="1" (
     echo [SKIP] PortableGit not requested ^(opt-in: pass --git or --full^).
-    echo [INFO] Only needed for exec shell='sh'; shell='cmd' / 'powershell' work without it.
+    echo [INFO] Only adds git + Unix tools to the PATH of exec cmd/PowerShell commands. exec shell='sh' needs the system Git for Windows instead.
     goto :git_done
 )
 
@@ -1475,7 +1477,7 @@ echo  ================================================================
 echo.
 echo      *****   SETUP COMPLETED SUCCESSFULLY!   *****
 echo.
-echo      QAI AppBuilder is fully installed and ready to use.
+echo      QAI Appbuilder is fully installed and ready to use.
 echo.
 echo  ================================================================
 echo.
@@ -1937,8 +1939,9 @@ echo.
 echo      --voice-models Pre-download the Whisper / Zipformer / MeloTTS weights
 echo                     ^(Step 7b^). Otherwise they are fetched on first use.
 echo.
-echo      --git          Install PortableGit ^(Step 5^). Only needed for the
-echo                     exec tool's shell='sh'.
+echo      --git          Install PortableGit ^(Step 5^): git + Unix tools on the PATH
+echo                     of exec cmd/PowerShell commands. Does not enable shell='sh'
+echo                     ^(that uses the system Git for Windows^).
 echo.
 echo      --frontend     Install portable Node.js + pnpm ^(Step 5b^). Only needed
 echo                     to compile the web UI with Build.bat.
@@ -2679,16 +2682,19 @@ if exist "%QAIRT_CHECK_DEP%" (
 )
 echo.
 echo -- Step 8.5a: x64 converter deps ^(into .venv_x64_310^) ----------
+REM _SB_DEPS_OK=0 when a dependency step or the verifier failed: Step 8.7 must not then claim READY.
+set "_SB_DEPS_OK=1"
 if exist "%VENV_310_DIR%\Scripts\python.exe" (
     "%VENV_310_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --install-python-deps
-    if errorlevel 1 echo [WARN] Some x64 converter deps failed to install.
+    if errorlevel 1 ( echo [WARN] Some x64 converter deps failed to install. & set "_SB_DEPS_OK=0" )
 ) else (
     echo [WARN] .venv_x64_310 missing; skipping x64 converter deps.
+    set "_SB_DEPS_OK=0"
 )
 echo.
 echo -- Step 8.5b: Inference deps + Pack deps ^(%HOST_ARCH%^) ----------------
 "%VENV_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --install-inference-deps --host-arch "%HOST_ARCH%"
-if errorlevel 1 echo [WARN] Some inference deps failed to install.
+if errorlevel 1 ( echo [WARN] Some inference deps failed to install. & set "_SB_DEPS_OK=0" )
 echo.
 echo -- Step 8.6: Generate data\config\qairt_env.json --------------
 "%VENV_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --gen-config --sdk-root "%QAIRT_SDK_ROOT%" --host-arch "%HOST_ARCH%"
@@ -2702,6 +2708,7 @@ if errorlevel 1 (
 echo.
 echo -- Step 8.7: Verify model-builder environment -----------------
 "%VENV_DIR%\Scripts\python.exe" "%SETUP_HELPER%" --verify --sdk-root "%QAIRT_SDK_ROOT%" --host-arch "%HOST_ARCH%"
+if errorlevel 1 set "_SB_DEPS_OK=0"
 REM State-Truth-First: report the REAL readiness of the model-conversion
 REM environment instead of unconditionally claiming success. The QAIRT SDK
 REM (~2GB) and qairt_env.json are both required to run the conversion pipeline;
@@ -2711,12 +2718,13 @@ REM obscure runtime error in the model-builder skill.
 set "_MB_READY=1"
 if not exist "data\config\qairt_env.json" set "_MB_READY=0"
 if not exist "%QAIRT_SDK_ROOT%\bin\aarch64-windows-msvc\qnn-context-binary-generator.exe" set "_MB_READY=0"
+if "%_SB_DEPS_OK%"=="0" set "_MB_READY=0"
 if "%_MB_READY%"=="1" (
     echo [OK]   QAIRT model-builder environment is READY ^(conversion pipeline usable^).
 ) else (
     echo [WARN] QAIRT model-builder environment is INCOMPLETE.
     echo [WARN]   - Model CONVERSION ^(custom ONNX -^> NPU .bin^) needs the QAIRT SDK
-    echo [WARN]     + data\config\qairt_env.json; one or both are missing above.
+    echo [WARN]     + data\config\qairt_env.json + its Python packages; something is missing above.
     echo [WARN]   - Re-run Setup.bat ^(without --no-builder^) to finish; the SDK
     echo [WARN]     download supports resume, so re-running continues where it stopped.
     echo [WARN]   - NOTE: running pre-built models for INFERENCE does NOT need this

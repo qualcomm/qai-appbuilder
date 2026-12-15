@@ -139,6 +139,47 @@ The `-100` floor itself is **our choice, not a Genie constant**. Genie's own non
 paths use different values: HTP float/fp16 mask uses `-1000.0f`
 (`nsp-model.cpp:1386, 1388`), the GPU engine uses `-10000` (`qnn-gpu/gpu-model.hpp:34`).
 
+### Single-owner mask conversion gate
+
+Mask conversion has exactly one owner:
+
+```text
+Genie opaque mask code
+  -> final artifact input quantization / Convert
+  -> attention
+```
+
+The application passes Genie-produced opaque `uint16` mask codes unchanged. The final
+artifact selected by Genie owns the one conversion from those codes to the real-valued
+attention mask; attention consumes that converted value directly.
+
+Forbid a second conversion or graph-level affine on the already-converted mask, including
+`Sub`, `Mul`, `Add`, a second `QuantizeLinear` / `DequantizeLinear`, or an equivalent
+custom op. Do not compensate for a wrong conversion in the host runner or by changing
+Genie mask generation.
+
+Validate these sentinels against the final artifact and frozen framework mask semantics:
+
+```text
+0xffff -> 0.0        # attend
+0x0000 -> mask_floor # masked; e.g. -100.0, model-specific
+```
+
+`mask_floor` must equal the masked value consumed by the frozen PyTorch/ONNX attention
+implementation; `-100.0` is an example, not a universal constant.
+
+Artifact-aware evidence is required:
+
+- QNN context / `binary.ctx-bins`: inspect generated C++ or context I/O quantization and
+  confirm the mask path has no second affine.
+- Genie-compatible DLC: inspect DLC tensor quantization and the Genie-resolved model/graph
+  mapping; do not require generated QNN C++.
+- If static artifacts expose quantization but cannot prove the complete graph path, run a
+  target two-value sentinel probe using `0xffff` and `0x0000`.
+
+Either sentinel mismatch, or any second conversion after the artifact input conversion, is
+a converter ABI failure.
+
 **Mask geometry** — the CL axis is split in two, not simply left/right aligned:
 
 ```cpp
@@ -287,10 +328,17 @@ Multiple variants do coexist without limit: `std::map<CL, std::set<AR>>`
 
 ---
 
-## 8. KV cache is aliased, not copied
+## 8. KV cache is runtime-owned, aliased, not copied
 
 Allocation is one block laid out `[in_region | out_region]` (`qnn-api/QnnApi.cpp:940-958`):
 `_in` at `offset`, `_out` at `offset + sizeof(_in)`; pairing loop at `nsp-model.cpp:1008-1016`.
+
+For the Genie runtime route, Genie—not the application—owns cache insertion,
+aliasing, valid-length tracking, and the next invocation's KV binding. The
+application supplies a prompt to one `GenieContext` and receives generated
+text/tokens. It must not consume `past_*_out`, construct the next
+`past_*_in`, concatenate/truncate KV, or recreate a context per generated
+token.
 
 ⇒ **KV `_in` and `_out` encodings must match per layer** (same scale/offset), since they are
 two windows on one buffer. **NOT FOUND in source: any validation that enforces this** — a
@@ -299,6 +347,295 @@ mismatch is therefore another silent-corruption path.
 Graph classification (`nsp-graph.cpp:245-261`): `inputs_embeds` + KV out + `logits` →
 `GraphType::DEFAULT`, the ordinary path. `DECODER` requires *no* `input_ids`/`inputs_embeds`
 and *no* `logits` (`:247-251`).
+
+### 8a. Genie runtime-owned KV acceptance gate
+
+Apply this gate only after topology routing selected the Genie runtime route.
+It does not apply to CNNs, encoder-decoder models, or an explicitly selected
+application-managed QNN cache path.
+
+#### Prompt/BOS contract gate
+
+The framework baseline and Genie must use the same complete prompt token
+sequence. The same prompt string is insufficient: Genie can prepend
+`dialog.context.bos-token`, while a framework tokenizer may not.
+
+Before deployment, record the prompt text, framework token IDs and count,
+special-token policy, Genie `bos-token`, greedy sampler settings, and
+requested new-token count.
+
+`bos-token` is mandatory in a Genie dialog. Resolve its value from the
+selected framework baseline's actual token sequence:
+
+- If Genie would add a token absent from the baseline, disable that insertion
+  using the SDK-supported disabled value.
+- If Genie prepends BOS, require the baseline to contain the same BOS ID at
+  the same position.
+- Do not infer insertion policy solely from model configuration metadata.
+
+The final direct `GenieContext` runner must retain `GetProfile()` and compare
+its prompt token count with the framework baseline count. If they differ, set
+`GENIE_PROMPT_INCOMPLETE`; graph execution, KV progression, or plausible
+generated text does not override this result.
+
+For deterministic greedy acceptance, generate enough continuation tokens to
+exercise repeated decode (32 by default unless the task specifies another
+workload) and compare exact generated token IDs when exposed, otherwise the
+exact detokenized continuation.
+
+Before target execution, verify matching SHA-256 digests for the deployed
+dialog config, generation runner, tokenizer, and selected context binary.
+Any mismatch invalidates that deployment's output as acceptance evidence.
+
+#### Required runner behavior
+
+The final runner must:
+
+1. Import and instantiate `qai_appbuilder.GenieContext` directly for the
+   `GENIE_LLM` route.
+2. Create exactly one `GenieContext` / Dialog for one generation request.
+3. Invoke only the Genie generation API (`Query`, `QueryByEmbedding`, or the
+   applicable Genie pipeline API).
+4. Generate at least two continuation tokens in that same context.
+5. Call `GetProfile()` when supported and retain its returned profile.
+6. Never materialize, inspect, concatenate, truncate, or re-feed
+   `past_*_in` / `past_*_out` tensors in application code.
+
+#### Required target evidence
+
+Persist the full target runtime log and a compact JSON evidence record.
+The evidence must come from the direct AppBuilder GenieContext runner.
+`genie-app` and `genie-t2t-run` output may be retained as diagnostic evidence,
+but must be recorded separately and cannot replace this acceptance evidence.
+
+The log must show all of the following, or SDK-version-equivalent structured
+events:
+
+```text
+# Both variants discovered by Genie:
+Inserting graph ar<PREFILL_AR>_cl<CL>...
+Inserting graph ar1_cl<CL>...
+
+# Graph execution on HTP:
+QnnGraph_execute done. status 0x0
+
+# Genie, rather than the application, advances the cache:
+KV$ Update ... @ AR-<PREFILL_AR> CL-<CL>
+KV$ Update ... @ AR-1 CL-<CL>
+KV$ Update ... @ AR-1 CL-<CL>
+```
+
+When verbose logging exposes `n_past`, it must progress monotonically in one
+session:
+
+```text
+0 -> effective_prompt_tokens -> effective_prompt_tokens + 1
+   -> effective_prompt_tokens + 2
+```
+
+For a padded AR=128 graph with a seven-token prompt, `KV$ Update 7/7 @
+AR-128` is valid: AR is graph capacity; seven is the actual valid token
+count. Do not require `128/128` for a short prompt.
+
+The evidence JSON must include:
+
+```json
+{
+  "entrypoint": "qai_appbuilder.GenieContext",
+  "generation_runtime": "genie",
+  "kv_ownership": "runtime",
+  "context_creations": 1,
+  "prompt_valid_tokens": 7,
+  "generated_tokens": 2,
+  "prefill_graph_seen": "ar128_cl256_1_of_1",
+  "decode_graph_seen": "ar1_cl256_1_of_1",
+  "runtime_kv_update_count": 3,
+  "n_past_history": [0, 7, 8, 9],
+  "host_kv_materialization": false,
+  "profile_captured": true,
+  "runtime_log_path": "smollm_genie_runtime.log",
+  "diagnostic_cli_results_separate": true,
+  "cleanup_verified": true
+}
+```
+
+For the current test case, the same evidence record must additionally contain:
+
+- framework baseline prompt token IDs and token count;
+- Genie profile prompt token count;
+- configured `bos-token` value;
+- whether the framework and Genie prompt token sequences are equal.
+
+These are resolved per model and prompt. No fixed token count, BOS ID, or
+default BOS policy is valid across all LLMs.
+
+The final acceptance result must be determined from this direct-run evidence.
+Older failed `genie-app` or `genie-t2t-run` attempts must be labeled
+`diagnostic` or `superseded`; they must not overwrite the final direct-run
+status.
+
+`QnnGraph_execute status 0x0` alone proves only that a graph ran. A plausible
+text response alone proves neither numeric correctness nor KV ownership.
+Missing AR=1 updates, reset `n_past`, more than one context creation, or any
+host KV materialization is `BRINGUP_PASS / GENIE_KV_INCOMPLETE`, not final
+deployment acceptance.
+
+### 8b. Converter-output ABI acceptance gate
+
+This gate applies to the **final artifact loaded by Genie**, not to one file
+format only. Apply it after every converter run and after every exporter,
+custom-I/O, layout, quantization, or converter fix, but before final Genie
+packaging/deployment. Select the inspection evidence by the actual Genie
+model source:
+
+| Final Genie artifact | Required ABI evidence |
+|---|---|
+| QNN `binary.ctx-bins` / context binary | Generated QNN C++ or equivalent context-binary I/O dump. |
+| Genie-compatible DLC loaded through the Genie DLC API/configuration | DLC graph I/O plus the resolved Genie model/graph mapping. QNN C++ is not required. |
+| Standalone SNPE/DLC launcher, not Genie | DLC graph I/O plus the selected launcher tensor mapping; this section's Genie runtime checks do not apply. |
+
+The SDK exposes `GenieDlcConfig_create` for a DLC source, so a DLC can be a
+Genie API input. Do not assume, however, that every generic SNPE DLC is
+interchangeable with the `QnnHtp` `binary.ctx-bins` configuration: record the
+actual Genie API/configuration path that loads the selected DLC.
+
+ONNX metadata and custom-I/O YAML describe intended I/O; they are not proof
+that the final artifact preserved the intended application ABI. Inspect the
+artifact selected by the final Genie package using the matching evidence above.
+Derive all dimensions from the frozen model contract; do not hard-code
+model-specific layer count, vocabulary, KV-head count, head dimension, AR, or
+CL.
+
+For each graph with AR=`A`, CL=`C`, KV heads=`H`, and head dimension=`D`, the
+runtime-visible ABI must be:
+
+```text
+logits:              [1, A, vocab]
+past_key_<L>_in:     [H, 1, D, C-A]
+past_value_<L>_in:   [H, 1, C-A, D]
+past_key_<L>_out:    [H, 1, D, A]
+past_value_<L>_out:  [H, 1, A, D]
+```
+
+For the normal `{ar<PREFILL_AR>, ar1}` pair, validate both final artifacts:
+
+```text
+Prefill logits: [1, PREFILL_AR, vocab]
+Decode logits:  [1, 1, vocab]
+```
+
+The Prefill graph must expose logits for every AR position. A last-row-only
+`[1, vocab]` output is invalid: a short prompt occupies only the leading valid
+positions of a fixed-AR graph, and Genie must select its last valid prompt row.
+Likewise, `[1, vocab, AR]` is invalid at the application boundary even if it
+is converter-native internally; it interleaves token rows when read as logits.
+The accepted application-visible order is `[N, AR, vocab]` (`NCF`).
+
+Record the selected artifact path/hash, inspection method, observed
+names/shapes/dtypes/layouts, and PASS/FAIL result in `plan.md` and `REPORT.md`.
+
+#### 8b.1 Mandatory Genie tensor ABI checklist
+
+For every final Genie artifact, inspect the actual runtime-visible tensors
+after conversion and context-binary generation. ONNX metadata alone is not
+sufficient evidence. The checklist applies to decoder-only `GENIE_LLM`
+routes generally; dtype and position rules below are conditional on the
+selected precision and exporter contract.
+
+For a QNN FP16 Genie route, require:
+
+| Tensor group | Required contract |
+|---|---|
+| `input_ids` | `INT32`; the exporter may widen to framework `long` internally |
+| `attention_mask` | `FLOAT16`, shape `[1, AR, CL]` |
+| `position_ids_sin/cos` | `FLOAT16`, shape `[1, AR, rope_dim]` |
+| KV inputs | `FLOAT16`, delta-KV-compatible names ending in `_in` |
+| KV outputs | `FLOAT16`, delta-only names ending in `_out` |
+| `logits` | `FLOAT16`, shape `[1, AR, vocab]` |
+
+The boundary dtype must be derived from the selected Genie precision contract.
+The table above is mandatory for `PRECISION=FP16`; FP32 or other supported
+precision routes must use their corresponding validated boundary dtype.
+Do not silently replace the graph boundary dtype with the framework's
+internal FP32 dtype.
+
+For fixed-position prefill/decode graphs, the final artifact must not expose
+an application-fed `position_ids` tensor. The exporter must generate the
+position sequence internally:
+
+```text
+prefill: position = 0 .. PREFILL_AR-1
+decode:  position = PREFILL_AR .. PREFILL_AR
+```
+
+The graph may still expose `position_ids_sin` and `position_ids_cos` when
+required by the selected Genie RoPE contract. If an external `position_ids`
+input is present, record the explicit model/export contract justification;
+otherwise classify the artifact as an ABI failure rather than deleting or
+fabricating the input in the runner.
+
+The ABI audit must additionally verify:
+
+1. KV outputs contain only the newly computed AR columns, not the full cache.
+2. KV input/output names pair by layer and key/value.
+3. The prefill and decode graphs are distinct graphs.
+4. No application code reads, reshapes, copies, or re-feeds KV tensors.
+5. The final context binary and inspected graph libraries refer to the same
+   fresh export/conversion run.
+
+Required audit fields include. For an FP16 fixed-position route, the values
+below are an example; other precision or explicitly justified position
+contracts must record their selected values instead:
+
+```json
+{
+  "artifact": "<context-or-library-path>",
+  "artifact_sha256": "<sha256>",
+  "boundary_dtype": "<selected-boundary-dtype>",
+  "input_ids_dtype": "<selected-input-id-dtype>",
+  "external_position_ids": false,
+  "prefill_position_rule": "fixed 0..AR-1",
+  "decode_position_rule": "fixed PREFILL_AR..PREFILL_AR",
+  "delta_kv_outputs": true,
+  "fresh_artifact": true,
+  "status": "PASS"
+}
+```
+
+Any mismatch is an export/converter ABI failure. Do not proceed to remote
+Genie acceptance until this gate passes.
+
+If the observed ABI differs, classify it as an export/converter ABI failure.
+Do not compensate in the sampling runner by transposing logits, choosing a
+different logits row, reshaping KV, or materializing KV cache on the host.
+
+### 8c. Three-layer correctness acceptance
+
+Correctness evidence is cumulative. Final deployment acceptance for a Genie
+autoregressive LLM requires all three layers; fluent generated text or one
+numerical metric alone is insufficient.
+
+| Layer | Required evidence | Purpose |
+|---|---|---|
+| A. ABI | Names, shapes, application layouts, dtypes, and quantization agree with the final artifact selected by Genie. | Proves the runtime is connected to the intended graph ABI. |
+| B. Tensor | Full-logits global cosine, per-row cosine, last valid-row argmax, and KV-delta comparison against the framework reference. | Detects wrong axes, mask semantics, and cache wiring even when text looks plausible. |
+| C. Task | Short-prompt generation plus teacher-forced perplexity (PPL) on a held-out evaluation segment. | Confirms the assembled runtime path performs autoregressive inference. |
+
+For layer C, record the evaluation corpus/domain, tokenizer, valid-token count,
+configured CL, and stride/window policy. Segment length and CL are test
+configuration, not contract constants.
+
+Do not call a finite held-out segment result “corpus PPL”. Report it as
+`segment PPL` and identify its corpus, token count, CL, and sliding-window
+policy. Corpus PPL requires evaluating the selected full held-out corpus using
+the same teacher-forcing and context-window policy as the target runtime.
+
+Select a corpus appropriate to the model's language and intended domain.
+WikiText-2 is one possible benchmark for a general English LLM; it is not a
+required dataset for Chinese, code, domain-specific, or multilingual models.
+
+A result is `PASS` only when A + B + C pass. A cosine-only result or a
+text-generation-only result is diagnostic evidence, not acceptance.
 
 ---
 
@@ -544,6 +881,12 @@ with `role` on each (`:1360-1364`, `:1440-1483`).
 7. Config: explicit `kv-dim`, `use-mmap: true`, omit `spill-fill-bufsize` for a single `.bin`.
 8. For a VLM, prefer the `genie-app` pipeline (§ 10b) over a host-side AR loop: vision input
    must be named `pixel_values`, and prompt interleaving is expressed by command order.
+9. For a Genie runtime route, pass § 8a on the target before claiming
+   continuous-generation or runtime-owned-KV acceptance.
+10. For a Genie runtime route, pass § 8b after every converter-affecting
+    change and before packaging/deploying the final Genie artifact.
+11. For a Genie autoregressive LLM route, pass § 8c before final deployment
+    acceptance; record the task-evaluation configuration with the result.
 
 ---
 

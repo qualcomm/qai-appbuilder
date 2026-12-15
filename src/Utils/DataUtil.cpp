@@ -344,7 +344,20 @@ bool datautil::floatNToFloat32(float* out,
     if(bitWidth == 16){
 #ifndef __hexagon__
         uint16_t *temp = (uint16_t *)in;
-        for(size_t i = 0; i < numElements; i++){
+        size_t i = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+        // NEON fast path: FCVTL (vcvt_f32_f16) is part of baseline AArch64 (no FP16 arithmetic
+        // extension needed) and is bit-exact with the scalar fp16_ieee_to_fp32_value() below,
+        // including denormals, +-inf and NaN. 8 elements per iteration, unaligned-safe loads.
+        for (; i + 8 <= numElements; i += 8) {
+            const uint16x8_t u16 = vld1q_u16(temp + i);
+            const float32x4_t lo = vcvt_f32_f16(vreinterpret_f16_u16(vget_low_u16(u16)));
+            const float32x4_t hi = vcvt_f32_f16(vreinterpret_f16_u16(vget_high_u16(u16)));
+            vst1q_f32(out + i, lo);
+            vst1q_f32(out + i + 4, hi);
+        }
+#endif
+        for(; i < numElements; i++){
             out[i] = fp16_ieee_to_fp32_value(temp[i]);
         }
 #else
@@ -629,7 +642,43 @@ datautil::StatusCode datautil::tfNToFloat(
     QNN_ERROR("Received a nullptr");
     return StatusCode::INVALID_BUFFER;
   }
-  for (size_t i = 0; i < numElements; i++) {
+  size_t i = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+  // NEON fast path for 8/16-bit unsigned quantized data.
+  // Bit-exactness with the scalar double-precision loop below: (in[i] + offset) is an integer of
+  // magnitude < 2^24 (guarded by the offset check), so it is exactly representable in float, and
+  // its product with the float 'scale' is exact in double (<= 48 significant bits) - i.e. the scalar
+  // result is the correctly rounded float of the exact product, which is precisely what a single
+  // float multiplication produces. Explicit mul (no FMA) keeps it that way.
+  if constexpr (sizeof(T_QuantType) <= 2) {
+    if (offset >= -(1 << 23) && offset <= (1 << 23)) {
+      const float32x4_t vscale = vdupq_n_f32(scale);
+      const int32x4_t   voff   = vdupq_n_s32(offset);
+      auto dequant4 = [&](uint32x4_t q) -> float32x4_t {
+        const int32x4_t s = vaddq_s32(vreinterpretq_s32_u32(q), voff);
+        return vmulq_f32(vcvtq_f32_s32(s), vscale);
+      };
+      if constexpr (sizeof(T_QuantType) == 1) {
+        for (; i + 16 <= numElements; i += 16) {
+          const uint8x16_t v  = vld1q_u8(reinterpret_cast<const uint8_t*>(in) + i);
+          const uint16x8_t l  = vmovl_u8(vget_low_u8(v));
+          const uint16x8_t h  = vmovl_u8(vget_high_u8(v));
+          vst1q_f32(out + i +  0, dequant4(vmovl_u16(vget_low_u16(l))));
+          vst1q_f32(out + i +  4, dequant4(vmovl_u16(vget_high_u16(l))));
+          vst1q_f32(out + i +  8, dequant4(vmovl_u16(vget_low_u16(h))));
+          vst1q_f32(out + i + 12, dequant4(vmovl_u16(vget_high_u16(h))));
+        }
+      } else {
+        for (; i + 8 <= numElements; i += 8) {
+          const uint16x8_t v = vld1q_u16(reinterpret_cast<const uint16_t*>(in) + i);
+          vst1q_f32(out + i + 0, dequant4(vmovl_u16(vget_low_u16(v))));
+          vst1q_f32(out + i + 4, dequant4(vmovl_u16(vget_high_u16(v))));
+        }
+      }
+    }
+  }
+#endif
+  for (; i < numElements; i++) {
     double quantizedValue = static_cast<double>(in[i]);
     double offsetDouble   = static_cast<double>(offset);
     out[i]                = static_cast<double>((quantizedValue + offsetDouble) * scale);

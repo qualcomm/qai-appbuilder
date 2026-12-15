@@ -106,6 +106,8 @@ export interface ChatControlChannel {
   /**
    * Send a `stop` frame for `tabId`. Returns `true` iff it was actually
    * dispatched over a `ready` WebSocket; `false` ⇒ fall back to REST.
+   * `true` is NOT an ack (a half-open socket still reports ready), so the
+   * chat transport's cancel paths always POST the REST stop as well.
    */
   sendStop(tabId: string, reason: string): boolean;
   /**

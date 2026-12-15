@@ -74,15 +74,25 @@ def drop_trailing_current_user(
     """
     if not messages:
         return messages
-    last = messages[-1]
-    role = getattr(last, "role", None)
-    is_user = role == MessageRole.USER or getattr(role, "value", None) == "user"
-    if not is_user:
+    # The current turn may already have persisted an in-flight tail AFTER its
+    # user message (e.g. ``todowrite`` snapshots its tool card as soon as the
+    # call is visible, before the tool result exists). That tail belongs to
+    # THIS turn, not to history: replaying it yields an empty assistant row,
+    # a duplicated user message and a spurious ``tool_calls_dropped`` warning.
+    # So cut at the last user message when it is the current prompt.
+    # Only a tail of assistant tool-call rounds is skipped, so an earlier turn
+    # with identical text (current prompt not yet persisted) is never cut.
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        role = getattr(msg, "role", None)
+        if not (role == MessageRole.USER or getattr(role, "value", None) == "user"):
+            if getattr(msg, "tool_calls", None):
+                continue
+            return messages
+        msg_text = getattr(getattr(msg, "content", None), "text", None)
+        if msg_text is not None and msg_text == current.text:
+            return messages[:idx]
         return messages
-    last_content = getattr(last, "content", None)
-    last_text = getattr(last_content, "text", None)
-    if last_text is not None and last_text == current.text:
-        return messages[:-1]
     return messages
 
 
@@ -443,6 +453,7 @@ def build_assistant_meta(
     tool_rounds: int | None = None,
     integrated_notice_ids: Iterable[str] | None = None,
     headless_followup: bool = False,
+    task_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Assemble the V1-parity ``meta`` envelope for a finalised assistant turn.
 
@@ -519,5 +530,9 @@ def build_assistant_meta(
     # are independent and neither replaces the other's envelope.
     if headless_followup:
         meta["headless_followup"] = True
+
+    # Task-level totals (main + all sub-agents tokens, wall-clock duration).
+    if task_summary:
+        meta["task_summary"] = task_summary
 
     return meta or None
