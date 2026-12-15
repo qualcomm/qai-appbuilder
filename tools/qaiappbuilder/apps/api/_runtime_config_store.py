@@ -85,10 +85,11 @@ _FILE_GUARD_PIN_FIELDS: tuple[str, ...] = (
 # Tables that only hold rows once the product has really been USED. Setup
 # creates ``db/qai.db`` and seeds ``kv_user_prefs`` / ``model_catalog_entry``
 # before the first boot, so the mere existence of the database proves nothing.
-_USAGE_TABLES: tuple[str, ...] = (
-    "chat_conversation",
-    "ai_coding_session",
-    "app_builder_run",
+# Fixed, literal statements (no string building): table names are constants.
+_USAGE_QUERIES: tuple[str, ...] = (
+    "SELECT 1 FROM chat_conversation LIMIT 1",
+    "SELECT 1 FROM ai_coding_session LIMIT 1",
+    "SELECT 1 FROM app_builder_run LIMIT 1",
 )
 
 # The whitelisted typed switches the ``/api/security/runtime-config`` surface
@@ -253,9 +254,9 @@ def _db_shows_usage(data_root: Path) -> bool:
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2.0)
-        for table in _USAGE_TABLES:
+        for query in _USAGE_QUERIES:
             try:
-                row = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()  # noqa: S608
+                row = conn.execute(query).fetchone()
             except sqlite3.OperationalError as exc:
                 if "no such table" in str(exc).lower():
                     continue
