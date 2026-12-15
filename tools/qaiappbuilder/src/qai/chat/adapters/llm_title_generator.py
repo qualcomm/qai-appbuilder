@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -111,7 +113,9 @@ _QUOTE_CHARS: tuple[str, ...] = (
 )
 _TITLE_HARD_CHAR_CAP: int = 50  # match legacy line 95
 _TITLE_MIN_CHARS: int = 2       # match legacy line 100
-_DEFAULT_MAX_TOKENS: int = 30   # match legacy line 60
+# Raised from the legacy 30: a model that still reasons a little would spend
+# the whole budget on reasoning and return empty content (finish=length).
+_DEFAULT_MAX_TOKENS: int = 100
 _DEFAULT_TEMPERATURE: float = 0.3  # match legacy line 61
 
 # --- "does this look like a title, not a chat/agent reply?" guard ---------
@@ -144,6 +148,47 @@ _NON_TITLE_PREFIXES: tuple[str, ...] = (
     "okay", "ok,", "here is", "here's", "here are", "first,", "certainly",
     "i can ", "i need ", "based on", "to ",
 )
+
+
+_QWEN_RE = re.compile(r"qwen", re.I)
+_QWEN_THINKING_ONLY_RE = re.compile(r"qwq|qvq|qwen.*think", re.I)
+_GLM_RE = re.compile(r"(^|[/:._-])glm", re.I)
+_DEEPSEEK_RE = re.compile(r"deepseek", re.I)
+_GPT_REASONING_RE = re.compile(r"(^|[/:._-])(gpt-?[5-9]|o[1-9])", re.I)
+# qai-service routing aliases (``route-1`` ...) front Qwen3 (response model
+# was qwen3.7-max); the name itself never says "qwen".
+_QAI_ROUTE_ALIAS_RE = re.compile(r"^route-\d+$", re.I)
+
+
+def _reasoning_off_candidates(
+    model_name: str, base_url: str | None = None
+) -> list[dict[str, object]]:
+    """Per-family "turn reasoning off" attempts for a title call.
+
+    A title needs no reasoning; leaving it on made qwen take ~6s and gpt/glm
+    burn the whole ``max_tokens`` budget on reasoning (empty content).
+    Gateways disagree on the field, so it is chosen per model family from what
+    was verified (qai-service / QGenie): qwen and deepseek
+    ``enable_thinking: false`` (deepseek-v4.1-flash answered 200 with it); glm
+    ``reasoning_effort: low`` (it 400s on every other spelling); gpt
+    ``reasoning_effort: none``. Any other model gets nothing, so no unsupported
+    param is sent.
+
+    The list ends with ``{}``: it is only walked past the first entry when the
+    upstream still answers 400, as a safety net for an unexpected gateway.
+    """
+    on_qai_service = bool(base_url) and "qai-service" in base_url.lower()
+    if _QWEN_RE.search(model_name) and not _QWEN_THINKING_ONLY_RE.search(model_name):
+        return [{"enable_thinking": False}, {}]
+    if on_qai_service and _QAI_ROUTE_ALIAS_RE.match(model_name):
+        return [{"enable_thinking": False}, {}]
+    if on_qai_service and _DEEPSEEK_RE.search(model_name):
+        return [{"enable_thinking": False}, {}]
+    if on_qai_service and _GLM_RE.search(model_name):
+        return [{"reasoning_effort": "low"}, {}]
+    if _GPT_REASONING_RE.search(model_name):
+        return [{"reasoning_effort": "none"}, {}]
+    return [{}]
 
 
 def _looks_like_title(title: str) -> bool:
@@ -327,7 +372,7 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
         # numbers. A no-op for every non-QGenie endpoint.
         apply_qgenie_user_agent(headers, base_url, model_params)
         prompt = _TITLE_PROMPT_TEMPLATE.format(user_message=request.user_message)
-        payload = {
+        base_payload = {
             "model": model_name,
             "messages": [
                 {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
@@ -338,6 +383,7 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
             # temperature is not sent to cloud models (see CLOUD_UNSENT_SAMPLING_KEYS in model_param_resolver);
             # ``self.temperature`` is kept only for configuration compatibility.
         }
+        attempts = _reasoning_off_candidates(model_name, base_url)
         _log.info(
             "chat.title_generator.request",
             url=url,
@@ -347,42 +393,59 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
             temperature=self.temperature,
             max_tokens=self.max_tokens,
         )
-        _log_llm_request(
-            payload=payload, url=url, requested_model=request.model_id, kind="title"
-        )
 
-        try:
-            raw = await asyncio.wait_for(
-                self._post_once(url=url, headers=headers, payload=payload,
-                                timeout=request.timeout_seconds),
-                timeout=request.timeout_seconds,
+        raw: str | None = None
+        for idx, extra in enumerate(attempts):
+            payload = {**base_payload, **extra}
+            _log_llm_request(
+                payload=payload, url=url, requested_model=request.model_id, kind="title"
             )
-        except asyncio.TimeoutError:
-            _log.warning(
-                "chat.title_generator_timeout",
-                timeout_seconds=request.timeout_seconds,
-                url=url,
-                model=model_name,
-            )
-            return None
-        except httpx.HTTPStatusError as exc:
-            _log.warning(
-                "chat.title_generator_http_error",
-                status_code=exc.response.status_code,
-                url=url,
-                model=model_name,
-                body=exc.response.text[:500],
-            )
-            return None
-        except Exception as exc:  # noqa: BLE001 — port must never raise
-            _log.warning(
-                "chat.title_generator_failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
-                url=url,
-                model=model_name,
-            )
-            return None
+            _t0 = time.monotonic()
+            try:
+                raw = await asyncio.wait_for(
+                    self._post_once(url=url, headers=headers, payload=payload,
+                                    timeout=request.timeout_seconds),
+                    timeout=request.timeout_seconds,
+                )
+                break
+            except asyncio.TimeoutError:
+                _log.warning(
+                    "chat.title_generator_timeout",
+                    elapsed_ms=int((time.monotonic() - _t0) * 1000),
+                    payload_keys=sorted(payload.keys()),
+                    timeout_seconds=request.timeout_seconds,
+                    url=url,
+                    model=model_name,
+                )
+                return None
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 400 and idx < len(attempts) - 1:
+                    # Upstream rejected this reasoning-off field: try the next.
+                    _log.info(
+                        "chat.title_generator.reasoning_field_rejected",
+                        rejected=extra,
+                        next=attempts[idx + 1],
+                        model=model_name,
+                        body=exc.response.text[:200],
+                    )
+                    continue
+                _log.warning(
+                    "chat.title_generator_http_error",
+                    status_code=exc.response.status_code,
+                    url=url,
+                    model=model_name,
+                    body=exc.response.text[:500],
+                )
+                return None
+            except Exception as exc:  # noqa: BLE001 — port must never raise
+                _log.warning(
+                    "chat.title_generator_failed",
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                    url=url,
+                    model=model_name,
+                )
+                return None
 
         cleaned = _clean_title(raw) if raw is not None else None
         _log.info(
@@ -411,10 +474,34 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
                 else self.ssl_verify
             ),
         ) as client:
+            started = time.monotonic()
             resp = await client.post(url, json=payload, headers=headers)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             resp.raise_for_status()
             data = resp.json()
             choices = data.get("choices") or []
+            # Diagnostics: why is the title empty / late? Log the SHAPE of the
+            # reply only (never the key, never the user text).
+            first = choices[0] if choices and isinstance(choices[0], dict) else {}
+            message = first.get("message")
+            if not isinstance(message, dict):
+                message = {}
+            content_val = message.get("content")
+            reasoning_val = message.get("reasoning_content") or message.get("reasoning")
+            usage = data.get("usage") if isinstance(data, dict) else None
+            _log.info(
+                "chat.title_generator.reply_shape",
+                elapsed_ms=elapsed_ms,
+                status_code=resp.status_code,
+                n_choices=len(choices),
+                finish_reason=first.get("finish_reason"),
+                message_keys=sorted(message.keys()),
+                content_len=len(content_val) if isinstance(content_val, str) else None,
+                reasoning_len=len(reasoning_val) if isinstance(reasoning_val, str) else None,
+                has_tool_calls=bool(message.get("tool_calls")),
+                usage=usage if isinstance(usage, dict) else None,
+                response_model=data.get("model") if isinstance(data, dict) else None,
+            )
             if not choices:
                 return None
             content = (
