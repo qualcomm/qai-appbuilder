@@ -36,6 +36,13 @@ const security = {
     title: "🔑 Authorization",
     intro: "Inspect and revoke the AI's standing grants, and act on pending authorization requests. Append-only audit records live on the neighbouring Audit tab.",
   },
+  // Reminder strip at the top of the chat page while FileGuard is OFF (the
+  // default for new installs). Dismissal is permanent (localStorage).
+  fileGuardBanner: {
+    text: "FileGuard is currently OFF: file access by the AI is not checked against your allow/deny rules.",
+    open: "Open Security settings",
+    dismiss: "Dismiss and never show again",
+  },
   projectAccess: {
     title: "Project Directory Access",
     hint:

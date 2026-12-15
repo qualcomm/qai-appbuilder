@@ -95,7 +95,10 @@ from qai.platform.logging import get_logger
 
 from .di import Container
 from ._global_proxy import build_ssl_verify_provider
-from ._runtime_config_store import load_runtime_config_overrides
+from ._runtime_config_store import (
+    load_runtime_config_overrides,
+    pin_legacy_file_guard_defaults,
+)
 from .lifespan import make_lifespan
 from ._spa_mount import mount_static_assets
 from ._uploads_di import build_upload_store
@@ -140,6 +143,7 @@ def _load_settings_with_persisted_overrides(repo_root: Path) -> Settings:
         anchor_data = {"data": {"data_dir": str(repo_root / "data")}}
         base = load_settings(repo_root=repo_root, overrides=anchor_data)
 
+    pin_legacy_file_guard_defaults(base.data.data_dir)
     overrides = load_runtime_config_overrides(base.data.data_dir)
     if not overrides:
         return base

@@ -36,6 +36,13 @@ const security = {
     title: "🔑 授權管理",
     intro: "檢視並管理 AI 已取得的臨時授權,以及待你決定的授權請求。稽核日誌(觀察面)在旁邊的「稽核」tab。",
   },
+  // Reminder strip at the top of the chat page while FileGuard is OFF (the
+  // default for new installs). Dismissal is permanent (localStorage).
+  fileGuardBanner: {
+    text: "FileGuard 目前已關閉：AI 對檔案的存取不會依您的允許/拒絕規則進行檢查。",
+    open: "開啟安全設定",
+    dismiss: "關閉，且不再提示",
+  },
   projectAccess: {
     title: "專案目錄存取",
     hint:

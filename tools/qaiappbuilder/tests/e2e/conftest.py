@@ -186,6 +186,12 @@ def _backend_env(data_dir: Path, *, auth_enabled: bool, pycache: Path) -> dict[s
     # Hermetic: the startup voice warm-up would load zipformer-zh, whose runner auto-downloads
     # ~165 MB of weights into the repo's models/ directory.
     env["QAI_APP_BUILDER__VOICE_WARMUP_ENABLED"] = "false"
+    # FileGuard ships OFF for new installs (2026-12-15). The security e2e suites
+    # exercise the guard itself, so start the isolated backend with it ON; the
+    # shipped default and the legacy-install pin are covered by
+    # tests/unit/apps/api/test_file_guard_default_pin.py.
+    env["QAI_SECURITY__FILE_GUARD_ENABLED"] = "true"
+    env["QAI_SECURITY__NATIVE_FILE_GUARD_ENABLED"] = "true"
     env["PYTHONUNBUFFERED"] = "1"
     return env
 
