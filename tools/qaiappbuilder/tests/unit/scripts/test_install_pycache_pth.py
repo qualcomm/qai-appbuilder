@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import site
 import sys
 from pathlib import Path
 
@@ -38,7 +39,9 @@ def mod():
         "C:/Users/O'Brien/AppData/Local/QAIAppbuilder/app",  # a quote no longer breaks the program
     ],
 )
-def test_pth_is_ascii_and_sets_the_prefix(mod, root: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pth_is_ascii_and_sets_the_prefix(
+    mod, root: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     text = mod._pth_content(Path(root))
     text.encode("ascii")  # raises if any non-ASCII byte is left
     assert text.count("\n") == 1 and text.startswith("import ")
@@ -48,7 +51,8 @@ def test_pth_is_ascii_and_sets_the_prefix(mod, root: str, monkeypatch: pytest.Mo
     monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
     before = sys.pycache_prefix
     try:
-        exec(text)  # noqa: S102 - the generated .pth line under test
+        (tmp_path / "pycache.pth").write_bytes(text.encode("ascii"))
+        site.addpackage(str(tmp_path), "pycache.pth", set())
         assert sys.pycache_prefix == os.path.join(Path(root).as_posix(), "data", "caches", "pycache")
     finally:
         sys.pycache_prefix = before
