@@ -127,8 +127,10 @@ Click **Request CR delivery** under the input box. It has two tabs:
   optionally a product family and comments.
 
 1. Fill in the form and click **Check**. The extension asks QSC whether each CR is `Not Fixed` in
-   the baseline build. `Fixed` CRs are left out; `NotApplicable`, `Queued`, missing or unknown
-   results stop the operation. This check cannot be skipped. **Only read-only queries are sent; no QSC write is submitted yet.**
+   the baseline build. `Fixed` CRs are left out; `Queued`, missing or unknown results, and a CR
+   that is `NotApplicable` on every image, stop the operation. A CR is judged on the images it
+   applies to: `NotApplicable` on one image does not hide a fix that is still missing on
+   another, and the confirmation lists which image says what. This check cannot be skipped. **Only read-only queries are sent; no QSC write is submitted yet.**
 2. The dialog shows what would be sent. If you change any field or tab, the check is withdrawn.
 3. Click **Confirm and submit to QSC**, or **Cancel**. The dialog then shows QSC's answer.
 
@@ -152,9 +154,12 @@ undo the fact that the Standard Request was created.
 
 Search results with fewer rows than their reported total are marked incomplete, not paged
 speculatively (the search endpoint has no documented pagination). Incomplete search results
-stop writes. Multiple image rows for one CR are aggregated consistently for display, the ledger
-and pre-write checks: unknown, queued or not-applicable evidence blocks submission; only all
-Fixed rows mean Fixed. Diff availability requires one explicit AVAILABLE response for every
+stop writes. A search that says Complete but leaves requested CRs out (QSC has done this) is
+not trusted: the missing CRs are asked for again, one by one, and any CR that still has no
+row is listed as `[no result]` - never silently dropped and never read as Not Fixed. Multiple image rows for one CR are aggregated consistently for display, the ledger
+and pre-write checks: unknown or queued evidence blocks submission. `NotApplicable` rows
+describe one image only and are not compared with the others: a CR is `NotApplicable` only
+when every image says so; otherwise only all applicable rows being Fixed means Fixed. Diff availability requires one explicit AVAILABLE response for every
 requested distro; missing or ambiguous distro evidence is not downloadable.
 
 Async jobs use a cooperative monotonic deadline starting before submission, checked around
@@ -229,6 +234,8 @@ confirmation rules, live key / proxy / TLS, https only, log content, unload).
 
 - Add CRs targets `/chipSoftware/serviceRequests/{st_id}/changeRequests`, never a Standard Request ID from `/standardRequests`. `st_id` is preferred; legacy `sr_id` means an ST ID only. Conflicting aliases are refused.
 - Add-CR writes use a single non-retrying POST. Every returned item must have the requested `changeRequestId`, a message, and an explicit null `error`; non-null errors fail, missing/ambiguous items are unknown. Submission acceptance and build-list read-back are separate states; neither proves pending-action approval or delivery. Check QSC before resubmitting any unknown outcome.
+- When creating an SR ends with an unknown outcome (5xx, network error, 2xx without an ID), the extension reads (never writes) your SR list and compares it with the list taken at the check stage: a new SR with the same product and exactly the same CRs is reported as probably created (do not submit again); if none shows up it says so but never calls a resubmit safe, because QSC lists can lag. The create itself is still sent once and never retried.
 - Create SR requires HTTP 201 and a valid resource ID from the body or Location. Unexpected 2xx or no ID is unknown. Read-back failure or missing CRs is explicitly unverified, not fully verified.
-- Search uses `crStatus`, then `status`, then only a literal boolean `isIncluded`. Missing/unknown evidence never means Not Fixed. Delta/known-issues pages retain complete data up to safety limits, with explicit truncation warnings. Downloads require a successful release check and `diff.all_available == true`.
+- QSC has answered the same CR on the same build differently over time (a verdict that turned into 0 rows and came back). The ledger remembers the last answer per CR and build; when a new answer differs (or comes back empty after a real one) the search output and the write confirmation show `[changed] ... was X on <date>, now Y`, and the header says when the search was read. QSC's staleness window is not known.
+- Search uses `crStatus`, then `status`, then only a literal boolean `isIncluded`. Missing/unknown evidence never means Not Fixed; a status value outside the known list holds the CR back as `Unknown` and is shown by its raw value, so a value QSC adds later is visible instead of anonymous. Delta/known-issues pages retain complete data up to safety limits, with explicit truncation warnings. Downloads require a successful release check and `diff.all_available == true`.
 - The official Usage Guide documents repeated `filter=field=value` parameters, unlike this port's existing colon/comma filter syntax. Current syntax is retained **pending read-only verification**, not declared official. The Usage Guide does not describe `/softwareProducts/diffStatus`; endpoint support and its response fields remain **unverified**, not official guarantees.

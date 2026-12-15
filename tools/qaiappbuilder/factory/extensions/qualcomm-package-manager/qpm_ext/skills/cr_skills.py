@@ -36,6 +36,8 @@ Measured
 
 from __future__ import annotations
 
+import time
+
 from .. import log
 from ..async_runner import (
     GLOBAL_DEADLINE_S,
@@ -312,7 +314,7 @@ SEARCH_MAX_WAIT_S = GLOBAL_DEADLINE_S  # search-only budget; delta/knownIssues r
 # The four CR inclusion verdicts
 _CR_STATUS_FIXED = "Fixed"  # the fix is already in the target build
 _CR_STATUS_NOT_FIXED = "Not Fixed"  # not included; it may be requested
-_CR_STATUS_NOT_APPLICABLE = "NotApplicable"  # the CR is unrelated to this platform / module
+_CR_STATUS_NOT_APPLICABLE = "NotApplicable"  # the CR is unrelated to this image / platform
 _CR_STATUS_QUEUED = "Queued"  # Qualcomm's system has no result yet; check again later
 _CR_STATUS_UPON_REQUEST = "Upon Request"  # not in the build, but may be requested
 _CR_STATUS_DEFECT_FOUND = "DefectFound"  # a defect is known; needs a human review
@@ -322,7 +324,7 @@ _CR_STATUS_ACTIONS = {
     _CR_STATUS_FIXED: "No request is needed: the fix is already in the target build.",
     _CR_STATUS_NOT_FIXED: "A patch may be requested: the fix is not in the target build.",
     _CR_STATUS_NOT_APPLICABLE: (
-        "Reject the request: this CR is unrelated to the target platform / module "
+        "Reject the request: this CR is unrelated to every image of the target build "
         "(confirm first if it conflicts with a human judgment)."
     ),
     _CR_STATUS_QUEUED: (
@@ -355,7 +357,13 @@ _KNOWN_CR_STATUSES = frozenset(
 
 
 def aggregate_cr_search_statuses(rows: list[dict]) -> dict[int, str]:
-    """Aggregate image evidence per CR, independent of row order, fail closed."""
+    """Aggregate image evidence per CR, independent of row order, fail closed.
+
+    QSC returns one row per image. ``NotApplicable`` says "this CR does not concern THIS
+    image"; it says nothing about the other images, so it is not compared with them: the CR
+    is judged on the images it applies to, and is ``NotApplicable`` only when every image
+    says so. Unknown values and ``Queued`` still win over everything (fail closed).
+    """
     grouped: dict[int, list[str]] = {}
     for row in rows:
         cid = row.get("changeRequestId") or row.get("crNumber")
@@ -367,15 +375,78 @@ def aggregate_cr_search_statuses(rows: list[dict]) -> dict[int, str]:
             result[cid] = "Unknown"
         elif "Queued" in statuses:
             result[cid] = "Queued"
-        elif "NotApplicable" in statuses:
-            result[cid] = "NotApplicable"
-        elif "DefectFound" in statuses:
-            result[cid] = "DefectFound"
-        elif "Upon Request" in statuses:
-            result[cid] = "Upon Request"
         else:
-            result[cid] = "Fixed" if all(s == "Fixed" for s in statuses) else "Not Fixed"
+            applicable = [s for s in statuses if s != "NotApplicable"]
+            if not applicable:
+                result[cid] = "NotApplicable"
+            elif "DefectFound" in applicable:
+                result[cid] = "DefectFound"
+            elif "Upon Request" in applicable:
+                result[cid] = "Upon Request"
+            else:
+                result[cid] = (
+                    "Fixed" if all(s == "Fixed" for s in applicable) else "Not Fixed"
+                )
     return result
+
+
+def unrecognised_cr_statuses(rows: list[dict]) -> dict[int, list[str]]:
+    """The raw status values we do not know, per CR (a row with no status shows as ``<none>``).
+
+    A CR holding such a value is held back as ``Unknown``; without the raw value nobody can
+    tell which value did it, or that QSC may simply have added a new one.
+    """
+    found: dict[int, list[str]] = {}
+    for row in rows:
+        cid = row.get("changeRequestId") or row.get("crNumber")
+        if not str(cid).isdigit():
+            continue
+        status = cr_search_status(row)
+        if status in _KNOWN_CR_STATUSES:
+            continue
+        raw = "<none>" if status == "Unknown" else status
+        values = found.setdefault(int(cid), [])
+        if raw not in values:
+            values.append(raw)
+    return found
+
+
+def unrecognised_text(values: list[str]) -> str:
+    shown = ", ".join(repr(v) for v in values)
+    known = ", ".join(sorted(_KNOWN_CR_STATUSES))
+    return (
+        f"unrecognised crStatus {shown} (known: {known}); "
+        "QSC may have added a value - report it. The CR is held back until it is understood."
+    )
+
+
+#: Row keys that name the image a row is about (first one present wins).
+_IMAGE_KEYS = ("softwareImageBuild", "imageBuildId", "imageName", "softwareImage", "buildId")
+_IMAGE_NOTE_MAX = 12  # images listed per CR before "(+N more)"
+
+
+def image_verdict_notes(rows: list[dict]) -> dict[int, str]:
+    """For each CR whose image rows do NOT all agree, a short ``image=status`` list.
+
+    The overall verdict hides which image says what, and a person deciding whether to
+    request a fix needs exactly that (e.g. ``Not Fixed`` on LE.VM, ``NotApplicable`` on
+    CAMERA). CRs whose rows all agree get no note.
+    """
+    per_cr: dict[int, list[tuple[str, str]]] = {}
+    for row in rows:
+        cid = row.get("changeRequestId") or row.get("crNumber")
+        if not str(cid).isdigit():
+            continue
+        image = next((str(row[k]) for k in _IMAGE_KEYS if row.get(k)), "?")
+        per_cr.setdefault(int(cid), []).append((image, cr_search_status(row)))
+    notes: dict[int, str] = {}
+    for cid, pairs in per_cr.items():
+        if len({status for _, status in pairs}) < 2:
+            continue
+        shown = "; ".join(f"{image}={status}" for image, status in pairs[:_IMAGE_NOTE_MAX])
+        extra = len(pairs) - _IMAGE_NOTE_MAX
+        notes[cid] = shown + (f" (+{extra} more)" if extra > 0 else "")
+    return notes
 
 
 def _search_ledger_batch(result_data: dict, build_id: str) -> list[dict]:
@@ -411,6 +482,8 @@ def _interpret_cr_search_result(result_data: dict) -> str:
         return "  (no result)"
 
     lines = []
+    image_notes = image_verdict_notes(crs)
+    odd_values = unrecognised_cr_statuses(crs)
     for cid, verdict in aggregate_cr_search_statuses(crs).items():
         status = (
             "Unknown" if result_data.get("truncated") or result_data.get("incomplete") else verdict
@@ -426,6 +499,10 @@ def _interpret_cr_search_result(result_data: dict) -> str:
             _CR_STATUS_DEFECT_FOUND: "[defect]",
         }.get(status, "[?]")
         lines.append(f"  {icon} CR {cid} [{status}] -> {action}")
+        if cid in image_notes:
+            lines.append(f"      per image: {image_notes[cid]}")
+        if cid in odd_values:
+            lines.append(f"      {unrecognised_text(odd_values[cid])}")
 
     return "\n".join(lines)
 
@@ -596,6 +673,166 @@ def _stuck_line(cid: int, request_id: str) -> str:
     )
 
 
+_DEFINITE_VERDICTS = frozenset(
+    {"Fixed", "Not Fixed", "Upon Request", "NotApplicable", "DefectFound"}
+)
+
+
+def _previous_verdicts(build_id: str, ids: list[int]) -> dict[int, dict]:
+    """What the ledger remembers for these CRs on this build, read BEFORE it is overwritten."""
+    try:
+        from .. import ledger as _ledger
+
+        rows = _ledger.query_judgments(cr_ids=list(ids), build_id=build_id)
+    except Exception as exc:  # noqa: BLE001 - the ledger is a convenience, never a reason to fail
+        log.warning("ledger read failed: %s", type(exc).__name__)
+        return {}
+    return {int(r["cr_id"]): r for r in rows}
+
+
+def verdict_drift_notes(
+    previous: dict[int, dict], verdicts: dict[int, str], no_row_ids: list[int]
+) -> dict[int, str]:
+    """CRs whose answer for the SAME build differs from the one QSC gave before.
+
+    QSC has answered the same CR on the same build differently over time (a verdict that became
+    0 rows and then came back); Fixed versus Not Fixed decides whether a request is made, so a
+    change is shown instead of silently replacing the old answer.
+    """
+    notes: dict[int, str] = {}
+    for cid, now in verdicts.items():
+        prev = previous.get(cid)
+        if not prev or prev.get("status") not in _DEFINITE_VERDICTS:
+            continue
+        if now not in ("Unknown", prev["status"]):
+            notes[cid] = f"was {prev['status']} when read on {prev['queried_at_iso']}, now {now}"
+    for cid in no_row_ids:
+        prev = previous.get(cid)
+        if prev and prev.get("status") in _DEFINITE_VERDICTS:
+            notes[cid] = (
+                f"QSC answered {prev['status']} on {prev['queried_at_iso']}, but returns no row now"
+            )
+    return notes
+
+
+def _drift_lines(notes: dict[int, str]) -> list[str]:
+    return [
+        f"  [changed] CR {cid} -> {note}. Same build, different answer: QSC has done this "
+        "(cache or index lag); ask again in a few minutes before acting on either answer."
+        for cid, note in notes.items()
+    ]
+
+
+def _result_rows(result_data: dict) -> list[dict]:
+    return result_data.get("changeRequests") or result_data.get("data") or []
+
+
+def _returned_cr_ids(rows: list[dict]) -> set[int]:
+    found: set[int] = set()
+    for row in rows:
+        cid = row.get("changeRequestId") or row.get("crNumber")
+        if str(cid).isdigit():
+            found.add(int(cid))
+    return found
+
+
+def _no_result_line(cid: int) -> str:
+    return (
+        f"  [no result] CR {cid} -> QSC returned no row for this CR, also when asked about "
+        "it on its own. This is NOT a verdict and NOT Not Fixed: the CR may not exist, may "
+        "not apply to any image of this build, or QSC may have no data for it. Check it by "
+        "hand (QPM web page)."
+    )
+
+
+def _search_each(
+    c: QSCClient, ids: list[int], build_id: str, item_type: str
+) -> tuple[list[dict], list[int], dict[int, str], dict[int, str]]:
+    """Look every CR up on its own (one job each, polled in parallel).
+
+    Returns (rows, incomplete ids, stuck {id: requestId}, failed {id: message}).
+    """
+    jobs = {
+        cid: _start_search(
+            c, [cid], build_id, f"Is CR {cid} in build {_short(build_id)} (item_type={item_type})",
+            max_wait=SEARCH_STALL_S,
+            item_type=item_type,
+        )
+        for cid in ids
+    }
+    rows: list[dict] = []
+    incomplete: list[int] = []
+    stuck: dict[int, str] = {}
+    failed: dict[int, str] = {}
+    for cid, jid in jobs.items():
+        single = wait_for_job(jid, timeout=SEARCH_STALL_S + 30)
+        if single is not None and single.ok:
+            data = single.data.get("result", {})
+            if data.get("truncated") or data.get("incomplete"):
+                incomplete.append(cid)
+            else:
+                rows.extend(_result_rows(data))
+            continue
+        rid = _stalled_request_id(single)
+        if rid is not None:
+            stuck[cid] = rid
+        else:
+            failed[cid] = single.message if single is not None else "no result"
+    return rows, incomplete, stuck, failed
+
+
+def _unanswered_lines(
+    ids: list[int],
+    rows: list[dict],
+    incomplete: list[int],
+    stuck: dict[int, str],
+    failed: dict[int, str],
+) -> list[str]:
+    """One line for every CR of ``ids`` that has no verdict in ``rows`` and why."""
+    lines = [_stuck_line(cid, rid) for cid, rid in stuck.items()]
+    lines += [
+        f"  [?] CR {cid} [Unknown] -> the result came back incomplete; check it by hand."
+        for cid in incomplete
+    ]
+    lines += [f"  [error] CR {cid} -> lookup failed: {msg}" for cid, msg in failed.items()]
+    explained = {*stuck, *incomplete, *failed}
+    answered = _returned_cr_ids(rows)
+    lines += [
+        _no_result_line(cid) for cid in dict.fromkeys(ids) if cid not in answered | explained
+    ]
+    return lines
+
+
+def _complete_missing(
+    c: QSCClient, ids: list[int], build_id: str, item_type: str, result_data: dict
+) -> tuple[dict, list[str], list[int]]:
+    """A search that said Complete may still have left CRs out (seen on QSC, 2026-12-14:
+    11 of 16 CRs missing, all returned a minute later). Ask for the missing ones on their
+    own; whatever still has no row is named, never silently dropped.
+
+    Returns (result_data with the recovered rows added, extra message lines, missing ids).
+    """
+    rows = list(_result_rows(result_data))
+    answered = _returned_cr_ids(rows)
+    missing = [cid for cid in dict.fromkeys(ids) if cid not in answered]
+    if not missing:
+        return result_data, [], []
+    log.warning("cr search said Complete but returned no row for %d of %d CRs; re-asking",
+                len(missing), len(ids))
+    extra, incomplete, stuck, failed = _search_each(c, missing, build_id, item_type)
+    recovered = sorted(_returned_cr_ids(extra))
+    merged = {k: v for k, v in result_data.items() if k != "changeRequests"}
+    merged["data"] = rows + extra
+    lines = _unanswered_lines(missing, extra, incomplete, stuck, failed)
+    if recovered:
+        lines.append(
+            f"Note: QSC's first answer was Complete but left out {len(missing)} of the "
+            f"{len(set(ids))} CRs; {len(recovered)} of them ({recovered}) came back when asked "
+            "for on their own."
+        )
+    return merged, lines, missing
+
+
 def _search_and_wait(
     c: QSCClient,
     ids: list[int],
@@ -617,13 +854,32 @@ def _search_and_wait(
     final = wait_for_job(job_id, timeout=SEARCH_STALL_S + 30)
     if final is not None and final.ok:
         result_data = final.data.get("result", {})
+        previous = _previous_verdicts(build_id, ids)  # before the ledger is overwritten
+        result_data, tail, missing = _complete_missing(
+            c, ids, build_id, item_type, result_data
+        )
+        rows = _result_rows(result_data)
+        answered = _returned_cr_ids(rows)
+        drift = verdict_drift_notes(
+            previous,
+            aggregate_cr_search_statuses(rows),
+            [cid for cid in dict.fromkeys(ids) if cid not in answered],
+        )
+        tail = [*tail, *_drift_lines(drift)]
+        data = (
+            {**final.data, "result": result_data, "drift": drift}
+            if missing or drift
+            else final.data
+        )
         _write_search_ledger(result_data, build_id, job_id)
+        body = _interpret_cr_search_result(result_data) if rows else ""
         return SkillResult(
             ok=True,
-            data=final.data,
+            data=data,
             message=(
-                f"CR inclusion check finished (target build: {build_id}):\n"
-                + _interpret_cr_search_result(result_data)
+                f"CR inclusion check finished (target build: {build_id}, read "
+                f"{time.strftime('%Y-%m-%d %H:%M')}):\n"
+                + "\n".join(part for part in [body, *tail] if part)
             )
             + (
                 f"\n[truncated] {result_data.get('truncation_reason')}"
@@ -651,52 +907,43 @@ def _search_and_wait(
         len(ids),
         SEARCH_STALL_S,
     )
-    jobs = {
-        cid: _start_search(
-            c, [cid], build_id, f"Is CR {cid} in build {_short(build_id)} (item_type={item_type})",
-            max_wait=SEARCH_STALL_S,
-            item_type=item_type,
-        )
-        for cid in ids
-    }
-    rows: list[dict] = []
-    incomplete: list[int] = []
-    stuck: dict[int, str] = {}
-    failed: dict[int, str] = {}
-    for cid, jid in jobs.items():
-        single = wait_for_job(jid, timeout=SEARCH_STALL_S + 30)
-        if single is not None and single.ok:
-            data = single.data.get("result", {})
-            if data.get("truncated") or data.get("incomplete"):
-                incomplete.append(cid)
-            else:
-                rows.extend(data.get("changeRequests") or data.get("data") or [])
-            continue
-        rid = _stalled_request_id(single)
-        if rid is not None:
-            stuck[cid] = rid
-        else:
-            failed[cid] = single.message if single is not None else "no result"
+    rows, incomplete, stuck, failed = _search_each(c, ids, build_id, item_type)
 
     merged = {"data": rows}
+    previous = _previous_verdicts(build_id, ids)  # before the ledger is overwritten
+    answered = _returned_cr_ids(rows)
+    drift = verdict_drift_notes(
+        previous,
+        aggregate_cr_search_statuses(rows),
+        [
+            cid
+            for cid in dict.fromkeys(ids)
+            if cid not in answered and cid not in {*stuck, *incomplete, *failed}
+        ],
+    )
     if rows:
         _write_search_ledger(merged, build_id, job_id)
-    lines = [f"CR inclusion check finished (target build: {build_id}):"]
+    lines = [
+        f"CR inclusion check finished (target build: {build_id}, read "
+        f"{time.strftime('%Y-%m-%d %H:%M')}):"
+    ]
     if rows:
         lines.append(_interpret_cr_search_result(merged))
-    lines += [_stuck_line(cid, rid) for cid, rid in stuck.items()]
-    lines += [
-        f"  [?] CR {cid} [Unknown] -> the result came back incomplete; check it by hand."
-        for cid in incomplete
-    ]
-    lines += [f"  [error] CR {cid} -> lookup failed: {msg}" for cid, msg in failed.items()]
+    lines += _unanswered_lines(ids, rows, incomplete, stuck, failed)
+    lines += _drift_lines(drift)
     lines.append(
         f"Note: QSC left the whole batch Pending for {SEARCH_STALL_S} s, so each CR was looked "
         "up on its own."
     )
     return SkillResult(
         ok=bool(rows),
-        data={"result": merged, "stuck": stuck, "failed": failed, "incomplete": incomplete},
+        data={
+            "result": merged,
+            "stuck": stuck,
+            "failed": failed,
+            "incomplete": incomplete,
+            "drift": drift,
+        },
         message="\n".join(lines),
     )
 

@@ -107,15 +107,32 @@ _ADD_CR_BATCH_SIZE = 30
 # ------------------------------------------------------------------------------
 # S11 - add CRs to an ST (two stages)
 # ------------------------------------------------------------------------------
-def _search_fixed(client, cr_ids, base_build, item_type="auto"):
+def _search_fixed(
+    client,
+    cr_ids,
+    base_build,
+    item_type="auto",
+    image_notes=None,
+    unrecognised=None,
+    drift=None,
+):
     """
     Pre-request check: POST /chipSoftware/changeRequests/search tells whether each CR is already
     fixed in the baseline.
     Rule: only a clear Not Fixed may continue; Fixed is not requested; every other state needs a
           human review.
     Returns (status_map, error_message); status_map: {cr_id: crStatus}.
+    If ``image_notes`` (a dict) is given, it is filled with {cr_id: "image=status; ..."} for
+    every CR whose images disagree, so the confirmation can show who says what. ``unrecognised``
+    (a dict) is filled with {cr_id: [raw status values we do not know]}; ``drift`` with
+    {cr_id: "was X on <date>, now Y"} for answers that changed since the last time QSC was asked.
     """
-    from .cr_skills import aggregate_cr_search_statuses, search_cr_in_build
+    from .cr_skills import (
+        aggregate_cr_search_statuses,
+        image_verdict_notes,
+        search_cr_in_build,
+        unrecognised_cr_statuses,
+    )
 
     allst = {}
     for i in range(0, len(cr_ids), 20):  # search takes at most 20 CRs per call
@@ -130,7 +147,46 @@ def _search_fixed(client, cr_ids, base_build, item_type="auto"):
             return {}, "The CR inclusion result was truncated; submission stopped."
         rows = result.get("data") or result.get("changeRequests") or []
         allst.update(aggregate_cr_search_statuses(rows))
+        if image_notes is not None:
+            image_notes.update(image_verdict_notes(rows))
+        if unrecognised is not None:
+            unrecognised.update(unrecognised_cr_statuses(rows))
+        if drift is not None:
+            drift.update((res.data or {}).get("drift") or {})
     return allst, ""
+
+
+def _unrecognised_hint(unrecognised, unresolved):
+    """Name the raw status values behind an Unknown, so the stop is understandable."""
+    odd = {int(c): v for c, v in unrecognised.items() if int(c) in {int(u) for u in unresolved}}
+    if not odd:
+        return ""
+    return (
+        " Unrecognised crStatus values (QSC may have added one - report it): "
+        + "; ".join(f"CR {c}: {v}" for c, v in odd.items())
+        + "."
+    )
+
+
+def _drift_note_lines(drift, cr_ids):
+    """Confirmation lines for CRs whose answer changed since the last check."""
+    shown = [(cid, drift[int(cid)]) for cid in cr_ids if int(cid) in drift]
+    if not shown:
+        return ""
+    return (
+        "\n\n> QSC's answer changed since an earlier check (ask again before you rely on it):\n"
+        + "\n".join(f">   - CR {cid}: {note}" for cid, note in shown)
+    )
+
+
+def _image_note_lines(image_notes, cr_ids):
+    """Confirmation lines for CRs whose images disagree (empty when none do)."""
+    shown = [(cid, image_notes[int(cid)]) for cid in cr_ids if int(cid) in image_notes]
+    if not shown:
+        return ""
+    return "\n\n> Images disagree for these CRs (check before you confirm):\n" + "\n".join(
+        f">   - CR {cid}: {note}" for cid, note in shown
+    )
 
 
 def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
@@ -183,7 +239,12 @@ def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
             "A baseline build is required before adding CRs, to check whether they are already "
             "included."
         )
-    status_map, err = _search_fixed(c, [int(x) for x in cr_ids], base_build, item_type)
+    image_notes: dict[int, str] = {}
+    unrecognised: dict[int, list[str]] = {}
+    drift: dict[int, str] = {}
+    status_map, err = _search_fixed(
+        c, [int(x) for x in cr_ids], base_build, item_type, image_notes, unrecognised, drift
+    )
     if err:
         return _err(err)
     unresolved = {
@@ -196,7 +257,9 @@ def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
             "The CR inclusion check did not give a clear Not Fixed / Upon Request; stopped to "
             "avoid a wrong submission. "
             f"Review these results first: {unresolved}. To continue, leave these CRs out and "
-            "check again with the remaining ones."
+            "check again with the remaining ones. ('No result' = QSC returned no row for "
+            "that CR, even when asked for it on its own; it is not a verdict.)"
+            + _unrecognised_hint(unrecognised, unresolved)
         )
     fixed_ids = [cid for cid in cr_ids if status_map.get(int(cid)) == "Fixed"]
     cr_ids = [cid for cid in cr_ids if cid not in fixed_ids]
@@ -266,6 +329,8 @@ def prepare_add_cr_to_sr(  # noqa: PLR0912 - fail-closed pre-write checks
         skip_note += "\n\n> Verdicts (the request continues): " + ", ".join(
             f"{cid}={status_map.get(int(cid), '?')}" for cid in cr_ids
         )
+        skip_note += _image_note_lines(image_notes, cr_ids)
+        skip_note += _drift_note_lines(drift, cr_ids)
     if already_in_sr:
         skip_note = (
             "\n\n> [info] These CRs are already in the ST and will be skipped:\n"
@@ -539,7 +604,12 @@ def prepare_create_sr(
             "A baseline build is required before creating an SR, to check whether the CRs are "
             "already included."
         )
-    status_map, err = _search_fixed(c, cr_ids, base_build, item_type)
+    image_notes: dict[int, str] = {}
+    unrecognised: dict[int, list[str]] = {}
+    drift: dict[int, str] = {}
+    status_map, err = _search_fixed(
+        c, cr_ids, base_build, item_type, image_notes, unrecognised, drift
+    )
     if err:
         return _err(err)
     unresolved = {
@@ -552,7 +622,9 @@ def prepare_create_sr(
             "The CR inclusion check did not give a clear Not Fixed / Upon Request; stopped to "
             "avoid a wrong submission. "
             f"Review these results first: {unresolved}. To continue, leave these CRs out and "
-            "check again with the remaining ones."
+            "check again with the remaining ones. ('No result' = QSC returned no row for "
+            "that CR, even when asked for it on its own; it is not a verdict.)"
+            + _unrecognised_hint(unrecognised, unresolved)
         )
     fixed_ids = [cid for cid in cr_ids if status_map.get(cid) == "Fixed"]
     cr_ids = [cid for cid in cr_ids if cid not in fixed_ids]
@@ -590,9 +662,19 @@ def prepare_create_sr(
         summary += "\n\n> Verdicts (the request continues): " + ", ".join(
             f"{cid}={status_map.get(cid, '?')}" for cid in cr_ids
         )
+        summary += _image_note_lines(image_notes, cr_ids)
+        summary += _drift_note_lines(drift, cr_ids)
+
+    # The user's SR list as it is now, so a create with an unknown outcome can tell which SR is
+    # new. Taken here (a read-only step), never between the confirmation and the POST.
+    before_ids = _my_sr_snapshot(c)
 
     def _execute():
-        return _do_create_sr(c, software_product, cr_ids, comments, software_product_family)
+        if before_ids is None:
+            return _do_create_sr(c, software_product, cr_ids, comments, software_product_family)
+        return _do_create_sr(
+            c, software_product, cr_ids, comments, software_product_family, before_ids=before_ids
+        )
 
     ctx = cg.prepare(
         operation=f"Create a Standard Request in {software_product} ({len(cr_ids)} CR(s))",
@@ -613,12 +695,140 @@ def prepare_create_sr(
     )
 
 
+# ------------------------------------------------------------------------------
+# After a create whose outcome is unknown: did the SR appear anyway? (read-only)
+# ------------------------------------------------------------------------------
+_UNKNOWN_CHECKS = 3  # looks at the user's SR list after an unknown outcome
+_SR_LIST_MAX = 200  # SRs read per look
+_SR_CANDIDATES_MAX = 5  # new SRs read back to compare their CRs
+_LONG_COMMENTS = 200  # QSC answered 500 for 516 characters and accepted 77; the limit is unknown
+
+
+def _sr_id(sr: dict) -> int | None:
+    value = sr.get("standardRequestId") or sr.get("id")
+    return int(value) if str(value).isdigit() else None
+
+
+def _my_sr_snapshot(client) -> set[int] | None:
+    """Ids of the user's own SRs right now; None when they cannot be listed. Never raises."""
+    from .sr_skills import get_my_srs
+
+    try:
+        res = get_my_srs(max_items=_SR_LIST_MAX, client=client)
+    except Exception:
+        return None
+    if not res.ok:
+        return None
+    return {i for i in (_sr_id(sr) for sr in (res.data or {}).get("srs", [])) if i is not None}
+
+
+def _new_matching_srs(client, before_ids, product, cr_ids) -> list[int] | None:
+    """SRs that appeared since ``before_ids`` for this product with exactly these CRs.
+
+    [] = none seen yet; None = cannot tell (the list could not be read). Only GETs are sent.
+    A new SR whose CRs cannot be read back is still reported (a false alarm costs a look; a
+    miss costs a duplicate SR).
+    """
+    from .sr_skills import get_my_srs
+
+    try:
+        res = get_my_srs(max_items=_SR_LIST_MAX, client=client)
+    except Exception:
+        return None
+    if not res.ok:
+        return None
+    fresh = []
+    for sr in (res.data or {}).get("srs", []):
+        sid = _sr_id(sr)
+        if sid is None or sid in before_ids:
+            continue
+        if sr.get("softwareProduct") in ("", None, product):
+            fresh.append(sid)
+    wanted = set(cr_ids)
+    found = []
+    for sid in fresh[:_SR_CANDIDATES_MAX]:
+        try:
+            detail = client.get(f"/chipSoftware/standardRequests/{sid}")
+        except Exception:
+            found.append(sid)
+            continue
+        got = {
+            int(x)
+            for x in (
+                (c.get("changeRequestNumber") or c.get("changeRequestId"))
+                for c in (detail.get("changeRequests") or [])
+            )
+            if str(x).isdigit()
+        }
+        if got == wanted:
+            found.append(sid)
+    return found
+
+
+def _unknown_create_outcome(
+    client, product, cr_ids, comments, before_ids, headline, data
+) -> SkillResult:
+    """The result when we cannot tell whether the SR was created.
+
+    The look below only READS; the create is never sent again. "Nothing found" is not proof (QSC
+    lists lag), so it never says a resubmit is safe.
+    """
+    status, found, looks = "unknown", [], 0
+    if before_ids is not None:
+        for attempt in range(_UNKNOWN_CHECKS):
+            time.sleep(_VERIFY_INITIAL_WAIT if attempt == 0 else _VERIFY_RETRY_WAIT)
+            seen = _new_matching_srs(client, before_ids, product, cr_ids)
+            if seen is None:
+                break
+            looks += 1
+            status = "not_found_yet"
+            if seen:
+                status, found = "found_after_error", seen
+                break
+    if status == "found_after_error":
+        advice = (
+            f"A new SR for this product with exactly these CRs appeared in your list: "
+            f"SR {', '.join(str(i) for i in found)}. **Do not submit again**; open it on the QPM "
+            "page to confirm."
+        )
+    elif status == "not_found_yet":
+        advice = (
+            f"Looked {looks} time(s): no new SR with these CRs has appeared in your list so far. "
+            "That does not prove none was created - QSC lists can lag. Wait a minute and check "
+            "your SR list again; resubmit only after you have confirmed there is none. Nothing "
+            "was resubmitted automatically."
+        )
+    else:
+        advice = (
+            "First check whether a new SR appeared (list your own SRs); resubmit only after "
+            "confirming none exists, to avoid creating it twice. Nothing was resubmitted "
+            "automatically."
+        )
+    if comments and len(comments) >= _LONG_COMMENTS:
+        advice += (
+            f" Note: the comments are {len(comments)} characters; QSC has answered 500 for a "
+            "516-character comment (and accepted 77), so long comments are a suspected cause. "
+            "The limit is unknown; shorten them for the next try."
+        )
+    return SkillResult(
+        ok=False,
+        data={
+            **data,
+            "submission_status": status,
+            "found_sr_ids": found,
+            "verification_status": "not_attempted",
+        },
+        message=f"{headline}\n{advice}",
+    )
+
+
 def _do_create_sr(
     client: QSCClient,
     software_product: str,
     cr_ids: list[int],
     comments: str = "",
     family: str | None = None,
+    before_ids: set[int] | None = None,
 ) -> SkillResult:
     """
     S12 the real run: POST /chipSoftware/standardRequests (public API, 201 Created).
@@ -626,8 +836,9 @@ def _do_create_sr(
 
     Note: creating is not idempotent, so exactly ONE request is sent and it is NEVER retried
     automatically (QSCClient retries 5xx / network errors, which could create it twice).
-    After a timeout / 5xx - "unknown whether it was created" - check with list_my_srs first and only
-    then decide to resubmit.
+    After a timeout / 5xx - "unknown whether it was created" - the user's SR list is read
+    (read-only) and compared with ``before_ids``, the list taken at the check stage, so the
+    answer says whether a matching SR appeared; the user decides about a resubmit.
     """
     payload: dict = {
         "softwareProduct": software_product,
@@ -654,14 +865,15 @@ def _do_create_sr(
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
         if e.code >= 500:
-            return SkillResult(
-                ok=False,
-                message=(
-                    f"Creating the SR returned HTTP {e.code}; **it is unknown whether it was "
-                    f"created**: {body[:200]}\n"
-                    "First check whether a new SR appeared (list your own SRs); resubmit only "
-                    "after confirming none exists, to avoid creating it twice."
-                ),
+            return _unknown_create_outcome(
+                client,
+                software_product,
+                cr_ids,
+                comments,
+                before_ids,
+                f"Creating the SR returned HTTP {e.code}; **it is unknown whether it was "
+                f"created**: {body[:200]}",
+                {"http_status": e.code},
             )
         hint = {
             400: "invalid parameters (wrong product name / no CRs / more than 20)",
@@ -676,13 +888,15 @@ def _do_create_sr(
             ),
         )
     except Exception as e:
-        return SkillResult(
-            ok=False,
-            message=(
-                f"A network error occurred while creating the SR: {e}. **It is unknown whether it "
-                f"was created**; first check whether a new SR appeared (list your own SRs), then "
-                f"decide whether to resubmit."
-            ),
+        return _unknown_create_outcome(
+            client,
+            software_product,
+            cr_ids,
+            comments,
+            before_ids,
+            f"A network error occurred while creating the SR: {e}. **It is unknown whether it "
+            "was created**.",
+            {},
         )
 
     candidate = data.get("standardRequestId") if isinstance(data, dict) else None
@@ -692,16 +906,14 @@ def _do_create_sr(
         tail = location_path.removeprefix("/chipSoftware/standardRequests/")
         sr_id = int(tail) if tail.isdigit() else 0
     if code != 201 or sr_id <= 0:
-        return SkillResult(
-            ok=False,
-            data={
-                "http_status": code,
-                "resp": data,
-                "submission_status": "unknown",
-                "verification_status": "not_attempted",
-            },
-            message=f"Create SR outcome unknown (HTTP {code}, no validated 201/resource ID). "
-            "Check your Standard Requests before resubmitting; do not retry automatically.",
+        return _unknown_create_outcome(
+            client,
+            software_product,
+            cr_ids,
+            comments,
+            before_ids,
+            f"Create SR outcome unknown (HTTP {code}, no validated 201/resource ID).",
+            {"http_status": code, "resp": data},
         )
     # Creation confirmed by 201 + ID, CR contents still require read-back.
     verification_status = "unverified"
