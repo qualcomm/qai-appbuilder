@@ -503,19 +503,21 @@ class SecuritySettings(BaseModel):
     # ---- S-1 / D11 (FileGuard master switch) — appended; V1 parity ----------
 
     file_guard_enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
-            "FileGuard master switch. Ships ON (2026-07-04): the per-tool "
-            "PolicyCenter enforcement + the allow/deny/ASK tri-state are "
-            "active out-of-the-box so file access is guarded by default. "
+            "FileGuard master switch. Ships OFF for NEW installs "
+            "(2026-12-15): the per-tool PolicyCenter enforcement + the "
+            "allow/deny/ASK tri-state are opt-in, and the chat page shows a "
+            "dismissible reminder banner while it is off. Installs that "
+            "already existed keep their previous effective value (ON) via "
+            "``apps/api/_runtime_config_store.pin_legacy_file_guard_defaults``. "
             "When False the ``FileGuardFacade`` bridge "
             "(``apps/api/_file_guard_bridge.py``) is a pass-through; when "
             "True every ai_coding production tool consults PolicyCenter + "
             "the dep/exec brokers before reading / writing / executing. "
-            "(Historically shipped OFF for V1 parity; flipped to ON so the "
-            "path allow/deny/ASK tri-state + session-scoped grants take "
-            "effect by default — the ALWAYS-ON ``protected_paths`` guard was "
-            "the only default protection before.)"
+            "(Shipped ON between 2026-07-04 and 2026-12-15; the ALWAYS-ON "
+            "``protected_paths`` guard is independent of this switch and "
+            "keeps protecting the built-in tree either way.)"
         ),
     )
     allow_exec_tool: bool = Field(
@@ -540,7 +542,7 @@ class SecuritySettings(BaseModel):
             "guard is ALWAYS ON and is INDEPENDENT of ``file_guard_enabled`` / "
             "the native OS hook (regardless of their state — both "
             "``file_guard_enabled`` and ``native_file_guard_enabled`` ship "
-            "ON): even with every optional security module off, "
+            "OFF for new installs): even with every optional security module off, "
             "the built-in protected tree cannot be "
             "corrupted by the model. Users may ADD prefixes here; they can "
             "never remove a built-in one. Origin: 2026-06-16 incident where a "
@@ -554,15 +556,16 @@ class SecuritySettings(BaseModel):
     # compiled ``vendor/bin/<arch>/guard64.dll`` OS-level file-access
     # hook that intercepts the file events LLM-spawned *subprocesses*
     # trigger (which bypass the Python ai_coding tool layer that
-    # ``file_guard_enabled`` gates). Ships ON by default (2026-07-06):
-    # the DLL is loaded / hooked at startup when
-    # ``native_file_guard_enabled`` is True.
+    # ``file_guard_enabled`` gates). Ships OFF for new installs
+    # (2026-12-15; was ON from 2026-07-06): the DLL is loaded / hooked at
+    # startup only when ``native_file_guard_enabled`` is True.
     # ------------------------------------------------------------------
     native_file_guard_enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Master switch for the native (guard64.dll) OS-level file "
-            "hook. Ships ON by default (2026-07-06): when True the API "
+            "hook. Ships OFF for new installs (2026-12-15; existing installs "
+            "keep ON via ``pin_legacy_file_guard_defaults``): when True the API "
             "process loads the arch-appropriate "
             "``vendor/bin/<arch>/guard64.dll`` at startup and routes "
             "intercepted subprocess file events through the PolicyCenter "

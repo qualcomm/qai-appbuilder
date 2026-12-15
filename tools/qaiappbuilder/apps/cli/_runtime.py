@@ -48,7 +48,10 @@ from qai.platform.config import Settings, load_settings
 from qai.platform.logging import configure_logging, get_logger
 from qai.platform.persistence import migrate
 
-from apps.api._runtime_config_store import load_runtime_config_overrides
+from apps.api._runtime_config_store import (
+    load_runtime_config_overrides,
+    pin_legacy_file_guard_defaults,
+)
 from apps.api.di import Container
 
 __all__ = ["cli_container", "run_use_case"]
@@ -105,6 +108,7 @@ def _load_settings_with_persisted_overrides(
         # calls produce absolute paths.
         base = load_settings(config_file=config_file, repo_root=repo_root, overrides=overrides)
 
+    pin_legacy_file_guard_defaults(base.data.data_dir)
     persisted = load_runtime_config_overrides(base.data.data_dir)
     if not persisted:
         return base

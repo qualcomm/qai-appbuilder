@@ -402,6 +402,12 @@ def build_security_services(container: Container) -> SecurityServices:
     # PR-504 — skill capability registry + security runtime state.
     skill_capability_registry = InMemorySkillCapabilityRegistry()
     security_runtime_state = SecurityRuntimeStateService(
+        # Seed the master switch from the FileGuard default so the Security page
+        # agrees with what is really running: with FileGuard OFF (the default
+        # for new installs) the security mode must read "disabled", not
+        # "enforcing". A persisted operator choice still overrides this seed, and
+        # the ctor re-aligns ``mode`` with ``enabled`` (disabled <=> not enabled).
+        enabled=bool(container.settings.security.file_guard_enabled),
         # Decision 2A — persist operator flips of the runtime buckets to the
         # shared forge_config so they survive a restart (V1 sandbox_state.json
         # parity). The security context only sees the abstract

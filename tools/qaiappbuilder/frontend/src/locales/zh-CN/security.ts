@@ -36,6 +36,13 @@ const security = {
     title: "🔑 授权管理",
     intro: "查看并管理 AI 已获得的临时授权,以及待你决定的授权请求。审计日志(观察面)在旁边的「审计」tab。",
   },
+  // Reminder strip at the top of the chat page while FileGuard is OFF (the
+  // default for new installs). Dismissal is permanent (localStorage).
+  fileGuardBanner: {
+    text: "FileGuard 当前已关闭：AI 对文件的访问不会按你的允许/拒绝规则进行检查。",
+    open: "打开安全设置",
+    dismiss: "关闭，且不再提示",
+  },
   projectAccess: {
     title: "项目目录访问",
     hint:

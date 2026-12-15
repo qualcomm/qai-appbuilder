@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,7 @@ __all__ = [
     "ForgeRuntimeStatePersistence",
     "forge_config_path",
     "load_runtime_config_overrides",
+    "pin_legacy_file_guard_defaults",
     "read_runtime_config",
     "write_runtime_config",
 ]
@@ -70,6 +72,24 @@ RUNTIME_STATE_KEY = "security_runtime_state"
 # load so runtime state persisted by an older build is not silently lost; new
 # writes always use ``RUNTIME_STATE_KEY``.
 _LEGACY_RUNTIME_STATE_KEY = "sandbox_runtime_state"
+
+# Top-level ``forge_config`` marker: set once the "which FileGuard default does
+# this install get" decision has been made (see
+# :func:`pin_legacy_file_guard_defaults`). Lives OUTSIDE ``RUNTIME_CONFIG_KEY``
+# so it never passes through the switch whitelist / the settings overrides.
+FILE_GUARD_DEFAULT_MARKER_KEY = "security_defaults_migration"
+_FILE_GUARD_PIN_FIELDS: tuple[str, ...] = (
+    "file_guard_enabled",
+    "native_file_guard_enabled",
+)
+# Tables that only hold rows once the product has really been USED. Setup
+# creates ``db/qai.db`` and seeds ``kv_user_prefs`` / ``model_catalog_entry``
+# before the first boot, so the mere existence of the database proves nothing.
+_USAGE_TABLES: tuple[str, ...] = (
+    "chat_conversation",
+    "ai_coding_session",
+    "app_builder_run",
+)
 
 # The whitelisted typed switches the ``/api/security/runtime-config`` surface
 # persists. Keyed by the Settings sub-model they belong to so
@@ -218,6 +238,96 @@ def load_runtime_config_overrides(data_root: Path) -> dict[str, Any]:
     # Top-level fields are merged directly (not nested).
     overrides.update(top_level)
     return overrides
+
+
+def _db_shows_usage(data_root: Path) -> bool:
+    """True when ``db/qai.db`` holds real user activity (read-only probe).
+
+    A missing database, a missing table or an empty table is "no usage". Any
+    OTHER sqlite failure (corrupt / not a database / locked) answers ``True``:
+    when we cannot tell, keep the protection the install was running with.
+    """
+    db_path = data_root / "db" / "qai.db"
+    if not db_path.is_file():
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2.0)
+        for table in _USAGE_TABLES:
+            try:
+                row = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()  # noqa: S608
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc).lower():
+                    continue
+                return True
+            if row is not None:
+                return True
+    except sqlite3.Error:
+        return True
+    else:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def pin_legacy_file_guard_defaults(data_root: Path) -> None:
+    """One-time: keep FileGuard ON for installs that existed before the default
+    flipped to OFF (2026-12-15).
+
+    The ``Settings`` defaults for ``file_guard_enabled`` /
+    ``native_file_guard_enabled`` are now ``False`` (new installs). An install
+    that predates the flip and never saved those switches was effectively
+    running with the old default (ON); changing the default must not silently
+    turn its protection off. So, the FIRST time this runs against a data dir:
+
+    * marker already present -> nothing (the decision is made exactly once;
+      otherwise a fresh install would be mistaken for an old one on its second
+      boot, once the user has chatted);
+    * existing install (``forge_config.json`` already has content, or
+      ``db/qai.db`` shows real usage -- NOT merely exists, Setup creates it
+      before the first boot) -> persist ``True`` for each of the two
+      switches the operator never saved;
+    * fresh install -> nothing is pinned (the new default OFF applies).
+
+    The marker is written in both cases. Must run BEFORE
+    :func:`load_runtime_config_overrides`. Best-effort: any I/O failure is
+    logged and swallowed (startup must never fail because of this).
+    """
+    try:
+        cfg_path = forge_config_path(data_root)
+        if cfg_path.is_file():
+            # Never rewrite a document we cannot parse: that would destroy
+            # whatever the operator had in it. Leave it; defaults apply.
+            try:
+                parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _LOGGER.warning("forge_config unreadable; FileGuard default pin skipped")
+                return
+            if not isinstance(parsed, dict):
+                return
+        doc = _read_doc(data_root)
+        if doc.get(FILE_GUARD_DEFAULT_MARKER_KEY):
+            return
+        existing_install = bool(doc) or _db_shows_usage(data_root)
+        pinned: list[str] = []
+        if existing_install:
+            region = doc.get(RUNTIME_CONFIG_KEY, {})
+            if not isinstance(region, dict):
+                region = {}
+            for field in _FILE_GUARD_PIN_FIELDS:
+                if field not in region:
+                    region[field] = True
+                    pinned.append(field)
+            doc[RUNTIME_CONFIG_KEY] = region
+        doc[FILE_GUARD_DEFAULT_MARKER_KEY] = {
+            "version": 1,
+            "existing_install": existing_install,
+            "pinned": pinned,
+        }
+        _write_doc(data_root, doc)
+    except Exception:  # never block startup
+        _LOGGER.warning("pin_legacy_file_guard_defaults failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
