@@ -767,7 +767,11 @@ struct ModelManager::ModeVerifier
             if (draft_config.present)
             {
 
-                uint64_t effective_context_size = llama_speculative::ResolveContextSizeByPhysicalMemory();
+                const int configured_context_size = config_->get_context_size();
+                uint64_t effective_context_size =
+                        configured_context_size > DEFAULT_CONTEXT_SIZE
+                                ? static_cast<uint64_t>(configured_context_size)
+                                : llama_speculative::ResolveContextSizeByPhysicalMemory();
                 config_->set_context_size(static_cast<int>(effective_context_size));
                 uint64_t required = 0;
                 uint64_t available = llama_speculative::GetAvailablePhysicalMemoryBytes();

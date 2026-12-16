@@ -2422,16 +2422,7 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     }
 
     size_t configured_context_size = model_config_.get_context_size();
-    int n_ctx;
-    if (speculative_requested)
-    {
-
-        n_ctx = static_cast<int>(llama_speculative::ResolveContextSizeByPhysicalMemory());
-    }
-    else
-    {
-        n_ctx = configured_context_size > 0 ? static_cast<int>(configured_context_size) : 8192;
-    }
+    int n_ctx = configured_context_size > 0 ? static_cast<int>(configured_context_size) : 8192;
 
     std::string device = model_config_.get_device();
     std::transform(device.begin(), device.end(), device.begin(),
@@ -2515,7 +2506,8 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                                                                     : nullptr;
     if (plan)
     {
-        if (plan->ctx_effective > 0 && static_cast<int>(plan->ctx_effective) != n_ctx)
+        if (plan->ctx_effective > 0 && static_cast<int>(plan->ctx_effective) != n_ctx &&
+            !ExtraArgsSelectHtp(configured_extra_args))
         {
             My_Log{My_Log::Level::kWarning}
                 << "[LLAMACppBuilder] context_size clamped by planner: " << n_ctx << " -> "
