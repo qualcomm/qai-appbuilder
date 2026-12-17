@@ -59,6 +59,7 @@ __all__ = [
     "WheelInstallResult",
     "read_wheel_info",
     "install_wheel_as_mcp",
+    "uninstall_wheel_for_server",
     "SERVER_NAME_PATTERN",
 ]
 
@@ -384,7 +385,11 @@ def _read_manifest(env_dir: Path) -> list[dict[str, str]]:
     if not isinstance(wheels, list):
         return []
     return [
-        {"dist": w["dist"], "version": str(w.get("version") or ""), "path": w["path"]}
+        {
+            "dist": w["dist"], "version": str(w.get("version") or ""), "path": w["path"],
+            # which registered server this wheel was installed for (older manifests have none)
+            "server": w["server"] if isinstance(w.get("server"), str) else "",
+        }
         for w in wheels
         if isinstance(w, dict)
         and isinstance(w.get("dist"), str)
@@ -617,6 +622,7 @@ def _install_wheel_blocking(
                 path_str = str(p)
             recorded[_canonical_dist(i.dist_name)] = {
                 "dist": i.dist_name, "version": i.version, "path": path_str,
+                "server": server_name,
             }
         if not _write_manifest(env_dir, list(recorded.values())):
             res.notes.append(
@@ -635,6 +641,81 @@ def _install_wheel_blocking(
         rebuilt=rebuilt,
     )
     return res
+
+
+def _uninstall_blocking(
+    env_dir: Path, server_name: str, runner: Runner, uv_path: str | None
+) -> str:
+    """Take the wheel(s) installed for ``server_name`` out of the shared environment ``env_dir``.
+
+    Returns one line for the agent. A wheel that another server of the same environment also lists is left alone."""
+    members = _read_manifest(env_dir)
+    mine = [m for m in members if m.get("server") == server_name]
+    if not mine:
+        return (
+            f"The package of '{server_name}' stays installed in environment '{env_dir.name}' "
+            "(it was installed before packages were tracked per server, so it cannot be told apart)"
+        )
+    keep = [m for m in members if m not in mine]
+    shared_dists = {_canonical_dist(m["dist"]) for m in keep}
+    todo = [m for m in mine if _canonical_dist(m["dist"]) not in shared_dists]
+    vpy = _venv_python(env_dir / "venv")
+    removed: list[str] = []
+    failed: list[dict[str, str]] = []
+    for m in todo:
+        if uv_path:
+            cmd = [uv_path, "pip", "uninstall", "--python", str(vpy), m["dist"]]
+        else:
+            cmd = [str(vpy), "-m", "pip", "uninstall", "-y", m["dist"]]
+        rc, out = runner(cmd, 120)
+        if rc == 0:
+            removed.append(m["dist"])
+        else:
+            failed.append({"dist": m["dist"], "why": _tail(out)[:120]})
+    failed_dists = {f["dist"] for f in failed}
+    _write_manifest(env_dir, keep + [m for m in mine if m["dist"] in failed_dists])
+    parts = []
+    if removed:
+        parts.append("uninstalled from environment '" + env_dir.name + "': " + ", ".join(removed))
+    if failed:
+        parts.append("could not uninstall: " + "; ".join(f["dist"] + " (" + f["why"] + ")" for f in failed))
+    if len(mine) > len(todo):
+        parts.append("kept a package that another server in the environment still lists")
+    return "; ".join(parts) or "nothing to uninstall"
+
+
+async def uninstall_wheel_for_server(
+    server_name: str,
+    command: str,
+    *,
+    data_dir: Path,
+    runner: Runner | None = None,
+    uv_path: str | None = None,
+) -> str:
+    """After a server was removed: uninstall its wheel from the shared environment so the venv does not collect leftovers.
+
+    Only acts when ``command`` lives inside ``<data>/mcp_packages/_envs/<env>/venv`` (a wheel-installed server); a hand-registered
+    program, a URL server or a legacy per-server venv gives ``""``. Never raises."""
+    try:
+        envs = (Path(data_dir) / "mcp_packages" / _ENVS_DIRNAME).resolve()
+        rel = Path(command).resolve().relative_to(envs)
+    except (ValueError, OSError):
+        return ""
+    if len(rel.parts) < 2 or rel.parts[1] != "venv":
+        return ""
+    env_dir = envs / rel.parts[0]
+    use_runner: Runner = runner or _default_runner
+    use_uv = uv_path if (uv_path is not None or runner is not None) else shutil.which("uv")
+
+    def _locked() -> str:
+        with _env_lock(env_dir):
+            return _uninstall_blocking(env_dir, server_name, use_runner, use_uv)
+
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, _locked)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("chat.mcp.wheel_uninstall_unexpected", error=str(exc))
+        return f"could not uninstall the package of '{server_name}': {type(exc).__name__}: {exc}"
 
 
 async def install_wheel_as_mcp(

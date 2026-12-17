@@ -9,6 +9,7 @@ Gives the agent deterministic actions for the whole "install an MCP" chain that
 used to be a hand-rolled mix of ``exec`` + raw HTTP calls:
 
 * ``status``             -- global gate + every server's connection state / tools
+* ``inspect_package``    -- unpack a downloaded zip / tar (nested too) and list the wheels, programs, READMEs and SKILL.md inside
 * ``install_wheel``      -- install a local ``.whl`` into a dedicated venv, register it
 * ``add``                -- register a stdio / sse / http server by hand
 * ``test``               -- (re)connect a registered server, report tools
@@ -63,6 +64,7 @@ _ACTIONS = (
     "disable",
     "remove",
     "set_global_enabled",
+    "inspect_package",
 )
 
 #: Per-server ``timeout_s`` the tool registers with (seconds). It bounds each
@@ -99,6 +101,9 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
             "whenever the user asks to install / add / enable / remove an MCP "
             "server, instead of editing config files or calling HTTP endpoints "
             "yourself. Actions: 'status' (global switch + servers), "
+            "'inspect_package' (FIRST step for a downloaded .zip/.tar package: unpacks "
+            "it, nested archives included, and lists the .whl / .exe / README / SKILL.md "
+            "files so you know what to install; installs nothing), "
             "'install_wheel' (install a local .whl as a stdio MCP server in its "
             "own venv and register it), 'add' (register a stdio/sse/http server "
             "by hand -- e.g. a prebuilt .exe: command + args), 'test' (reconnect + "
@@ -128,6 +133,21 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
                         "Server name (letters/digits/_/./-, must start with a "
                         "letter or digit). Required for every action except "
                         "'status' and 'set_global_enabled'."
+                    ),
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "inspect_package: absolute path of the downloaded .zip / .tar "
+                        "package (or an already unpacked folder)."
+                    ),
+                },
+                "dest": {
+                    "type": "string",
+                    "description": (
+                        "inspect_package: folder to unpack into (default: a "
+                        "'<package name>_unpacked' folder next to the package). Use a "
+                        "folder where it can stay."
                     ),
                 },
                 "wheel_path": {
@@ -351,6 +371,8 @@ class McpManageToolHandler:
                 return await self._status(reg)
             if action == "set_global_enabled":
                 return await self._set_global(reg, args)
+            if action == "inspect_package":
+                return await self._inspect_package(args)
             if action == "install_wheel":
                 return await self._install_wheel(reg, args)
             if action == "add":
@@ -410,6 +432,21 @@ class McpManageToolHandler:
             f"{connected}/{len(servers)} registered server(s) connected."
             + (f"\n{_NEXT_TURN_NOTE}" if enabled and connected else "")
         )
+
+    async def _inspect_package(self, args: dict[str, Any]) -> str:
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return "[mcp_manage] inspect_package needs 'path' (absolute path of the .zip / .tar package)."
+        dest_raw = args.get("dest")
+        dest = dest_raw.strip() if isinstance(dest_raw, str) and dest_raw.strip() else None
+        import asyncio
+
+        from qai.chat.adapters.mcp_package_inspector import format_report, inspect_package
+
+        rep = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: inspect_package(path.strip(), dest)
+        )
+        return format_report(rep)
 
     async def _install_wheel(
         self, reg: McpServerRegistryPort, args: dict[str, Any]
@@ -551,12 +588,26 @@ class McpManageToolHandler:
             return f"[mcp_manage] {action} needs 'name'."
         name = name.strip()
         if action == "remove":
+            # note the launch command BEFORE removing: it tells whether the server lives in a wheel environment
+            command = ""
+            try:
+                for st_ in await reg.list_servers():
+                    if st_.config.name == name:
+                        command = st_.config.command or ""
+                        break
+            except Exception:  # noqa: BLE001 -- the removal itself must still happen
+                command = ""
             removed = await reg.remove_server(name)
-            return (
-                f"Removed MCP server '{name}'."
-                if removed
-                else f"No MCP server named '{name}' is registered."
-            )
+            if not removed:
+                return f"No MCP server named '{name}' is registered."
+            msg = f"Removed MCP server '{name}'."
+            if command:
+                from qai.chat.adapters.mcp_wheel_installer import uninstall_wheel_for_server
+
+                note = await uninstall_wheel_for_server(name, command, data_dir=self._data_dir)
+                if note:
+                    msg += f" Package: {note}."
+            return msg
         if action == "test":
             st = await reg.test_server(name)
         else:
