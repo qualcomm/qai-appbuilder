@@ -15,7 +15,8 @@ tools/
 alg/
 third/
 tmp/
-assert/
+assets/
 test_results
 test_results_*
 .awb
+llama_cpp_note/
