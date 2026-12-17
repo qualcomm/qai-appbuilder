@@ -266,6 +266,33 @@ static bool ExtraArgsSelectHtp(const std::vector<std::string> &extra_args)
     });
 }
 
+static bool ExtraArgsUseQ8Kv(const std::vector<std::string> &extra_args)
+{
+    const auto last_is_q8 = [&extra_args](const char *short_flag, const char *long_flag)
+    {
+        bool is_q8 = false;
+        for (size_t i = 0; i < extra_args.size(); ++i)
+        {
+            const size_t eq = extra_args[i].find('=');
+            const std::string flag = extra_args[i].substr(0, eq);
+            if (flag != short_flag && flag != long_flag)
+            {
+                continue;
+            }
+            if (eq != std::string::npos)
+            {
+                is_q8 = extra_args[i].compare(eq + 1, std::string::npos, "q8_0") == 0;
+            }
+            else
+            {
+                is_q8 = i + 1 < extra_args.size() && extra_args[i + 1] == "q8_0";
+            }
+        }
+        return is_q8;
+    };
+    return last_is_q8("-ctk", "--cache-type-k") && last_is_q8("-ctv", "--cache-type-v");
+}
+
 static void ApplyHtpSpeculativeEnvDefaults()
 {
     if (!g_ggml_backends_loaded.load())
@@ -2552,7 +2579,8 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     }
 
     if (target_fa_on && (speculative_requested || draft_free_requested) &&
-        draft_config.spec_type.find("dflash") != std::string::npos)
+        draft_config.spec_type.find("dflash") != std::string::npos &&
+        !ExtraArgsUseQ8Kv(configured_extra_args))
     {
         if (std::getenv("GGML_OPENCL_FA_KQ_INT8") == nullptr)
         {
