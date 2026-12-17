@@ -72,6 +72,12 @@ pub fn spawn(root: &Path, python: &Path, port: u16) -> Result<Backend, String> {
     cmd.args(["-m", "apps.cli.serve", "--port", &port.to_string()])
         .current_dir(root)
         .env("PYTHONPATH", "src;.")
+        // Do not let a stray user-level PYTHONHOME / PYTHONSTARTUP / PYTHONUSERBASE (e.g. pointing at another Python
+        // install) leak into the venv interpreter; only this child process is affected, not the user environment.
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONSTARTUP")
+        .env_remove("PYTHONUSERBASE")
+        .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONPYCACHEPREFIX", root.join("data").join("caches").join("pycache"))
         .stdin(Stdio::null());
     // Keep the backend output in a log file: the release shell has no console.
