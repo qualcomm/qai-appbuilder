@@ -20,3 +20,5 @@ test_results
 test_results_*
 .awb
 llama_cpp_note/
+# 非常激进的 llama.cpp 更新快照（llama.cpp-ce），仅供本机研究，不作为正式分支使用
+llama_cpp_ce_note/
