@@ -114,7 +114,13 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
                 "action": {
                     "type": "string",
                     "enum": list(_ACTIONS),
-                    "description": "What to do. Defaults to 'status'.",
+                    "description": (
+                        "What to do. REQUIRED whenever you pass any other argument "
+                        "(e.g. action=\"install_wheel\" with name + wheel_path, "
+                        "action=\"add\" with name + command). Only a call with NO "
+                        "arguments at all is treated as 'status'; a call that has "
+                        "arguments but no action does nothing and returns an error."
+                    ),
                 },
                 "name": {
                     "type": "string",
@@ -235,6 +241,28 @@ def _fmt_status(st: McpServerStatus) -> str:
     return line
 
 
+#: Argument names that carry NO choice of action (``action`` itself is the choice).
+_NON_ACTION_KEYS = ("action",)
+
+
+def _suggest_action(args: dict[str, Any]) -> tuple[str, str]:
+    """Best guess of the action a call WITHOUT ``action`` was meant for, and why.
+
+    Used only to word the error. It is never executed: ``install_wheel`` / ``add`` change
+    the machine, and the install skill asks the user before them, so guessing silently
+    would skip that step.
+    """
+    if args.get("wheel_path"):
+        return "install_wheel", "you gave 'wheel_path'"
+    if args.get("command") or args.get("url"):
+        return "add", "you gave 'command' / 'url'"
+    if "enabled" in args:
+        return "set_global_enabled", "you gave 'enabled'"
+    if args.get("name"):
+        return "test", "you gave only 'name' (or use enable / disable / remove)"
+    return "status", "nothing else was given"
+
+
 def _resolve_timeout(value: Any, default: float) -> float:
     """``timeout_s`` from tool args: junk / non-positive -> default, capped at 600."""
     if isinstance(value, bool):
@@ -301,7 +329,23 @@ class McpManageToolHandler:
         if reg is None:
             return "[mcp_manage] MCP management is not available in this environment."
         args = request.arguments if isinstance(request.arguments, dict) else {}
-        action = args.get("action") or "status"
+        action = args.get("action")
+        if not action:
+            # A bare ``mcp_manage()`` is a harmless status query. But a call that CARRIES arguments
+            # (name, wheel_path, command ...) and forgot ``action`` was meant to DO something. Treating it as
+            # 'status' returned a normal-looking server list, so the caller believed the install had run
+            # (it had not) and retried the same call. Say so instead.
+            extra = sorted(k for k in args if k not in _NON_ACTION_KEYS and args[k] not in (None, "", [], {}))
+            if extra:
+                guess, why = _suggest_action(args)
+                return (
+                    "[mcp_manage] NOTHING WAS DONE: no 'action' was given, but other arguments were "
+                    f"({', '.join(extra)}). 'action' is required whenever you pass arguments. "
+                    f"Call again with action=\"{guess}\" ({why}). Valid actions: "
+                    + ", ".join(_ACTIONS)
+                    + "."
+                )
+            action = "status"
         try:
             if action == "status":
                 return await self._status(reg)

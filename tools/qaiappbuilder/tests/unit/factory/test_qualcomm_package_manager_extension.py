@@ -187,7 +187,7 @@ def qsc(world, monkeypatch) -> FakeQsc:
         if hasattr(m, "get_client"):
             monkeypatch.setattr(m, "get_client", lambda: fake)
 
-    def fake_search(cr_ids, build_id, wait=False, client=None):
+    def fake_search(cr_ids, build_id, wait=False, client=None, item_type="auto"):
         rows = [{"changeRequestId": c, "crStatus": fake.search_status} for c in cr_ids]
         return SimpleNamespace(ok=True, data={"result": {"data": rows}}, message="ok")
 
@@ -2313,7 +2313,15 @@ def test_diff_status_requires_unique_requested_evidence(world, rows, requested, 
     [
         (["Unknown", "Not Fixed"], "Unknown"),
         (["Queued", "Not Fixed"], "Queued"),
-        (["NotApplicable", "Not Fixed"], "NotApplicable"),
+        # NotApplicable describes one image: it never hides what the other images say
+        (["NotApplicable", "Not Fixed"], "Not Fixed"),
+        (["NotApplicable", "Upon Request"], "Upon Request"),
+        (["NotApplicable", "DefectFound"], "DefectFound"),
+        (["NotApplicable", "Fixed"], "Fixed"),
+        (["NotApplicable", "Fixed", "Not Fixed"], "Not Fixed"),
+        (["NotApplicable", "NotApplicable"], "NotApplicable"),
+        (["NotApplicable", "Queued"], "Queued"),
+        (["NotApplicable", "strange"], "Unknown"),
         (["Fixed", "Not Fixed"], "Not Fixed"),
         (["Fixed", "Fixed"], "Fixed"),
         (["strange", "Fixed"], "Unknown"),
@@ -2339,6 +2347,452 @@ def test_multi_image_verdict_shared_by_display_ledger_and_write(
         lambda *a, **kw: SimpleNamespace(ok=True, data={"result": raw}, message="ok"),
     )
     assert ws._search_fixed(FakeQsc(), [11], "B") == ({11: expected}, "")
+
+
+_MIXED_ROWS = [
+    {"changeRequestId": 11, "crStatus": "Not Fixed", "softwareImageBuild": "LE.VM.1.0-1"},
+    {"changeRequestId": 11, "crStatus": "NotApplicable", "softwareImageBuild": "CAMERA.1.0-2"},
+    {"changeRequestId": 22, "crStatus": "Not Fixed", "softwareImageBuild": "MPSS.1.0-3"},
+    {"changeRequestId": 22, "crStatus": "Not Fixed", "softwareImageBuild": "ADSP.1.0-4"},
+]
+
+
+def test_image_notes_list_who_says_what_only_where_images_disagree(world):
+    cr = pkg(world, "skills.cr_skills")
+    notes = cr.image_verdict_notes(_MIXED_ROWS)
+    assert set(notes) == {11}  # CR 22: both images agree, nothing to explain
+    assert "LE.VM.1.0-1=Not Fixed" in notes[11] and "CAMERA.1.0-2=NotApplicable" in notes[11]
+
+
+def test_image_notes_are_capped_and_survive_rows_without_an_image_name(world):
+    cr = pkg(world, "skills.cr_skills")
+    rows = [{"changeRequestId": 5, "crStatus": "Fixed"}] + [
+        {"changeRequestId": 5, "crStatus": "Not Fixed", "softwareImageBuild": f"IMG{i}"}
+        for i in range(20)
+    ]
+    note = cr.image_verdict_notes(rows)[5]
+    assert note.startswith("?=Fixed") and note.endswith("(+9 more)")
+
+
+def test_search_output_shows_the_images_behind_a_mixed_verdict(world):
+    cr = pkg(world, "skills.cr_skills")
+    text = cr._interpret_cr_search_result({"data": _MIXED_ROWS})
+    assert "CR 11 [Not Fixed]" in text and "CR 22 [Not Fixed]" in text
+    assert text.count("per image:") == 1  # only CR 11
+    assert "CAMERA.1.0-2=NotApplicable" in text
+
+
+def test_a_cr_not_applicable_on_one_image_but_not_fixed_on_another_can_be_requested(
+    world, qsc, monkeypatch
+):
+    """Vivo case 08830982: such CRs were silently left out of every request."""
+    cr = pkg(world, "skills.cr_skills")
+    monkeypatch.setattr(
+        cr,
+        "search_cr_in_build",
+        lambda *a, **kw: SimpleNamespace(
+            ok=True, data={"result": {"data": _MIXED_ROWS[:2]}}, message="ok"
+        ),
+    )
+    out = check(world, kind="add_cr", cr_ids="11")
+    assert out["ok"] and out["ready"], out["message"]
+    assert "Images disagree" in out["summary"]
+    assert "LE.VM.1.0-1=Not Fixed" in out["summary"]
+    assert "CAMERA.1.0-2=NotApplicable" in out["summary"]
+
+
+def test_a_cr_not_applicable_on_every_image_is_still_stopped(world, qsc, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    rows = [
+        {"changeRequestId": 11, "crStatus": "NotApplicable", "softwareImageBuild": "A"},
+        {"changeRequestId": 11, "crStatus": "NotApplicable", "softwareImageBuild": "B"},
+    ]
+    monkeypatch.setattr(
+        cr,
+        "search_cr_in_build",
+        lambda *a, **kw: SimpleNamespace(ok=True, data={"result": {"data": rows}}, message="ok"),
+    )
+    out = check(world, kind="add_cr", cr_ids="11")
+    assert not out["ok"] and not out["ready"] and "clear Not Fixed" in out["message"]
+    assert qsc.added == []
+
+
+def _done(rows):
+    return SimpleNamespace(ok=True, data={"result": {"data": rows}}, message="ok")
+
+
+def _row(cid, status="Upon Request", image="IMG"):
+    return {"changeRequestId": cid, "crStatus": status, "softwareImageBuild": image}
+
+
+def _fake_jobs(cr, monkeypatch, answer):
+    """Replace the QSC job layer: ``answer(ids)`` is what the job for those CR ids finishes with."""
+    jobs: dict[str, tuple[int, ...]] = {}
+    started: list[tuple[int, ...]] = []
+
+    def start(c, ids, build_id, description, **kw):
+        jid = f"job{len(jobs)}"
+        jobs[jid] = tuple(ids)
+        started.append(tuple(ids))
+        return jid
+
+    monkeypatch.setattr(cr, "_start_search", start)
+    monkeypatch.setattr(cr, "wait_for_job", lambda jid, timeout: answer(jobs[jid]))
+    return started
+
+
+def test_a_complete_search_that_left_crs_out_is_asked_again_for_those_crs(world, monkeypatch):
+    """QSC 2026-12-14: 'Complete' with 5 of 16 CRs; the other 11 were fine when asked alone."""
+    cr = pkg(world, "skills.cr_skills")
+
+    def answer(ids):
+        if len(ids) > 1:  # the batch: only CR 1 comes back
+            return _done([_row(1, "Not Fixed")])
+        return _done([_row(ids[0])])
+
+    started = _fake_jobs(cr, monkeypatch, answer)
+    out = cr.search_cr_in_build([1, 2, 3], "B", wait=True, client=object())
+
+    assert started == [(1, 2, 3), (2,), (3,)]  # only the missing CRs are asked again
+    assert out.ok
+    assert "CR 1 [Not Fixed]" in out.message and "CR 2 [Upon Request]" in out.message
+    assert "CR 3 [Upon Request]" in out.message
+    assert "left out 2 of the 3 CRs" in out.message and "[no result]" not in out.message
+    rows = out.data["result"]["data"]  # the write checks read this, so they see all three
+    assert {r["changeRequestId"] for r in rows} == {1, 2, 3}
+
+
+def test_a_cr_with_no_row_even_alone_is_named_and_never_read_as_not_fixed(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+
+    def answer(ids):
+        if ids == (3,):
+            return _done([])  # QSC: Complete, 0 rows (what a non-existent CR also gets)
+        return _done([_row(i, "Not Fixed") for i in ids if i != 3])
+
+    _fake_jobs(cr, monkeypatch, answer)
+    out = cr.search_cr_in_build([1, 3], "B", wait=True, client=object())
+
+    assert out.ok
+    assert "CR 1 [Not Fixed]" in out.message
+    assert "[no result] CR 3" in out.message and "NOT a verdict" in out.message
+    assert "CR 3 [" not in out.message  # no verdict line for it
+
+    ws = pkg(world, "skills.write_skills")
+    status_map, err = ws._search_fixed(FakeQsc(), [1, 3], "B")
+    assert err == "" and status_map == {1: "Not Fixed"}  # CR 3 has no status -> the write stops
+
+
+def test_a_search_that_answered_everything_is_not_repeated(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    started = _fake_jobs(cr, monkeypatch, lambda ids: _done([_row(i) for i in ids]))
+    out = cr.search_cr_in_build([1, 2], "B", wait=True, client=object())
+    assert started == [(1, 2)]
+    assert "left out" not in out.message and "[no result]" not in out.message
+
+
+def test_when_every_cr_is_missing_each_is_asked_for_alone(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+
+    def answer(ids):
+        return _done([] if len(ids) > 1 else [_row(ids[0], "Fixed")])
+
+    started = _fake_jobs(cr, monkeypatch, answer)
+    out = cr.search_cr_in_build([5, 6], "B", wait=True, client=object())
+    assert started == [(5, 6), (5,), (6,)]
+    assert "CR 5 [Fixed]" in out.message and "CR 6 [Fixed]" in out.message
+
+
+def test_the_one_by_one_fallback_for_a_stuck_batch_also_names_crs_without_a_row(
+    world, monkeypatch
+):
+    cr = pkg(world, "skills.cr_skills")
+    stuck = SimpleNamespace(
+        ok=False,
+        data={"timed_out": True, "last_status": "Pending", "request_id": "rid"},
+        message="pending",
+    )
+
+    def answer(ids):
+        if len(ids) > 1:
+            return stuck
+        return _done([_row(ids[0], "Fixed")] if ids == (1,) else [])
+
+    _fake_jobs(cr, monkeypatch, answer)
+    out = cr.search_cr_in_build([1, 2], "B", wait=True, client=object())
+    assert "CR 1 [Fixed]" in out.message
+    assert "[no result] CR 2" in out.message
+
+
+def test_an_unknown_status_value_is_shown_by_name_not_just_as_unknown(world):
+    cr = pkg(world, "skills.cr_skills")
+    rows = [
+        {"changeRequestId": 11, "crStatus": "Pending Review", "softwareImageBuild": "A"},
+        {"changeRequestId": 22, "softwareImageBuild": "B"},  # no status at all
+        {"changeRequestId": 33, "crStatus": "Fixed", "softwareImageBuild": "C"},
+    ]
+    assert cr.unrecognised_cr_statuses(rows) == {11: ["Pending Review"], 22: ["<none>"]}
+    text = cr._interpret_cr_search_result({"data": rows})
+    assert "CR 11 [Unknown]" in text and "unrecognised crStatus 'Pending Review'" in text
+    assert "unrecognised crStatus '<none>'" in text
+    assert "QSC may have added a value" in text
+    assert text.count("unrecognised crStatus") == 2  # CR 33 is fine
+
+
+def test_the_write_check_names_the_unknown_status_value_that_stopped_it(world, qsc, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    rows = [{"changeRequestId": 11, "crStatus": "Pending Review", "softwareImageBuild": "A"}]
+    monkeypatch.setattr(
+        cr,
+        "search_cr_in_build",
+        lambda *a, **kw: SimpleNamespace(ok=True, data={"result": {"data": rows}}, message="ok"),
+    )
+    out = check(world, kind="add_cr", cr_ids="11")
+    assert not out["ok"] and not out["ready"]
+    assert "Unrecognised crStatus values" in out["message"]
+    assert "CR 11: ['Pending Review']" in out["message"]
+    assert qsc.added == []
+
+
+class _SrList:
+    """A QSC client that can list the user's SRs and read one back; counts what it was asked."""
+
+    def __init__(self, listed=(), details=None, list_error=None):
+        self.listed = list(listed)
+        self.details = details or {}
+        self.list_error = list_error
+        self.paths: list[str] = []
+
+    def get_all_pages(self, path, params=None, page_size=50, max_items=50):
+        self.paths.append(path)
+        if self.list_error:
+            raise self.list_error
+        return list(self.listed)
+
+    def get(self, path, params=None):
+        self.paths.append(path)
+        return self.details[int(path.rsplit("/", 1)[1])]
+
+    def _headers(self):
+        return {}
+
+
+def _sr(sid, product="SP"):
+    return {"standardRequestId": sid, "softwareProduct": product, "status": "Active"}
+
+
+def _detail(*cr_ids):
+    return {"status": "Active", "changeRequests": [{"changeRequestNumber": c} for c in cr_ids]}
+
+
+def _create_that_ends_unknown(world, monkeypatch, client, how="500", **kw):
+    """Run the real _do_create_sr with a POST that ends in an unknown outcome; count the POSTs."""
+    ws = pkg(world, "skills.write_skills")
+    monkeypatch.setattr(pkg(world, "config"), "read_user_id", lambda: "jsmith")
+    monkeypatch.setattr(ws, "_VERIFY_INITIAL_WAIT", 0)
+    monkeypatch.setattr(ws, "_VERIFY_RETRY_WAIT", 0)
+    posts: list[str] = []
+
+    class Response:
+        status = 200
+
+        def __init__(self):
+            self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def open_url(req, timeout=None):
+        posts.append(req.get_method())
+        if how == "500":
+            raise urllib.error.HTTPError(
+                req.full_url, 500, "x", {}, io.BytesIO(b'{"message":"Unexpected upstream error"}')
+            )
+        if how == "network":
+            raise urllib.error.URLError("boom")
+        return Response()  # 200 without a resource id
+
+    monkeypatch.setattr(ws.net, "open_url", open_url)
+    out = ws._do_create_sr(client, "SP", [11, 12], **kw)
+    assert posts == ["POST"], "the create is sent exactly once, whatever the outcome"
+    return out
+
+
+@pytest.mark.parametrize("how", ["500", "network", "no_id"])
+def test_a_create_with_an_unknown_outcome_finds_the_sr_it_may_have_made(world, monkeypatch, how):
+    client = _SrList([_sr(1), _sr(7)], {7: _detail(11, 12)})
+    out = _create_that_ends_unknown(world, monkeypatch, client, how, before_ids={1})
+    assert not out.ok and out.data["submission_status"] == "found_after_error"
+    assert out.data["found_sr_ids"] == [7]
+    assert "SR 7" in out.message and "Do not submit again" in out.message
+    assert not any(p == "/chipSoftware/standardRequests/1" for p in client.paths)  # old: not read
+
+
+@pytest.mark.parametrize("how", ["500", "network", "no_id"])
+def test_nothing_found_never_says_a_resubmit_is_safe(world, monkeypatch, how):
+    client = _SrList([_sr(1)], {1: _detail(11, 12)})
+    out = _create_that_ends_unknown(world, monkeypatch, client, how, before_ids={1})
+    assert not out.ok and out.data["submission_status"] == "not_found_yet"
+    assert out.data["found_sr_ids"] == []
+    assert "can lag" in out.message and "Looked 3 time(s)" in out.message
+    assert "safe" not in out.message.lower()
+    assert "Nothing was resubmitted automatically" in out.message
+
+
+def test_a_new_sr_for_other_crs_or_another_product_is_not_taken_for_this_one(world, monkeypatch):
+    client = _SrList([_sr(1), _sr(8), _sr(9, "OTHER")], {8: _detail(11, 99), 9: _detail(11, 12)})
+    out = _create_that_ends_unknown(world, monkeypatch, client, before_ids={1})
+    assert out.data["submission_status"] == "not_found_yet"
+
+
+def test_an_old_sr_with_the_same_crs_is_not_counted_as_new(world, monkeypatch):
+    client = _SrList([_sr(1)], {1: _detail(11, 12)})
+    out = _create_that_ends_unknown(world, monkeypatch, client, before_ids={1})
+    assert out.data["submission_status"] == "not_found_yet"
+
+
+def test_a_new_sr_whose_crs_cannot_be_read_is_still_reported(world, monkeypatch):
+    client = _SrList([_sr(7)], {})  # reading SR 7 back raises KeyError
+    out = _create_that_ends_unknown(world, monkeypatch, client, before_ids=set())
+    assert out.data["submission_status"] == "found_after_error"
+    assert out.data["found_sr_ids"] == [7]
+
+
+@pytest.mark.parametrize("kw", [{}, {"before_ids": None}])
+def test_without_a_list_taken_before_the_check_keeps_the_old_advice(world, monkeypatch, kw):
+    client = _SrList([_sr(7)], {7: _detail(11, 12)})
+    out = _create_that_ends_unknown(world, monkeypatch, client, **kw)
+    assert out.data["submission_status"] == "unknown"
+    assert "First check whether a new SR appeared" in out.message
+    assert client.paths == []  # nothing was looked at
+
+
+def test_a_list_that_cannot_be_read_degrades_without_raising(world, monkeypatch):
+    client = _SrList(list_error=RuntimeError("down"))
+    out = _create_that_ends_unknown(world, monkeypatch, client, before_ids={1})
+    assert out.data["submission_status"] == "unknown"
+    assert "First check whether a new SR appeared" in out.message
+
+
+@pytest.mark.parametrize("long", [True, False])
+def test_long_comments_are_named_as_a_suspected_cause_but_never_block(world, monkeypatch, long):
+    client = _SrList([_sr(1)], {1: _detail(11, 12)})
+    comments = "x" * (516 if long else 77)
+    out = _create_that_ends_unknown(
+        world, monkeypatch, client, before_ids={1}, comments=comments
+    )
+    assert ("516-character comment" in out.message) is long
+
+
+def test_the_list_is_taken_at_the_check_stage_and_given_to_the_create(
+    world, qsc, monkeypatch
+) -> None:
+    ws = pkg(world, "skills.write_skills")
+    monkeypatch.setattr(ws, "_my_sr_snapshot", lambda client: {5, 6})
+    seen: dict = {}
+
+    def create(client, sp, ids, comments="", family=None, *, before_ids=None):
+        seen["before_ids"] = before_ids
+        return SimpleNamespace(ok=True, message="created", data=None)
+
+    monkeypatch.setattr(ws, "_do_create_sr", create)
+    out = route(
+        world,
+        "POST",
+        "write/prepare",
+        {"kind": "create_sr", "sp": "SP.1", "cr_ids": ["7"], "base_build": "BASE.1"},
+    )
+    assert out["ready"] and seen == {}  # taken now, nothing created yet
+    assert confirm(world, out["token"])["ok"]
+    assert seen["before_ids"] == {5, 6}
+
+
+def _remember(world, cr_id, status, build="B"):
+    """What an earlier search left in the ledger."""
+    pkg(world, "ledger").upsert_judgment(cr_id, build, status)
+
+
+def test_an_answer_that_changed_since_the_last_search_is_shown_not_silently_replaced(
+    world, monkeypatch
+):
+    cr = pkg(world, "skills.cr_skills")
+    _remember(world, 1, "Fixed")
+    _fake_jobs(cr, monkeypatch, lambda ids: _done([_row(i, "Not Fixed") for i in ids]))
+    out = cr.search_cr_in_build([1], "B", wait=True, client=object())
+    assert "CR 1 [Not Fixed]" in out.message
+    assert "[changed] CR 1 -> was Fixed when read on" in out.message
+    assert "now Not Fixed" in out.message
+    assert set(out.data["drift"]) == {1}
+    assert pkg(world, "ledger").get_judgment(1, "B")["status"] == "Not Fixed"  # then it is updated
+    assert "read 20" in out.message  # the header says when the search was read
+
+
+def test_an_unchanged_answer_or_a_first_look_adds_no_change_note(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    _remember(world, 1, "Not Fixed")
+    _fake_jobs(cr, monkeypatch, lambda ids: _done([_row(i, "Not Fixed") for i in ids]))
+    out = cr.search_cr_in_build([1, 2], "B", wait=True, client=object())  # CR 2: never seen
+    assert "[changed]" not in out.message and "drift" not in out.data
+
+
+def test_a_verdict_that_was_still_queued_turning_definite_is_progress_not_a_change(
+    world, monkeypatch
+):
+    cr = pkg(world, "skills.cr_skills")
+    _remember(world, 1, "Queued")
+    _fake_jobs(cr, monkeypatch, lambda ids: _done([_row(i, "Fixed") for i in ids]))
+    out = cr.search_cr_in_build([1], "B", wait=True, client=object())
+    assert "[changed]" not in out.message
+
+
+def test_an_empty_answer_after_a_real_one_is_flagged_as_possibly_transient(world, monkeypatch):
+    """4630036 had 3 rows on 12-04, 0 rows on 12-14, one row a few minutes later."""
+    cr = pkg(world, "skills.cr_skills")
+    _remember(world, 1, "Upon Request")
+    _fake_jobs(cr, monkeypatch, lambda ids: _done([]))
+    out = cr.search_cr_in_build([1], "B", wait=True, client=object())
+    assert "[no result] CR 1" in out.message
+    assert "QSC answered Upon Request on" in out.message and "returns no row now" in out.message
+    assert pkg(world, "ledger").get_judgment(1, "B")["status"] == "Upon Request"  # not erased
+
+
+def test_a_ledger_that_cannot_be_read_never_breaks_the_search(world, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+
+    def broken(*a, **kw):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(pkg(world, "ledger"), "query_judgments", broken)
+    _fake_jobs(cr, monkeypatch, lambda ids: _done([_row(i, "Fixed") for i in ids]))
+    out = cr.search_cr_in_build([1], "B", wait=True, client=object())
+    assert out.ok and "CR 1 [Fixed]" in out.message and "[changed]" not in out.message
+
+
+def test_the_write_confirmation_shows_answers_that_changed(world, qsc, monkeypatch):
+    cr = pkg(world, "skills.cr_skills")
+    rows = [_row(11, "Not Fixed")]
+    monkeypatch.setattr(
+        cr,
+        "search_cr_in_build",
+        lambda *a, **kw: SimpleNamespace(
+            ok=True,
+            data={
+                "result": {"data": rows},
+                "drift": {11: "was Fixed when read on 2026-12-04, now Not Fixed"},
+            },
+            message="ok",
+        ),
+    )
+    out = check(world, kind="add_cr", cr_ids="11")
+    assert out["ok"] and out["ready"], out["message"]
+    assert "answer changed since an earlier check" in out["summary"]
+    assert "CR 11: was Fixed when read on 2026-12-04, now Not Fixed" in out["summary"]
 
 
 @pytest.mark.parametrize("extra", [False, True])

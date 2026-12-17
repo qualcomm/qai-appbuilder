@@ -520,6 +520,7 @@ class Aria2cDaemon:
             "--file-allocation=none",
             "--quiet=true",
             "--log-level=warn",
+            "--check-certificate=false",
         ]
         logger.info("starting aria2c daemon: %s", " ".join(cmd))
         try:

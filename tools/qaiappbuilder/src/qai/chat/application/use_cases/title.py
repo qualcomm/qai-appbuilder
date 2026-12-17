@@ -80,7 +80,7 @@ class GenerateTitleInput:
 
     conversation_id: ConversationId
     user_message: str
-    timeout_seconds: float = 10.0
+    timeout_seconds: float = 20.0
     model_id: str | None = None
     """The cloud model the conversation is currently using (recorded on the
     latest assistant message). Forwarded to the :class:`TitleGeneratorPort`

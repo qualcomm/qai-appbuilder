@@ -261,6 +261,10 @@ def load_skill_policy_file(
         return None
 
     for key in raw:
+        # Keys starting with "_" are comments / annotations (e.g. "_comment"),
+        # not schema fields - ignore them silently.
+        if isinstance(key, str) and key.startswith("_"):
+            continue
         if key not in _KNOWN_KEYS:
             _LOGGER.warning(
                 "skill_capability_loader: %s: unknown key %r ignored",

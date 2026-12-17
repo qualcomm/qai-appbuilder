@@ -73,6 +73,7 @@ import contextlib
 import dataclasses
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -170,6 +171,79 @@ def _coerce_result_cap(raw: object) -> int | None:
     return None
 
 
+_INT_RE = re.compile(r"[+-]?\d+")
+_FLOAT_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _schema_types(prop: object) -> set[str]:
+    """The JSON-Schema type names a property accepts, however they are spelled.
+
+    Handles ``"type": "integer"``, ``"type": ["integer", "null"]`` (what Rust /
+    schemars emits for ``Option<i64>``) and ``anyOf`` / ``oneOf`` of those.
+    """
+    if not isinstance(prop, Mapping):
+        return set()
+    out: set[str] = set()
+    t = prop.get("type")
+    if isinstance(t, str):
+        out.add(t)
+    elif isinstance(t, Sequence) and not isinstance(t, (str, bytes)):
+        out.update(x for x in t if isinstance(x, str))
+    for key in ("anyOf", "oneOf"):
+        alts = prop.get(key)
+        if isinstance(alts, Sequence) and not isinstance(alts, (str, bytes)):
+            for alt in alts:
+                out |= _schema_types(alt)
+    return out
+
+
+def coerce_arguments_to_schema(
+    arguments: Mapping[str, Any] | None, schema: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Repair the one mistake models make constantly: a number / boolean sent as a STRING.
+
+    The model emitted ``{"top_k": "5"}`` for a property the server declares as an
+    integer, and the server (strictly typed, e.g. Rust serde) rejects it with
+    ``invalid type: string "5", expected i64``. We convert ONLY when it is unambiguous:
+
+    * the property's schema accepts ``integer`` / ``number`` / ``boolean`` and does NOT
+      also accept ``string`` (if the server takes a string, the string is correct);
+    * the value is a ``str`` whose text is exactly an integer / number / ``true`` / ``false``.
+
+    Everything else is passed through untouched: unknown keys, nested objects, values that
+    are already the right type, and strings that do not parse (the server's own error
+    message is then the right feedback for the model). A ``bool`` is never turned into an
+    int, and ``"1"`` is never turned into ``True`` for a boolean property (only the words
+    ``true`` / ``false``). Returns a NEW dict; the input is not modified.
+    """
+    args = dict(arguments or {})
+    props = schema.get("properties") if isinstance(schema, Mapping) else None
+    if not isinstance(props, Mapping) or not args:
+        return args
+    for key, value in list(args.items()):
+        if not isinstance(value, str) or key not in props:
+            continue
+        types = _schema_types(props[key])
+        if not types or "string" in types or "any" in types:
+            continue
+        text = value.strip()
+        new: Any = value
+        if "integer" in types and _INT_RE.fullmatch(text):
+            new = int(text)
+        elif "number" in types and _FLOAT_RE.fullmatch(text):
+            f = float(text)
+            new = int(f) if "integer" in types and f.is_integer() else f
+        elif "boolean" in types and text.lower() in ("true", "false"):
+            new = text.lower() == "true"
+        if new is not value:
+            logger.info(
+                "chat.mcp.arg_coerced key=%s from=%r to=%r types=%s",
+                key, value, new, sorted(types),
+            )
+            args[key] = new
+    return args
+
+
 class McpToolInvocationAdapter:
     """Bridge one MCP tool into a :class:`ToolInvocationPort`-style handler.
 
@@ -189,7 +263,7 @@ class McpToolInvocationAdapter:
     adapter directly), it falls back to a one-shot connection.
     """
 
-    __slots__ = ("_config_provider", "_tool_name", "_invoker")
+    __slots__ = ("_config_provider", "_tool_name", "_invoker", "_schema")
 
     def __init__(
         self,
@@ -197,6 +271,7 @@ class McpToolInvocationAdapter:
         tool_name: str,
         config_provider: "Any",
         invoker: "Any" = None,
+        schema: "Mapping[str, Any] | None" = None,
     ) -> None:
         # ``config_provider`` is a zero-arg callable returning the CURRENT
         # McpServerConfig for the owning server (so an edited config / removed
@@ -208,6 +283,9 @@ class McpToolInvocationAdapter:
         self._tool_name = tool_name
         self._config_provider = config_provider
         self._invoker = invoker
+        # The tool's ``inputSchema``: used to repair string-typed numbers / booleans
+        # before the call (see :func:`coerce_arguments_to_schema`). ``None`` = no repair.
+        self._schema = schema
 
     async def invoke(self, request: ToolInvocationRequest) -> str:
         config = self._config_provider()
@@ -215,9 +293,10 @@ class McpToolInvocationAdapter:
             raise RuntimeError(
                 f"mcp server for tool {self._tool_name!r} is no longer registered"
             )
+        arguments = coerce_arguments_to_schema(request.arguments, self._schema)
         if self._invoker is not None:
-            return await self._invoker(config, self._tool_name, request.arguments)
-        return await _mcp_call_tool(config, self._tool_name, request.arguments)
+            return await self._invoker(config, self._tool_name, arguments)
+        return await _mcp_call_tool(config, self._tool_name, arguments)
 
 
 def _to_openai_schema(tool: McpTool) -> dict[str, Any]:
@@ -1240,6 +1319,7 @@ class McpServerRegistry(McpServerRegistryPort):
                 tool_name=tool.name,
                 config_provider=lambda n=cfg.name: self._servers.get(n),
                 invoker=self._pool_call_tool,
+                schema=tool.schema,
             )
             self._tools.register(
                 tool.qualified_name,
