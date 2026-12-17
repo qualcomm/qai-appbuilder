@@ -2408,17 +2408,15 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
 
     PrepareHexagonEnvironment();
 
+#if defined(_WIN32)
     if ((speculative_requested || draft_free_requested) &&
         draft_config.spec_type.find("dflash") != std::string::npos &&
         std::getenv("GGML_KLEIDIAI_CHUNK_MULTIPLIER") == nullptr)
     {
-#if defined(_WIN32)
         _putenv_s("GGML_KLEIDIAI_CHUNK_MULTIPLIER", "32");
-#else
-        setenv("GGML_KLEIDIAI_CHUNK_MULTIPLIER", "32", 1);
-#endif
         My_Log{} << "[Env] GGML_KLEIDIAI_CHUNK_MULTIPLIER=32 set\n";
     }
+#endif
 
     size_t configured_context_size = model_config_.get_context_size();
     int n_ctx = configured_context_size > 0 ? static_cast<int>(configured_context_size) : 8192;
