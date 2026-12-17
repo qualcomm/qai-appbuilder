@@ -268,7 +268,6 @@ static bool ExtraArgsSelectHtp(const std::vector<std::string> &extra_args)
 
 static void ApplyHtpSpeculativeEnvDefaults()
 {
-    SetDefaultEnv("GGML_HEXAGON_MM_PIPE_MIN_M", "4");
     if (!g_ggml_backends_loaded.load())
     {
         SetDefaultEnv("GGML_HEXAGON_FA_SELECT", "2");
