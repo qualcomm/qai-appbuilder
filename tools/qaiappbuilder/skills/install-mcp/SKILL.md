@@ -1,6 +1,6 @@
 ---
 name: install-mcp
-description: Install, register, test and manage MCP (Model Context Protocol) servers: a local Python .whl, or a prebuilt program (an .exe, or a .zip / .tar archive that contains one). Use the mcp_manage tool.
+description: Install, register, test and manage MCP (Model Context Protocol) servers - a local Python .whl, or a prebuilt program (an .exe, or a .zip / .tar archive that contains one). Use the mcp_manage tool.
 tags: mcp, install, wheel, whl, exe, zip, tar, server, model context protocol
 use_for: Installing an MCP server from a local .whl file or from a downloaded .exe / .zip / .tar package, adding or removing an MCP server, enabling or disabling an MCP server, checking why an MCP server is not connected, turning the MCP master switch on
 ---
@@ -113,7 +113,7 @@ front, then do the rest without asking again.**
 8. `mcp_manage(action="test", name="<name>")` must show it **connected, with its tools listed**
    (a server that cannot load its data exits at start, so "connected" also proves the data was
    found). If it says `NOT connected`, show the `error:` line, fix the `args` / data path with
-   `add` under the same name and test again — do not tell the user it works until it connects.
+   `add` under the same name and test again — do not report success until it connects.
    Then tell the user its tools become callable from the **NEXT** turn.
 
 ## Other actions
