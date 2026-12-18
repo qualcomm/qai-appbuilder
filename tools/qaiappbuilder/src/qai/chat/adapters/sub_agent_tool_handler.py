@@ -240,6 +240,13 @@ async def _poll_statuses(repo: Any, conversation_id: Any) -> tuple[Any, ...]:
     return tuple(await repo.list_by_root_conversation(conversation_id))
 
 
+#: Added next to a stopped sub-agent's result: the parent must say it was stopped, not finished.
+_INTERRUPTED_NOTE = (
+    "NOTE: this sub-agent was STOPPED BY THE USER before it finished. Its result may be "
+    "incomplete. Tell the user it was interrupted; do not present it as completed."
+)
+
+
 def _extract_final_text(session: Any) -> str:
     """Extract the sub-agent's final output from its persisted messages."""
     messages = getattr(session, "messages", None) or []
@@ -587,6 +594,8 @@ class SubAgentToolHandler:
         )
         if session.status in _TERMINAL:
             final = _extract_final_text(session)
+            if session.status is SubAgentSessionStatus.INTERRUPTED:
+                result += f"\n{_INTERRUPTED_NOTE}"
             result += f"\nFinal output:\n{final}"
             # Main agent has now seen this terminal result — suppress
             # the dispatcher's pending auto-notify for this dedup_key.
@@ -794,9 +803,15 @@ class SubAgentToolHandler:
                 # redundant SYSTEM_NOTICE + coordinator wake.
                 self._suppress_dispatcher(sa_id, session.status.value)
                 self._suppress_job_delivery(job_id)
+                note = (
+                    f"{_INTERRUPTED_NOTE}\n"
+                    if session.status is SubAgentSessionStatus.INTERRUPTED
+                    else ""
+                )
                 return (
                     f"settled=true | status={session.status.value}"
                     f" | rounds={session.rounds}\n"
+                    f"{note}"
                     f"Result:\n{final}"
                 )
             remaining = deadline - asyncio.get_running_loop().time()

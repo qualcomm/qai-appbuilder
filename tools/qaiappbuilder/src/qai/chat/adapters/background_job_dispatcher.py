@@ -1062,6 +1062,11 @@ def _format_subagent_summary(ev: SubAgentSessionTerminated) -> str:
                 + f"call sub_agent(action=inspect, id={ev.subagent_id}) for the full transcript.]"
             )
         parts.append(f"Result: {result_body}")
+    if ev.status == "interrupted":
+        parts.append(
+            "The user stopped this sub-agent before it finished, so its result may be "
+            "incomplete. Tell the user it was interrupted; do not present it as completed."
+        )
     parts.append(
         "You may now continue based on this outcome, "
         "or call sub_agent(action=inspect, id=...) for the full transcript."
