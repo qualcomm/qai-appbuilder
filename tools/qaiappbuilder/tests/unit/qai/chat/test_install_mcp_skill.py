@@ -123,3 +123,5 @@ def test_skill_points_at_inspect_package_and_documents_the_cleanup_on_remove() -
     assert 'action="inspect_package"' in body
     assert "inspect_package" in MCP_MANAGE_TOOL_SCHEMA["function"]["parameters"]["properties"]["action"]["enum"]
     assert "taken out of the shared environment" in body
+    assert "never its dependencies" in body and "still requires it" in body
+    assert "overwrites nothing" in body

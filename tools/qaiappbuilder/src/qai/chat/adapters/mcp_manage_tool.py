@@ -145,9 +145,11 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
                 "dest": {
                     "type": "string",
                     "description": (
-                        "inspect_package: folder to unpack into (default: a "
-                        "'<package name>_unpacked' folder next to the package). Use a "
-                        "folder where it can stay."
+                        "inspect_package: folder to unpack into. Optional: by default a "
+                        "NEW folder under the app's data folder (mcp_packages/_unpacked) "
+                        "is used. Nothing that already exists is overwritten: a dest "
+                        "that already has content gets a new sub-folder. The folder "
+                        "stays (a registered program runs from it)."
                     ),
                 },
                 "wheel_path": {
@@ -443,8 +445,10 @@ class McpManageToolHandler:
 
         from qai.chat.adapters.mcp_package_inspector import format_report, inspect_package
 
+        default_parent = self._data_dir / "mcp_packages" / "_unpacked"
         rep = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: inspect_package(path.strip(), dest)
+            None,
+            lambda: inspect_package(path.strip(), dest, default_parent=default_parent),
         )
         return format_report(rep)
 

@@ -17,6 +17,13 @@ It only reads and unpacks. It installs nothing, registers nothing and runs nothi
 Safety: archive members that would land outside the destination (``..``, absolute
 paths), links, and archives that are too big / too many / nested too deeply are refused
 or skipped and reported, never followed.
+
+Nothing that already exists is overwritten: every unpack goes into a folder this module
+creates itself (``<name>``, or ``<name>-2``, ``<name>-3`` ... when that is taken), both for
+the package and for every archive nested inside it. A ``dest`` that is missing or empty is
+used as is; a ``dest`` that already holds something gets a new sub-folder. Without ``dest``
+the package goes under ``default_parent`` (the app passes ``<data>/mcp_packages/_unpacked``),
+a folder that stays: a registered program runs from where it was unpacked.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import tarfile
 import zipfile
 from dataclasses import dataclass, field
@@ -56,6 +64,7 @@ class PackageReport:
     pdfs: int = 0
     databases: list[str] = field(default_factory=list)      # .sqlite3 / .db
     warnings: list[str] = field(default_factory=list)
+    fresh: bool = False                                     # unpacked into a folder created for it
 
 
 def _is_tar(name: str) -> bool:
@@ -88,6 +97,30 @@ def _safe_target(dest: Path, member: str) -> Path | None:
     return target
 
 
+def _long(path: Path) -> str:
+    """``path`` for a file-system call that must work beyond Windows' 260-character limit.
+
+    Vendor packages nest deep folders (seen: 137-character member names inside a zip inside a zip),
+    and the app's data folder is itself long, so a plain path fails with "path not found" half-way
+    through unpacking. The extended-length prefix lifts the limit (same as ``_remove_tree``)."""
+    s = str(path)
+    if sys.platform != "win32" or s.startswith("\\\\?\\"):
+        return s
+    return "\\\\?\\" + str(Path(s).resolve())
+
+
+def _plain(path: Path | str) -> str:
+    """``path`` as shown to the agent / user: without the extended-length prefix."""
+    s = str(path)
+    return s[4:] if s.startswith("\\\\?\\") else s
+
+
+def _write_member(fin, target: Path) -> None:
+    os.makedirs(_long(target.parent), exist_ok=True)
+    with open(_long(target), "wb") as fout:
+        shutil.copyfileobj(fin, fout)
+
+
 class _Budget:
     __slots__ = ("bytes",)
 
@@ -106,7 +139,7 @@ def _extract_zip(src: Path, dest: Path, budget: _Budget, warnings: list[str]) ->
                 warnings.append(f"skipped unsafe path in {src.name}: {info.filename!r}")
                 continue
             if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
+                os.makedirs(_long(target), exist_ok=True)
                 continue
             if (info.external_attr >> 16) & 0o170000 == 0o120000:   # symlink
                 warnings.append(f"skipped link in {src.name}: {info.filename!r}")
@@ -114,9 +147,8 @@ def _extract_zip(src: Path, dest: Path, budget: _Budget, warnings: list[str]) ->
             budget.bytes += info.file_size
             if budget.bytes > MAX_BYTES:
                 raise ValueError(f"unpacked size exceeds {MAX_BYTES // 1024 ** 3} GB")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as fin, open(target, "wb") as fout:
-                shutil.copyfileobj(fin, fout)
+            with zf.open(info) as fin:
+                _write_member(fin, target)
 
 
 def _extract_tar(src: Path, dest: Path, budget: _Budget, warnings: list[str]) -> None:
@@ -130,7 +162,7 @@ def _extract_tar(src: Path, dest: Path, budget: _Budget, warnings: list[str]) ->
                 warnings.append(f"skipped unsafe path in {src.name}: {m.name!r}")
                 continue
             if m.isdir():
-                target.mkdir(parents=True, exist_ok=True)
+                os.makedirs(_long(target), exist_ok=True)
                 continue
             if not m.isfile():   # links, devices, fifos
                 warnings.append(f"skipped non-file entry in {src.name}: {m.name!r}")
@@ -138,12 +170,43 @@ def _extract_tar(src: Path, dest: Path, budget: _Budget, warnings: list[str]) ->
             budget.bytes += m.size
             if budget.bytes > MAX_BYTES:
                 raise ValueError(f"unpacked size exceeds {MAX_BYTES // 1024 ** 3} GB")
-            target.parent.mkdir(parents=True, exist_ok=True)
             fin = tf.extractfile(m)
             if fin is None:
                 continue
-            with fin, open(target, "wb") as fout:
-                shutil.copyfileobj(fin, fout)
+            with fin:
+                _write_member(fin, target)
+
+
+def _fresh_dir(parent: Path, name: str) -> Path:
+    """A folder under ``parent`` that did not exist before: ``name``, else ``name-2``, ``name-3`` ...
+
+    Created here (``mkdir`` without ``exist_ok``), so two unpacks can never share or overwrite one."""
+    parent.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 1000):
+        cand = parent / (name if i == 1 else f"{name}-{i}")
+        try:
+            cand.mkdir()
+        except FileExistsError:
+            continue
+        return cand
+    raise ValueError(f"no free folder name for {name!r} under {parent}")
+
+
+def _pick_root(src: Path, dest: str | Path | None, default_parent: Path | None) -> tuple[Path, str]:
+    """Where this package is unpacked (always a folder with nothing in it yet) and a note for the report."""
+    stem = _strip_archive_suffix(src.name) or "package"
+    if dest:
+        d = Path(str(dest)).expanduser()
+        if d.exists() and not d.is_dir():
+            raise ValueError(f"dest {d} is a file, not a folder")
+        if not d.exists():
+            d.mkdir(parents=True)
+            return d, ""
+        if not any(d.iterdir()):
+            return d, ""
+        root = _fresh_dir(d, stem)
+        return root, f"{d} already had content, so the package was unpacked into the new sub-folder {root.name}"
+    return _fresh_dir(default_parent or src.parent, stem), ""
 
 
 def _unpack_all(root: Path, budget: _Budget, rep: PackageReport) -> None:
@@ -158,13 +221,12 @@ def _unpack_all(root: Path, budget: _Budget, rep: PackageReport) -> None:
             return
         for arc in found:
             done.add(arc)
-            out = arc.with_name(_strip_archive_suffix(arc.name))
-            if out.exists() and out.is_file():
-                out = arc.with_name(_strip_archive_suffix(arc.name) + "_unpacked")
-            out.mkdir(parents=True, exist_ok=True)
             try:
+                # next to the archive, in a folder of its own: never merged into a folder of the
+                # same name that the outer archive already contains
+                out = _fresh_dir(arc.parent, _strip_archive_suffix(arc.name) or "archive")
                 (_extract_tar if _is_tar(arc.name) else _extract_zip)(arc, out, budget, rep.warnings)
-                rep.unpacked.append(str(arc))
+                rep.unpacked.append(_plain(arc))
             except (zipfile.BadZipFile, tarfile.TarError, OSError, ValueError, EOFError) as exc:
                 rep.warnings.append(f"could not unpack {arc.name}: {type(exc).__name__}: {exc}")
     left = [p for p in root.rglob("*") if p.is_file() and _is_archive(p) and p not in done]
@@ -180,7 +242,7 @@ def _scan(root: Path, rep: PackageReport) -> None:
         if not p.is_file():
             continue
         low = p.name.lower()
-        sp = str(p)
+        sp = _plain(p)
         if low.endswith(".whl"):
             try:
                 wi = read_wheel_info(p)
@@ -201,18 +263,30 @@ def _scan(root: Path, rep: PackageReport) -> None:
             rep.readmes.append(sp)
 
 
-def inspect_package(source: str | Path, dest: str | Path | None = None) -> PackageReport:
-    """Unpack ``source`` (archive, folder, ``.whl`` or ``.exe``) under ``dest`` and report its contents. Never raises."""
+def inspect_package(
+    source: str | Path, dest: str | Path | None = None, *, default_parent: Path | None = None
+) -> PackageReport:
+    """Unpack ``source`` (archive, folder, ``.whl`` or ``.exe``) into a NEW folder and report its contents. Never raises.
+
+    A folder, ``.whl`` or ``.exe`` is only looked at (nothing is written)."""
     src = Path(str(source)).expanduser()
     if not src.exists():
         return PackageReport(ok=False, error=f"{src} does not exist")
     rep = PackageReport(ok=True)
     try:
         if src.is_dir():
-            root = src
+            root = Path(_long(src))
         elif _is_archive(src):
-            root = Path(str(dest)).expanduser() if dest else src.parent / (_strip_archive_suffix(src.name) + "_unpacked")
-            root.mkdir(parents=True, exist_ok=True)
+            try:
+                root, note = _pick_root(src, dest, default_parent)
+            except (OSError, ValueError) as exc:
+                return PackageReport(ok=False, error=f"cannot create the folder to unpack into: {exc}")
+            if note:
+                rep.warnings.append(note)
+            rep.fresh = True
+            # every later step (unpack, nested archives, scan) works on the extended-length form, so a
+            # deep package is neither cut off half-way nor silently skipped past 260 characters
+            root = Path(_long(root))
             budget = _Budget()
             try:
                 (_extract_tar if _is_tar(src.name) else _extract_zip)(src, root, budget, rep.warnings)
@@ -225,7 +299,7 @@ def inspect_package(source: str | Path, dest: str | Path | None = None) -> Packa
             rep.root = str(src)
             _scan_single(src, rep)
             return rep
-        rep.root = str(root)
+        rep.root = _plain(root)
         _scan(root, rep)
     except Exception as exc:  # noqa: BLE001 -- contract: never raise
         return PackageReport(ok=False, error=f"{type(exc).__name__}: {exc}")
@@ -268,7 +342,11 @@ def format_report(rep: PackageReport) -> str:
     """The text the agent reads. Absolute paths are given for what can be installed, so it can be passed on as is."""
     if not rep.ok:
         return f"[mcp_manage] inspect_package FAILED: {rep.error}"
-    out = [f"Unpacked/inspected under: {rep.root}"]
+    out = [
+        f"Unpacked into a NEW folder (nothing that existed was overwritten): {rep.root}"
+        if rep.fresh
+        else f"Inspected (nothing written): {rep.root}"
+    ]
     if rep.unpacked:
         out.append(f"Opened {len(rep.unpacked)} archive(s) (nested ones included).")
     if rep.wheels:
