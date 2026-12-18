@@ -103,3 +103,25 @@ def test_tool_description_still_asks_before_installing_and_before_the_switch() -
 def test_main_agent_prompt_covers_exe_packages_and_forbids_their_own_setup() -> None:
     assert ".exe" in TOOL_USE_PHILOSOPHY_GUIDANCE
     assert "configure" in TOOL_USE_PHILOSOPHY_GUIDANCE
+
+
+def test_skill_bundle_with_a_wheel_is_installed_as_mcp_not_dismissed_as_a_skill_package() -> None:
+    body = _body()
+    section = body.split("(a \"skill bundle\")", 1)[1].split("## Other actions", 1)[0]
+    assert "does not mean" in section and "*.whl" in section
+    assert "install_wheel" in section
+    assert "install-skill" in section
+
+
+def test_skill_forbids_installing_helper_packages_to_read_docs() -> None:
+    section = _body().split("(a \"skill bundle\")", 1)[1]
+    assert "Do not install helper packages" in section and "pip install" in section
+
+
+def test_skill_points_at_inspect_package_and_documents_the_cleanup_on_remove() -> None:
+    body = _body()
+    assert 'action="inspect_package"' in body
+    assert "inspect_package" in MCP_MANAGE_TOOL_SCHEMA["function"]["parameters"]["properties"]["action"]["enum"]
+    assert "taken out of the shared environment" in body
+    assert "never its dependencies" in body and "still requires it" in body
+    assert "overwrites nothing" in body

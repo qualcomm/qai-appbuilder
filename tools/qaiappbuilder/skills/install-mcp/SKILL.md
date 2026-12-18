@@ -81,6 +81,11 @@ front, then do the rest without asking again.**
    (step 7), the package holds several different products and nothing says which one, a path is
    blocked (`[FileGuard]`), or an error you cannot fix yourself.
 2. **Unpack it where it can stay**, e.g. `<working directory>/mcp/<name>` — not a temp folder.
+   `mcp_manage(action="inspect_package", path=..., dest="<working directory>/mcp/<name>")` does the
+   unpacking of every nested layer for you, always into a NEW folder (nothing that exists is
+   overwritten; it prints where), and lists what is inside; prefer it to unpacking by hand. Give a
+   short `dest` like that one: these packages nest deep folders, and some programs fail to start from a
+   path near Windows' 260-character limit. Register the program from the folder it reports.
    The registration points at the program where it sits, and these packages keep data files (a
    database, `manifest.json`) next to it, so keep their layout unchanged. Archives are often
    nested (a zip inside a zip, or a `.tar`): keep unpacking until you can see the README /
@@ -116,6 +121,33 @@ front, then do the rest without asking again.**
    `add` under the same name and test again — do not report success until it connects.
    Then tell the user its tools become callable from the **NEXT** turn.
 
+## A `.zip` / `.tar` that holds a `.whl` plus skill documents (a "skill bundle")
+
+Some vendor packages are a bundle: a `.whl` (the MCP server), a folder of `SKILL.md` documents, PDFs and a
+README, often inside a zip that is inside another zip. **Finding `SKILL.md` files does not mean "this is
+only a skill package".** If the bundle contains a `.whl`, it contains an MCP server, and the request to
+install the MCP is answered by the wheel flow above:
+
+1. **Start with `mcp_manage(action="inspect_package", path="<the .zip / .tar>", dest="<working
+   directory>/mcp/<name>")`** (`dest` is optional; without it a new folder under the app's data folder
+   is used, which gives long paths). It unpacks every layer (nested archives too) and lists the `.whl` files (with their
+   console scripts), `.exe` programs, `manifest.json`, README / QUICKSTART files, databases and
+   `SKILL.md` documents, with absolute paths, plus a verdict. It installs nothing. Decide what kind of
+   package it is from that list, **not** from the first `SKILL.md` you happen to see. (Without the
+   tool, unpack by hand and search the whole tree for `*.whl`, `*.exe`, `manifest.json`.)
+2. Found a `.whl` -> `mcp_manage(action="install_wheel", ...)` with the `args` the README gives (usually
+   `--stdio`), then `test`. Ask the one confirmation question from the wheel flow, not a second one.
+3. The `SKILL.md` documents are *not* installed by `mcp_manage`. If the server exposes them (its tools list
+   or fetch skills) nothing more is needed. Only if the user also asked to import those documents as
+   skills, use the `install-skill` skill for that part, and say so.
+4. Found neither a `.whl` nor a program -> then it really has no MCP server: tell the user that, and offer
+   the skill import. Do not stop at "this is a skill package" before the search in step 1 is done.
+
+**Do not install helper packages just to read the documentation.** No `pip install` / `uv pip install`
+(for example PDF readers) into the app's Python or any shared environment. Read Markdown / text with
+`read`; for a PDF that you cannot open, say so and rely on the README and the `SKILL.md` files instead of
+installing tools.
+
 ## Other actions
 
 | Goal | Call |
@@ -124,7 +156,8 @@ front, then do the rest without asking again.**
 | Register a server by hand | `mcp_manage(action="add", name=..., transport="stdio", command=..., args=[...])` (or `transport="http"/"sse"` with `url=...`) |
 | Reconnect / diagnose | `mcp_manage(action="test", name=...)` |
 | Turn one server off / on | `mcp_manage(action="disable"/"enable", name=...)` |
-| Uninstall | `mcp_manage(action="remove", name=...)` |
+| Look inside a downloaded `.zip` / `.tar` first | `mcp_manage(action="inspect_package", path=...)` (unpacks into a new folder, overwrites nothing) |
+| Uninstall | `mcp_manage(action="remove", name=...)` (a server installed from a wheel also has its own wheel taken out of the shared environment - never its dependencies, and not when another installed package still requires it; the reply says what was kept and why) |
 
 ## When something goes wrong
 
