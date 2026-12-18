@@ -3801,6 +3801,24 @@ class AgentToolHandler:
                 self._task_ledger.end_subagent(task_id, session.id.value)
             except Exception:  # noqa: BLE001
                 pass
+        # A Stop that lands MID-STREAM does not reach the kernel as ``KernelAborted``: the stream
+        # guard just ends the stream, the kernel sees a normal finish, and ``interrupted`` stays
+        # False. That run was still stopped by the user, and its round never got an END frame, so
+        # it is still open in ``run_log``: stop signal set + round open = cut by the Stop. It must
+        # be settled as INTERRUPTED like a Stop between rounds - the session, the completion
+        # notice, ``sub_agent status/wait`` and the result the parent reads - otherwise the parent
+        # is told "done" about a sub-agent the user stopped, with a truncated result, and reports
+        # it as completed normally. Decided BEFORE ``_finalize_session`` for that reason.
+        _cut_by_stop = (
+            not interrupted and run_log.has_open_round and merged_abort.is_set()
+        )
+        if _cut_by_stop:
+            interrupted = True
+            final = (
+                "[sub-agent INTERRUPTED - stopped by user while its last round "
+                "was still being written; the output below is PARTIAL and may "
+                "end mid-sentence]\n" + final
+            )
         subagent_id = await self._finalize_session(
             session,
             wire_messages=wire_messages,
@@ -3844,16 +3862,9 @@ class AgentToolHandler:
         # subagent.end, before the terminal frame (the consumer may stop iterating at it).
         # Same precedence as the typed failure below: a user stop wins over an error.
         #
-        # A Stop that lands MID-STREAM does not reach the kernel as KernelAborted: the stream
-        # guard just ends the stream, the kernel sees a normal finish, and ``interrupted`` stays
-        # False (the session is saved as done, the result is the partial text). That run was
-        # still stopped by the user, and its round never got an END frame, so it is still open
-        # in ``run_log``: stop signal set + round open = cut by the Stop. Log-only: the session
-        # and the result are not changed here.
-        _cut_by_stop = (
-            not interrupted and run_log.has_open_round and merged_abort.is_set()
-        )
-        if interrupted or _cut_by_stop:
+        # (a Stop that cut the stream mid-round was already folded into ``interrupted`` above,
+        # before the session was settled)
+        if interrupted:
             _outcome, _reason = "interrupted", None
         elif had_error:
             _outcome, _reason = "error", None
