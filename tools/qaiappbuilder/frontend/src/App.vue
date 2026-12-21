@@ -25,7 +25,6 @@ import { useCommandPaletteStore } from "@/stores/commandPalette";
 import { useChatTabsStore } from "@/stores/chatTabs";
 import { useConversationsStore } from "@/stores/conversations";
 import { useAuthStore } from "@/stores/auth";
-import { useServiceStore } from "@/stores/service";
 import { useCloudModelPermissionsStore } from "@/stores/cloudModelPermissions";
 import { useQuotaStore } from "@/stores/quota";
 import { useNotificationsStore } from "@/stores/notifications";
@@ -69,7 +68,6 @@ const conversations = useConversationsStore();
 const auth = useAuthStore();
 // Edition flag (internal vs external) — fetched once at mount and consumed
 // by the guided "missing cloud API key" flow (useCloudModelStatus.openApiKeyFlow).
-const service = useServiceStore();
 // Cloud-model permission snapshot — populated once at mount from the
 // backend's lifespan-scanned per-model permissions. Fail-open: if the fetch
 // fails the store stays empty and every model shows in the dropdown (matches
@@ -469,20 +467,12 @@ function startAppMount(): void {
   // on failure the list stays empty and the command is treated as an ordinary message.
   void useExtensionModes().refreshEntries();
 
-  // Fetch the edition flag once (internal vs external). Best-effort and
-  // non-blocking: it feeds the guided missing-cloud-API-key flow's
-  // internal-vs-external branch (useCloudModelStatus.openApiKeyFlow); on
-  // failure `isInternal` stays null and the flow routes to Settings.
-  void service.fetchEdition();
-
   // Pull the cloud-model permission snapshot once at app mount. The backend
   // lifespan spawns the actual probe scan asynchronously (one GET /v1/models
   // per configured cloud provider, comparing configured vs returned model
   // ids to derive per-model allowed/denied). Best-effort and fail-open: a
   // network error / not-yet-populated snapshot leaves the store empty →
-  // every model shows in the dropdown (never-preset-unavailable). Fired
-  // AFTER `service.fetchEdition()` so it does not compete with the
-  // edition-detection round-trip on a cold start (both are non-blocking).
+  // every model shows in the dropdown (never-preset-unavailable).
   void cloudModelPermissions.refresh();
 
   // Token-pool balance (QAI Service) — seed the sidebar gauge once. A freshly

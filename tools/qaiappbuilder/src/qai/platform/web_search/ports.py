@@ -16,11 +16,8 @@ This module holds the two extension-core types every search backend speaks:
 
 shared-kernel placement
 -----------------------
-This module lives in the shared-kernel package ``qai.platform.web_search`` and
-ships to BOTH editions: the multi-engine ``web`` provider that speaks this port
-is available internally AND externally. Only the intranet CEBot backend (in the
-external-excluded ``qai.platform.edition.web_search``) is internal-only and is
-registered at the DI seam solely when ``settings.is_internal``.
+This module lives in the shared-kernel package ``qai.platform.web_search``;
+the multi-engine ``web`` provider speaks this port.
 
 Layering: this module depends only on the stdlib. It imports nothing from any
 ``qai.<context>`` package, so the shared-kernel ``qai.platform`` never inverts
@@ -47,11 +44,9 @@ class SearchResult:
       what the hit contains.
     * ``score`` — the backend's relevance score (``None`` when the backend
       does not surface one). **Preserved verbatim** so a downstream caller can
-      rank / threshold; the CEBot family DOES carry a per-hit score that the
-      chat-side ``CebotMapper`` rendering path discards — this structured path
-      keeps it.
+      rank / threshold.
     * ``source`` — a short provenance tag (the originating backend id, e.g.
-      ``"cebot"``, optionally enriched with a page number), so the model can
+      ``"bing"``, optionally enriched with a page number), so the model can
       tell where a hit came from when several backends are merged later.
     """
 

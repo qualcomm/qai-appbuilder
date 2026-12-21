@@ -102,24 +102,6 @@ class LoadForgeConfigUseCase:
     load_document_use_case: LoadDocumentUseCase
     forge_config_key: str
     bind_host: str
-    # internal-only edition gate (default False = external/safe). When True the
-    # toolbar-defaults injection adds the ``pro`` (Model Builder Pro / 增强)
-    # toolbar module so the chat composer shows the「Pro」mode button. On
-    # external editions this stays False, so ``pro`` is never injected and the
-    # button never appears — mirroring the model-dropdown 查询服务 group's
-    #端点级 edition gate (interfaces/http/routes/model_catalog.py: list_query_
-    # services returns [] when not is_internal). The frontend carries NO edition
-    # judgement and NO ``pro`` fallback in DEFAULT_TOOLBAR_MODULES — the button
-    # is purely backend-data-driven, so an external build simply never renders
-    # it. (mb-pro-integration-plan.md §6 / §7 layer ①.)
-    is_internal: bool = False
-    # Which GoMaster link is wired (edition config ``gomaster_mode``): "external"
-    # (default, one-click optimize task — NOT chat), "agent" (conversational),
-    # or "both". Surfaced to the frontend on the ``gomaster`` toolbar module so
-    # the composer knows NOT to route ``query::gomaster`` in external mode (it is
-    # not a chat) and the chat empty-state can show the GoMaster intro. Only
-    # meaningful when ``is_internal`` (the gomaster module is injected then).
-    gomaster_mode: str = "external"
 
     async def execute(self) -> dict[str, Any]:
         doc = await self.load_document_use_case.execute(self.forge_config_key)
@@ -228,56 +210,3 @@ class LoadForgeConfigUseCase:
         toolbar_modules = _ensure_dict(ui, "toolbar_modules")
         for mode, default in _TOOLBAR_DEFAULT_ENABLED.items():
             _ensure_dict(toolbar_modules, mode).setdefault("enabled", default)
-        # internal-only「Pro / 增强」mode button (Model Builder Pro remote GPU
-        # Agent). Injected ONLY on internal editions so external builds never
-        # surface it (the frontend has no ``pro`` fallback default, so without
-        # this backend injection the button does not render — same pattern as
-        # the edition-gated 查询服务 dropdown group). Unlike the 5 modes above
-        # (front-end DEFAULT_TOOLBAR_MODULES fills order/mode/i18n/icon), the
-        # frontend has NO ``pro`` entry, so the backend ships the full module
-        # descriptor here for the toolbar to render it.
-        #
-        # Order 40 slots pro directly after app_builder (10) / model_hub (20)
-        # / model_builder (30) so advanced model-workflow modes stay grouped,
-        # then general-purpose modes (code=60 / translate=70 / ppt=80) follow.
-        # The 10-unit gap leaves room for future modules to slot in.
-        if self.is_internal:
-            pro = _ensure_dict(toolbar_modules, "pro")
-            pro.setdefault("enabled", True)
-            # Legacy-order migration (2026-07-20 rearrange): pro's previous
-            # default was 30; the toolbar was reordered (app_builder→10,
-            # model_hub→20, model_builder→30) so pro moves to 40. Installs
-            # whose forge_config carries the previous default get a one-time
-            # bump; a deliberately-customised value won't be exactly 30 in
-            # normal usage. Mirrors the frontend LEGACY_ORDER_MIGRATION.
-            if pro.get("order") == 30:
-                pro["order"] = 40
-            pro.setdefault("order", 40)
-            pro.setdefault("mode", "pro")
-            pro.setdefault("i18n", "index.proMode")
-            pro.setdefault("icon", "pro")
-            # internal-only「GoMaster」mode button — same edition-gated
-            # injection pattern as the ``pro`` module. The frontend has no
-            # ``gomaster`` fallback default, so the button does not render on
-            # external builds (which lack this backend injection). The full
-            # module descriptor is shipped here (order/mode/i18n/icon) since
-            # the frontend's DEFAULT_TOOLBAR_MODULES has no entry for it.
-            # Order 50 places GoMaster right after Pro (40), still ahead of
-            # the general-purpose modes (code=60, translate=70, ppt=80).
-            gomaster = _ensure_dict(toolbar_modules, "gomaster")
-            gomaster.setdefault("enabled", True)
-            # Legacy-order migration (2026-07-20 rearrange): mirrors the
-            # pro=30→40 migration above. gomaster's previous default was 40;
-            # now 50 so it stays paired with pro.
-            if gomaster.get("order") == 40:
-                gomaster["order"] = 50
-            gomaster.setdefault("order", 50)
-            gomaster.setdefault("mode", "gomaster")
-            gomaster.setdefault("i18n", "index.gomasterMode")
-            gomaster.setdefault("icon", "gomaster")
-            # Which GoMaster link is active. The frontend reads this to (a) NOT
-            # route ``query::gomaster`` on chat send in "external" mode (external
-            # is a one-click optimize task, not a conversation → routing it would
-            # lock the session on an unbound hint), and (b) show the GoMaster
-            # intro empty-state. "external" (default) / "agent" / "both".
-            gomaster.setdefault("gomaster_mode", self.gomaster_mode)

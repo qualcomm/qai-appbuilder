@@ -214,9 +214,8 @@ def _wrap_ai_coding_handler(
 #: Tools that must NOT appear in the local-daemon ``<tools>`` XML section even
 #: though they live in the global ``TOOL_SCHEMAS`` table.
 #:
-#: ``web_search`` is a CLOUD-only, internal-only tool: its handler is dispatched
-#: by the Python chat backend (against the internal CEBot search provider) and
-#: is wired ONLY on internal editions behind ``settings.is_internal`` (see
+#: ``web_search`` is a CLOUD-only tool: its handler is dispatched by the Python
+#: chat backend against the multi-engine ``web`` search provider (see
 #: ``registry.build_default_tool_handlers`` + ``apps.api._web_search_bridge``).
 #: The XML section here feeds the ON-DEVICE GenieAPIService daemon's local
 #: small model, which has NO web_search implementation. Advertising web_search
@@ -263,7 +262,7 @@ def build_tools_xml_section() -> str:
     parts: list[str] = ["<tools>"]
     for tool_name in sorted(TOOL_SCHEMAS.keys()):
         if tool_name in _XML_EXCLUDED_TOOLS:
-            # Internal-only / cloud-only tool — never advertise to the local
+            # Cloud-only tool — never advertise to the local
             # on-device daemon model (no local implementation). See
             # ``_XML_EXCLUDED_TOOLS``.
             continue

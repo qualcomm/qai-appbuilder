@@ -107,10 +107,6 @@ const mcpServers = {
     sourceOAuthPending: "Browser authentication page opened — please sign in to continue loading this registry source.",
     envFieldsHint: "This server needs credentials.",
     headerFieldsHint: "This server needs credentials.",
-    headerLabels: {
-      cebotXUserId: "Qualcomm User Name (email prefix, e.g. johndoe)",
-    },
-    credentialDeferredHint: "Note: your user name will be validated on the first tool call — please make sure it is correct.",
     oauthHint: "Click Authenticate to open the Microsoft Entra login page. After you sign in, the Bearer token will be filled in automatically.",
     oauthButton: "Authenticate",
     oauthPending: "Waiting for login…",

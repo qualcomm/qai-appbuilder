@@ -11,8 +11,8 @@ CLI D3 2026-06-10 之前为独立 console-script ``qai-install-pack-deps``，
 也可在装机后手动重跑。等价于 V1
 ``setup_qairt_env.py --install-inference-deps`` 末尾自动触发的
 ``install_app_builder_deps()``，但 **去掉了 QAIRT / VS / venv_310 等
-model-builder 重型耦合**——本入口只做一件事：把四个 App Builder Pack
-（whisper-base / zipformer-zh / melotts-zh / ppocrv4）的 ``requirements.txt``
+model-builder 重型耦合**——本入口只做一件事：把 App Builder Pack
+（whisper-base / zipformer-zh / melotts-zh 等）的 ``requirements.txt``
 聚合、去重、装进当前 ARM64 venv。
 
 行为对齐 V1：

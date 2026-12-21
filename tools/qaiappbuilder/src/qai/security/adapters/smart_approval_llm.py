@@ -38,7 +38,6 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from qai.platform.qgenie_user_agent import apply_qgenie_user_agent
 from qai.security.application.ports import SmartApprovalDecision
 from qai.security.domain.value_objects import AceMask, Resource, Subject
 
@@ -265,15 +264,6 @@ class SmartApprovalLLMAdapter:
             headers = {"Content-Type": "application/json"}
             if self._api_key:
                 headers["Authorization"] = f"Bearer {self._api_key}"
-            # QGenie bills a request to one of two independent daily allowances
-            # from this header alone, so without it an approval check always
-            # lands in ``Api`` even while the user has switched to the other
-            # side. This adapter is configured with a fixed endpoint and has no
-            # per-model catalog entry to read, so it follows the default bucket
-            # (the same one the streaming path uses absent a stored preference).
-            # No-op for every non-QGenie endpoint. Ten output tokens per call,
-            # so the point is keeping the accounting whole, not the volume.
-            apply_qgenie_user_agent(headers, self._endpoint, None)
 
             url = f"{self._endpoint}/chat/completions"
             # Live read of the global SSL toggle (prior default preserved:

@@ -122,7 +122,7 @@ class QnnContext:
         *,
         runtime: str = "Htp",
         log_level: int = 1,
-        configured: bool = False,       # 保留向后兼容（ppocrv4 等仍传此参数），但已无实际作用
+        configured: bool = False,       # 保留向后兼容（部分 runner 仍传此参数），但已无实际作用
         input_data_type: str | None = None,
         output_data_type: str | None = None,
     ) -> "QnnContext":

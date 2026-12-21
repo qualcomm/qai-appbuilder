@@ -48,16 +48,6 @@ function buildInfoVersion(): string {
   return typeof info.version === "string" ? info.version.trim() : "";
 }
 
-// `edition` from <repo-root>/build_info.json, or "" when the file is absent.
-// A present but unreadable marker fails the build rather than silently
-// producing an internal bundle.
-function buildInfoEdition(): string {
-  const path = fileURLToPath(new URL("../build_info.json", import.meta.url));
-  if (!existsSync(path)) return "";
-  const info = JSON.parse(readFileSync(path, "utf-8")) as { edition?: unknown };
-  return typeof info.edition === "string" ? info.edition : "";
-}
-
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, fileURLToPath(new URL(".", import.meta.url)), [
     "VITE_",
@@ -73,69 +63,6 @@ export default defineConfig(({ mode }) => {
   const backendHttp = env.QAI_DEV_BACKEND_HTTP ?? `http://127.0.0.1:${devBackend}`;
   const backendWs = env.QAI_DEV_BACKEND_WS ?? `ws://127.0.0.1:${devBackend}`;
 
-  // -------------------------------------------------------------------------
-  // Edition split (build-time). QAI_EDITION selects which feature set is
-  // compiled into the bundle. The release pipeline (scripts/release/build.py)
-  // sets QAI_EDITION=external so internal-only feature code is dead-code-
-  // eliminated and physically absent from the external open-source bundle.
-  // Without the flag the edition comes from <repo-root>/build_info.json, the
-  // same marker the backend reads (settings.py `edition`), so Build.bat /
-  // setup.sh / the installer can never ship a bundle whose edition differs
-  // from the backend's. No marker (dev source tree) -> "internal".
-  //   - `__EDITION__` is substituted as a literal so `IS_INTERNAL` guards
-  //     collapse to `if (false)` on external builds → Rollup drops the
-  //     guarded dynamic import() and the internal chunk is never emitted.
-  //   - The external-only resolve aliases below map any residual internal
-  //     module specifier to an empty stub so a physically-removed internal
-  //     source tree still resolves and nothing internal can leak into the
-  //     external bundle (defence-in-depth).
-  // -------------------------------------------------------------------------
-  const requestedEdition = (env.QAI_EDITION || buildInfoEdition()).toLowerCase();
-  const edition = requestedEdition === "external" ? "external" : "internal";
-  const isExternal = edition === "external";
-  const emptyModule = fileURLToPath(
-    new URL("./src/edition-stubs/empty.ts", import.meta.url),
-  );
-  const emptyComponent = fileURLToPath(
-    new URL("./src/edition-stubs/EmptyComponent.vue", import.meta.url),
-  );
-  const internalAliases = isExternal
-    ? [
-        // Any internal-only .vue component → empty render component.
-        {
-          find: /^@\/components\/gomaster\/.*\.vue$/,
-          replacement: emptyComponent,
-        },
-        {
-          find: "@/components/chat/ProSettingsDialog.vue",
-          replacement: emptyComponent,
-        },
-        {
-          find: "@/components/chat/toolbar-modes/ModeFramePro.vue",
-          replacement: emptyComponent,
-        },
-        {
-          find: "@/components/chat/toolbar-modes/ModeFrameGomaster.vue",
-          replacement: emptyComponent,
-        },
-        // Internal-only MB Pro welcome screen → empty render component. Its
-        // only render site (ChatMessageList) is IS_INTERNAL-guarded, so this
-        // alias is defence-in-depth for any residual specifier.
-        {
-          find: "@/components/chat/ProEmptyState.vue",
-          replacement: emptyComponent,
-        },
-        // Internal-only composables / modules → inert module stub.
-        { find: "@/composables/useGomasterConnection", replacement: emptyModule },
-        { find: "@/composables/useGomasterOptimize", replacement: emptyModule },
-        { find: "@/composables/useProConnection", replacement: emptyModule },
-        // MB Pro LDAP access-gate composable (imported only by the internal-only
-        // ProEmptyState.vue + the excluded ModeFramePro.vue). Stubbed so an
-        // external tree with the source physically removed still resolves.
-        { find: "@/composables/useMbProAccessGate", replacement: emptyModule },
-      ]
-    : [];
-
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
     base: "/",
@@ -148,17 +75,12 @@ export default defineConfig(({ mode }) => {
 
     define: {
       __APP_VERSION__: JSON.stringify(buildInfoVersion() || (pkg.version as string)),
-      __EDITION__: JSON.stringify(edition),
     },
 
     plugins: [vue()],
 
     resolve: {
-      // Alias array form: internal-only entries first (most specific), then
-      // the generic "@" prefix. External builds redirect internal specifiers
-      // to inert stubs; internal builds get an empty internal-alias list.
       alias: [
-        ...internalAliases,
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
       ],
     },

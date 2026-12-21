@@ -37,7 +37,3 @@ interface ImportMeta {
 /** Injected at build time by vite.config.ts `define` from package.json version. */
 declare const __APP_VERSION__: string;
 
-/** Injected at build time by vite.config.ts `define`. Either "internal"
- *  (dev / full feature set) or "external" (packaged open-source release with
- *  internal-only features physically removed). */
-declare const __EDITION__: string;

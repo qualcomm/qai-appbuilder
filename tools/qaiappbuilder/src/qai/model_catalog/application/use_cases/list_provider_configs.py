@@ -92,8 +92,7 @@ class ListProviderConfigsUseCase:
     a boolean ``has_api_key`` flag computed from
     ``secret_store.exists(_PROVIDER_SECRET_SERVICE, provider_id)`` — the value
     itself is NEVER surfaced. The UI uses this to prompt for a key when a
-    provider ships models but has no credential yet (the internal-edition
-    qgenie first-launch flow). Without a store, the flag is omitted (the
+    provider ships models but has no credential yet. Without a store, the flag is omitted (the
     field type is optional on the client) and behaviour is unchanged.
 
     Every config additionally carries an ``auth_mode`` field stating HOW the

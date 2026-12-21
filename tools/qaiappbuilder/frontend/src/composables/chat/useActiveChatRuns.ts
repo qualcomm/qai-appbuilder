@@ -143,16 +143,9 @@ export function useActiveChatRuns(open: Ref<boolean>) {
     }
   }
 
-  // A ``query::*`` model id (CEBot / MB Pro) is a TRANSIENT routing hint the
-  // turn ran under, NOT a durable tab model the user picked from the dropdown.
-  // When adopting an active run into a new tab we must NOT seed ``tab.modelId``
-  // with it — otherwise the model-selector button shows e.g. "mb_pro" and the
-  // next ordinary turn gets mis-routed to the query-service adapter. Drop it so
-  // the tab falls back to the normal model auto-selection (the run still streams
-  // correctly because its transport/model_hint live on the run, not the tab).
   function durableModelId(modelId: string | null): string | undefined {
     if (modelId === null || modelId === "") return undefined;
-    return modelId.startsWith("query::") ? undefined : modelId;
+    return modelId;
   }
 
   async function openRun(run: ActiveRunView): Promise<void> {

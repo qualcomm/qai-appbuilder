@@ -61,19 +61,9 @@ const cloudModels = {
     desc: "Cloud models are already pre-configured for you. Just enter your API Key to start using them.",
     cta: "Set API Key",
   },
-  apiKeyDialog: {
-    title: "Set API Key",
-    subtitle: "This key applies to all pre-configured cloud models.",
-    placeholder: "Enter your API Key",
-    save: "Save",
-    cancel: "Cancel",
-    saveSuccess: "API Key saved",
-    saveError: "Failed to save API Key",
-  },
   apiKeyError: {
     // Friendly replacement for the raw provider_api_key_missing / 401 error.
     message: "This cloud model needs an API Key before you can use it.",
-    setKeyCta: "Set API Key", // internal edition button
     goToSettingsCta: "Cloud Model Settings", // external edition button
   },
   pinProvider: "Pin this Provider",

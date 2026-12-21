@@ -53,7 +53,7 @@ import platform
 import re
 import sys
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Mapping
+from collections.abc import AsyncIterator, Awaitable
 from pathlib import Path
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -145,7 +145,6 @@ from qai.chat.application.use_cases._agentic_kernel import (
     build_cancelled_tool_message as _build_cancelled_tool_message,
     build_tool_reply_blocks as _kernel_tool_reply_blocks,
     estimate_wire_tokens as _estimate_wire_tokens,
-    is_self_contained_agent_hint as _is_self_contained_agent,
     overflow_recovery_target_ratio as _overflow_recovery_target_ratio,
     tool_result_already_truncated as _kernel_tool_already_truncated,
     tool_result_slice_start as _kernel_tool_slice_start,
@@ -474,19 +473,6 @@ def _stamp_round(frame: StreamFrame, round_index: int) -> StreamFrame:
     if frame.frame_type in _ROUND_STAMPED_FRAME_TYPES:
         return frame.with_round_index(round_index)
     return frame
-
-
-def _read_round_index(payload: Mapping[str, Any]) -> int | None:
-    """Return the integer ``round_index`` from a frame payload, or ``None``.
-
-    Mirrors the frontend ``readRoundIndex`` (``frameHandlers.ts``): the value
-    is the snake_case ``round_index`` key the adapter / use case stamp. Guards
-    against ``bool`` (a stray ``True`` is not a valid round index).
-    """
-    ri = payload.get("round_index")
-    if isinstance(ri, int) and not isinstance(ri, bool):
-        return ri
-    return None
 
 
 def _stamp_request_id(
@@ -863,12 +849,9 @@ def _defers_length_notice(model_hint: str | None) -> bool:
     True for ordinary cloud turns (the only ones whose transport honours
     ``__defer_length_notice__`` and whose truncation the main agent
     auto-continues). False for local on-device models (never "exhaust"
-    continuation, adapter keeps its notice) and self-contained ``query::``
-    agents (own adapter, own notices).
+    continuation, adapter keeps its notice).
     """
-    return not _is_local_model_hint(model_hint) and not _is_self_contained_agent(
-        model_hint
-    )
+    return not _is_local_model_hint(model_hint)
 
 
 def _is_local_model_hint(model_hint: str | None) -> bool:
@@ -1615,19 +1598,6 @@ class _TurnBodyState:
     tc_frames: list[StreamFrame]
     tr_frames: list[StreamFrame]
     sub_agent_blocks: dict[Any, dict[str, Any]]
-    #: Per-round answer text for a SELF-CONTAINED agent (``query::*`` — MB Pro).
-    #: Such an agent interleaves text and tool cards freely; the adapter stamps
-    #: a distinct ``round_index`` on each contiguous text run and each tool, and
-    #: the live frontend renders one message per round in arrival order. To make
-    #: a RELOAD match that live order, we capture each CHUNK's text under its
-    #: ``round_index`` here so ``build_tool_call_message`` can (a) use a tool
-    #: round's own text as that round's lead-in and (b) emit the text-only rounds
-    #: (text that streamed between / after tools) as their own assistant messages
-    #: at the right position — instead of lumping ALL text into one final message
-    #: that reloads AFTER every tool card (the reported "text all at the end"
-    #: bug). Empty for ordinary cloud/local turns (their text has no per-round
-    #: key and flows through ``assistant_text_parts`` exactly as before).
-    chunk_text_by_round: dict[int, list[str]] = field(default_factory=dict)
     #: Per-round prompt-snapshot ids — ``round_index → request_id`` (V1
     #: parity: each agentic LLM round persists its OWN snapshot of the
     #: exact messages sent that round and the messages it produced carry
@@ -3277,16 +3247,6 @@ class StreamChatUseCase:
         # stops iteration promptly when ``handle`` fires so the abort tail can
         # release the tab. The per-frame ``handle.is_set()`` check below still
         # covers a Stop that lands between two delivered frames.
-        # A self-contained agent (``query::*`` — MB Pro / CEBot) owns its OWN
-        # round structure: the adapter already stamped each frame's
-        # ``round_index`` (it is the round authority for that link, bypassing
-        # this use case's agentic loop). For such turns we must PRESERVE the
-        # adapter's ``round_index`` on forward rather than force round 0, or the
-        # frontend collapses every frame into one round (all answer text piles
-        # into a single bubble instead of interleaving with the per-round tool
-        # cards). For ordinary cloud/local turns this is False and round 0 is
-        # stamped exactly as before.
-        _self_contained = _is_self_contained_agent(request.model_hint)
         state.round0_started_ms = turn_started_ms
         async for frame in self._abortable_frames(stream_frames, handle):
             if handle.is_set():
@@ -3345,7 +3305,6 @@ class StreamChatUseCase:
                 # nothing to replace it.
                 if (
                     allow_round0_truncation_retry
-                    and not _self_contained
                     and not state.tc_frames
                     and _is_length_truncation(frame.payload)
                 ):
@@ -3450,22 +3409,7 @@ class StreamChatUseCase:
                         # chunk. Persisted in meta.perf so a reload re-shows
                         # the latency metric.
                         state.ttft_ms = _now_ms(self._clock) - turn_started_ms
-                    if _self_contained:
-                        # Self-contained agent: capture text under its round so
-                        # the reload rebuild (``build_tool_call_message``) can
-                        # interleave it with the tool rounds in arrival order
-                        # (mirrors the live per-round frontend rendering). Only
-                        # the TRAILING text round (after the last tool) also
-                        # flows through ``assistant_text_parts`` → the final
-                        # assistant message, exactly like a normal turn's answer.
-                        ri = _read_round_index(frame.payload)
-                        if ri is not None:
-                            state.chunk_text_by_round.setdefault(ri, []).append(
-                                text
-                            )
-                        state.assistant_text_parts.append(text)
-                    else:
-                        state.assistant_text_parts.append(text)
+                    state.assistant_text_parts.append(text)
             elif frame.frame_type is StreamFrameType.END:
                 # Capture token usage off the terminal frame so the
                 # finalised assistant Message can persist it (P1-4).
@@ -3538,24 +3482,7 @@ class StreamChatUseCase:
                 # re-renders the sub-agent fold blocks.
                 _accumulate_sub_agent_block(state.sub_agent_blocks, frame)
             elif frame.frame_type is StreamFrameType.TOOL_CALL:
-                if _self_contained:
-                    # Self-contained agent (``query::*`` — MB Pro / CEBot): this
-                    # TOOL_CALL is a DISPLAY card for a tool the agent already
-                    # ran server-side (decision §2.8), NOT a request for the host
-                    # to execute a tool and re-prompt. Do NOT enter the local
-                    # follow-up loop and do NOT dispatch the tool locally — just
-                    # collect it for persistence (preserving the adapter's
-                    # ``round_index``) and let it fall through to the forward
-                    # below. The agent streams its own ``tool_result`` cards + a
-                    # terminal END, so the turn closes via the adapter's END (the
-                    # main drain keeps iterating until that END exhausts the
-                    # stream). Engaging the follow-up loop here re-ran the agent's
-                    # tools locally + re-opened an LLM round that re-sent the
-                    # prompt to the agent, so the turn never reached END and the
-                    # UI stayed stuck "busy" after the agent had actually
-                    # finished.
-                    state.tc_frames.append(frame)
-                elif self._is_followup_loop_enabled():
+                if self._is_followup_loop_enabled():
                     async for fr in self._handle_initial_tool_call(
                         initial_tool_call=frame,
                         stream_frames=stream_frames,
@@ -3581,36 +3508,15 @@ class StreamChatUseCase:
                         conversation_id=conv.id,
                         frame=frame,
                     )
-            elif (
-                _self_contained
-                and frame.frame_type is StreamFrameType.TOOL_RESULT
-            ):
-                # Self-contained agent's tool RESULT card. Ordinary cloud/local
-                # turns never see a TOOL_RESULT in this initial drain (the host
-                # produces results itself inside the follow-up loop), but a
-                # self-contained agent streams call+result inline. Collect it
-                # (preserving the adapter's ``round_index``) so the per-round
-                # tool cards persist + re-render on reload, then forward below.
-                state.tr_frames.append(frame)
             # Initial LLM call = agentic round 0: stamp its CHUNK /
             # TOOL_CALL frames so the frontend groups them under round 0
             # with zero inference (END / SUBAGENT_* etc. pass through).
             # Also stamp round 0's prompt-snapshot id (saved by
             # ``_open_initial_stream`` before the first frame) so live tool
             # cards / chunks bind to round 0's own snapshot.
-            #
-            # Self-contained agents are the round authority themselves (the
-            # adapter already stamped ``round_index``): forward their frames
-            # UNCHANGED so the per-round interleaving the adapter computed is
-            # preserved (forcing round 0 here would collapse the whole turn into
-            # one bubble). They also have no per-round host prompt snapshot, so
-            # ``request_id`` stamping is skipped.
-            if _self_contained:
-                yield frame
-            else:
-                yield _stamp_request_id(
-                    _stamp_round(frame, 0), state.round_request_ids.get(0),
-                )
+            yield _stamp_request_id(
+                _stamp_round(frame, 0), state.round_request_ids.get(0),
+            )
 
         # ── State-Truth-First reconciliation (zero-frame / blocked-wait Stop) ─
         # ``_abortable_frames`` stops iteration as soon as the handle fires —
@@ -4574,15 +4480,7 @@ class StreamChatUseCase:
         #      builder's internal ``if not tool_mode`` guard — so the rule is
         #      explicit and robust to future builder changes.)
         #
-        #  (2) Self-contained query-service agents (``query::*`` — CEBot,
-        #      MB Pro) bring their own prompt/routing and do NOT consume the V2
-        #      SystemPromptBuilder output, so keyword auto-detection is
-        #      meaningless and merely mis-fires (e.g. a CEBot question
-        #      "大语言模型如何量化？" matches 模型…量化 → spurious
-        #      tool_mode_changed → UI yanked into 模型构建器). Consistent with
-        #      the ``_self_contained`` gate at the agentic-loop level.
-        #
-        #  (3) The user selected a user-extension mode (Composer "Extension" menu;
+        #  (2) The user selected a user-extension mode (Composer "Extension" menu;
         #      sent as ``active_extensions`` with an empty ``tool_mode``). That is a
         #      mode the user chose too, exclusive with the built-in ones, so it is
         #      authoritative as well: e.g. in Qualcomm Skill Manager, asking about "QAIRT
@@ -4592,11 +4490,7 @@ class StreamChatUseCase:
         # Ordinary cloud/local chat with NO active mode is unaffected —
         # auto-detect still runs and can flip the toolbar exactly as before.
         _extension_mode_selected = bool((request.extra or {}).get("active_extensions"))
-        if (
-            requested_tool_mode
-            or _extension_mode_selected
-            or _is_self_contained_agent(request.model_hint)
-        ):
+        if requested_tool_mode or _extension_mode_selected:
             effective_mode = requested_tool_mode
         else:
             effective_mode = self._detect_effective_mode(
@@ -5660,26 +5554,12 @@ class StreamChatUseCase:
         _baseline = state.turn_persist_baseline
         if _baseline >= 0 and len(conv.messages) > _baseline:
             del conv.messages[_baseline:]
-        # Self-contained agent (``query::*`` — MB Pro): the answer text arrived
-        # as per-round CHUNK frames interleaved with the tool rounds. Hand the
-        # per-round text to the builder so each round message carries ITS round's
-        # text (matching the live order on reload), and keep only the TRAILING
-        # text (after the last tool round) for the final assistant message. For
-        # ordinary turns ``chunk_text_by_round`` is empty → ``text_by_round`` is
-        # ``None`` and ``joined`` is the whole answer, exactly as before.
-        _text_by_round: dict[int, str] | None = None
-        if state.chunk_text_by_round:
-            _text_by_round = {
-                ri: "".join(parts)
-                for ri, parts in state.chunk_text_by_round.items()
-            }
         tool_call_msg = self._build_tool_call_message(
             now=now,
             user_msg=user_msg,
             conv=conv,
             tc_frames=state.tc_frames,
             tr_frames=state.tr_frames,
-            text_by_round=_text_by_round,
             ids_by_round=state.round_message_ids,
         )
 
@@ -5689,25 +5569,7 @@ class StreamChatUseCase:
         )
 
         assistant_msg: Message | None = None
-        if _text_by_round is not None and state.tc_frames:
-            # Self-contained agent WITH tool rounds: the inter-tool text is now
-            # carried by the per-round messages built above; the final assistant
-            # message holds ONLY the trailing text (rounds after the last tool).
-            _last_tool_ri = max(
-                (
-                    ri
-                    for f in state.tc_frames
-                    if (ri := _read_round_index(f.payload)) is not None
-                ),
-                default=-1,
-            )
-            joined = "".join(
-                txt
-                for ri, txt in sorted(_text_by_round.items())
-                if ri > _last_tool_ri
-            )
-        else:
-            joined = "".join(state.assistant_text_parts)
+        joined = "".join(state.assistant_text_parts)
         if joined:
             fin = _TurnTailOutcome(
                 frame_count=state.frame_count, synth_seq=state.synth_seq,
@@ -6596,16 +6458,13 @@ class StreamChatUseCase:
         conv: Any,
         tc_frames: list[StreamFrame],
         tr_frames: list[StreamFrame],
-        text_by_round: dict[int, str] | None = None,
         ids_by_round: dict[int, str] | None = None,
     ) -> Message | None:
         """Persist the agentic-loop tool calls as one ASSISTANT message.
 
         Thin wrapper over
         :func:`_streaming_helpers.build_tool_call_message` — forwards
-        ``self._ids`` explicitly.  ``text_by_round`` (self-contained
-        agent) interleaves per-round text with tool rounds so a reload
-        matches the live order.  ``ids_by_round`` (§concurrent-writer
+        ``self._ids`` explicitly.  ``ids_by_round`` (§concurrent-writer
         refactor 2026-08-07) is the shared cache of stable round
         message ids used across incremental persists so the SAME row
         in ``chat_message`` is updated on each rebuild, instead of
@@ -6619,7 +6478,6 @@ class StreamChatUseCase:
             conv=conv,
             tc_frames=tc_frames,
             tr_frames=tr_frames,
-            text_by_round=text_by_round,
             ids_by_round=ids_by_round,
         )
 
@@ -9253,8 +9111,8 @@ class StreamChatUseCase:
         # gets them attached below.
         _messages_preset = "messages" in extra
         self._assemble_multimodal_messages(extra=extra, history=history)
-        # History images this model already accepted (empty for local /
-        # self-contained models or when replay is disabled). Non-empty forces
+        # History images this model already accepted (empty for local
+        # models or when replay is disabled). Non-empty forces
         # the explicit ``extra["messages"]`` wire below: the adapter's flat
         # ``request.history`` fallback can only send plain text.
         _replay_refs = (
@@ -9411,9 +9269,9 @@ class StreamChatUseCase:
         # reply (round 0: ``_drain_main_stream``; later rounds:
         # ``_on_round_end``), so ask the transport NOT to inject the
         # "generation truncated" notice into the answer; it is shown here only
-        # when the continuation budget is exhausted. Local on-device models and
-        # self-contained agents never exhaust / use this path, so they keep the
-        # adapter-emitted notice. Other ``llm.stream`` callers do not set it.
+        # when the continuation budget is exhausted. Local on-device models never
+        # exhaust / use this path, so they keep the adapter-emitted notice.
+        # Other ``llm.stream`` callers do not set it.
         if _defers_length_notice(request.model_hint):
             extra["__defer_length_notice__"] = True
 
@@ -9612,19 +9470,14 @@ class StreamChatUseCase:
         """Past image refs eligible for re-sending to this turn's model.
 
         Empty when replay is disabled, no image store is wired, or the model
-        is local (on-device vision support / decoder formats differ) or a
-        self-contained ``query::`` agent (own adapter, ignores the wire).
+        is local (on-device vision support / decoder formats differ).
         Otherwise the refs whose answering assistant message was produced by
         this SAME model (see :func:`collect_replayable_image_refs`).
         """
         if _HISTORY_IMAGE_REPLAY_MAX_IMAGES <= 0 or self._image_upload_store is None:
             return frozenset()
         model = request.model_hint
-        if (
-            not model
-            or _is_local_model_hint(model)
-            or _is_self_contained_agent(model)
-        ):
+        if not model or _is_local_model_hint(model):
             return frozenset()
         return _collect_replayable_image_refs(history, model_id=model)
 

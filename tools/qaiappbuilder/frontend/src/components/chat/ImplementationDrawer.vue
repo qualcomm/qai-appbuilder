@@ -8,7 +8,7 @@
  * ImplementationDrawer — right-side drawer hosting the full implementation
  * plan management UI. Replaces the old inline ImplementationPanel.
  *
- * Pattern: Teleport-to-body overlay (same as GomasterOptimizeDrawer).
+ * Pattern: Teleport-to-body overlay.
  * Non-modal while implementing (pointer-events pass through to chat).
  *
  * Contains:

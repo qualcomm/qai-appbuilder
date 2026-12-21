@@ -58,7 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Run the canonical QAI install pipeline: "
             "compile_factory -> data_dir -> seed_defaults -> "
-            "secret_bootstrap -> edition_secrets. Idempotent; safe to re-run."
+            "secret_bootstrap. Idempotent; safe to re-run."
         ),
     )
     parser.add_argument(
@@ -188,30 +188,6 @@ def _resolve_secret_backend(name: str, data_root: Path):
     return build_secret_store(data_paths=data_paths, prefer=name)
 
 
-def _resolve_is_internal(data_root: Path) -> bool:
-    """Resolve the runtime edition (internal vs external) for install.
-
-    Uses the app's standard edition resolution path
-    (``load_settings(repo_root=...)`` reads ``<repo_root>/build_info.json``
-    with NO environment variable). The repo/artifact root in the install
-    context is ``data_root.parent`` (CLI convention ``--data-root
-    <repo_root>/data``; release smoke uses ``<output_dir>/_smoke_data`` whose
-    parent is the artifact root carrying the external ``build_info.json``).
-
-    Degrades to ``True`` (internal / full feature set) on any failure — same
-    default as ``Settings.edition`` for the dev source tree. This gates the
-    internal-only ``edition_secrets`` stage so an external artifact never
-    provisions internal factory credentials.
-    """
-    try:
-        from qai.platform.config.settings import load_settings
-
-        repo_root = data_root.resolve().parent
-        return bool(load_settings(repo_root=repo_root).is_internal)
-    except Exception:  # noqa: BLE001 — never let edition resolution abort install
-        return True
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -254,16 +230,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 4
 
-    # Resolve the runtime edition (internal vs external) the same way the
-    # app does: ``load_settings(repo_root=...)`` reads <repo_root>/build_info.json
-    # (NO env var). In the install context the repo/artifact root is the parent
-    # of --data-root (CLI convention: --data-root <repo_root>/data; the release
-    # smoke uses <output_dir>/_smoke_data whose parent is the artifact root that
-    # holds the external build_info.json). Falls back to internal on any failure
-    # (mirrors Settings.edition default for the dev source tree). Used to gate
-    # the internal-only edition_secrets stage.
-    is_internal = _resolve_is_internal(args.data_root)
-
     try:
         result = run(
             mode=mode,
@@ -275,7 +241,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             secret_backend=secret_backend,
             timestamp=args.timestamp,
             skip_stages=skip_stages,
-            is_internal=is_internal,
         )
     except OSError as exc:
         traceback.print_exc()

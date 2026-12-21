@@ -8,9 +8,9 @@
  * OcrLayoutViewer — OCR output visualization (PP-OCRv4, V1 `OcrLayoutViewer.js`
  * behavior parity).
  *
- * V2 reimplementation in TS/Composition API of V1's JS viewer. The runner
- * output schema (factory/chat_features/app-builder/models/ppocrv4/manifest.json
- * `outputSchema.jsonSchema`) is the field source of truth:
+ * V2 reimplementation in TS/Composition API of V1's JS viewer. The OCR runner
+ * output schema (the pack manifest's `outputSchema.jsonSchema`) is the field
+ * source of truth:
  *
  *   lines[].box      — quadrilateral [x1,y1,x2,y2,x3,y3,x4,y4] in PIXEL coords
  *                      (vertices TL→TR→BR→BL), NOT a normalized [x,y,w,h] rect.

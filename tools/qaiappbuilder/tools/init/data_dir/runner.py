@@ -83,9 +83,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset({
     # Listing it made this stage report "missing tables after migration", and
     # because the install pipeline short-circuits on a failed stage
     # (``runner.py``: ``if mode == "apply" and not ok: return result``), the
-    # THREE stages after it never ran. The user-visible symptom was a fresh
-    # Setup leaving the model picker empty: seeding the internal edition's
-    # cloud-provider catalog is ``edition_secrets``, the LAST stage.
+    # stages after it never ran.
     # 005_create_channels_schema.sql
     "channels_instance",
     "channels_message",

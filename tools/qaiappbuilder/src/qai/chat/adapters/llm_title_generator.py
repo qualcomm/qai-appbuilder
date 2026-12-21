@@ -43,7 +43,6 @@ from qai.chat.application.ports import (
     TitleGenerationRequest,
     TitleGeneratorPort,
 )
-from qai.platform.qgenie_user_agent import apply_qgenie_user_agent
 from qai.platform.logging import get_logger
 from qai.platform.logging.llm_request_log import log_llm_request as _log_llm_request
 
@@ -266,10 +265,8 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
     ) -> tuple[str | None, str | None, str, dict[str, object] | None]:
         """Pick (base_url, api_key, model, params) for this title request.
 
-        ``params`` is the resolved model's catalog ``params`` dict, carried
-        out so the caller can set the QGenie metering ``User-Agent`` — a title
-        request must be billed to the same quota bucket as the conversation
-        it titles, not silently to the other one.
+        ``params`` is the resolved model's catalog ``params`` dict (currently
+        unused by the caller).
 
         Prefers the provider-aware resolver, routing the title request to
         the SAME cloud model the conversation is using (``request.model_id``)
@@ -349,7 +346,7 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
         self,
         request: TitleGenerationRequest,
     ) -> str | None:
-        base_url, api_key, model_name, model_params = (
+        base_url, api_key, model_name, _model_params = (
             await self._resolve_endpoint(request)
         )
         if not base_url:
@@ -364,13 +361,6 @@ class HttpLLMTitleGenerator(TitleGeneratorPort):
         }
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        # QGenie bills a request to one of two independent daily allowances
-        # based on this header alone. Without it a title request lands in the
-        # ``Api`` bucket regardless of which one the user chose, so the gauge
-        # would show ``IDE/CLI`` in use while part of the spend accrued to the
-        # other side — and the switch decision would rest on incomplete
-        # numbers. A no-op for every non-QGenie endpoint.
-        apply_qgenie_user_agent(headers, base_url, model_params)
         prompt = _TITLE_PROMPT_TEMPLATE.format(user_message=request.user_message)
         base_payload = {
             "model": model_name,

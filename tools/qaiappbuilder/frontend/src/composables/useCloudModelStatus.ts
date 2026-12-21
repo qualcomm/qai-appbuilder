@@ -8,17 +8,15 @@
  * whether a configured cloud provider is still missing its API key.
  *
  * V2 enhancement (edition-dual-form-design.md §6.4 — "无云端模型空状态引导"):
- * the external edition ships with NO cloud provider, and an internal user
- * may also simply not have configured one. When the initial chat surface
+ * the app ships with NO cloud provider pre-configured, so a user may simply
+ * not have configured one yet. When the initial chat surface
  * detects that there is no usable cloud model, it surfaces a (non-blocking)
  * onboarding hint guiding the user to Settings → Cloud Models.
  *
- * Internal-edition enhancement: the internal edition ships the "qgenie"
- * cloud provider PRE-CONFIGURED with a model list but NO API key. In that
- * case cloud models DO exist, but they are unusable until the user sets a
- * key. We surface a second (also non-blocking) prompt — `showApiKeyPrompt`
- * — that opens an in-place "set API key" dialog rather than routing to
- * Settings. Detection is edition-AGNOSTIC: it only asks "does a provider
+ * When a provider has models but NO API key, cloud models DO exist but are
+ * unusable until the user sets a key. We surface a second (also
+ * non-blocking) prompt — `showApiKeyPrompt` — that routes to Settings.
+ * Detection only asks "does a provider
  * that has models still report `has_api_key === false`?" (presence-only
  * boolean from `GET /api/model-catalog/providers`, never the secret).
  *
@@ -44,7 +42,6 @@
 import { ref, computed, type Ref, type ComputedRef } from "vue";
 import { fetchCloudModels, fetchCloudProviders } from "@/api/cloudModels";
 import type { CloudProviderMeta } from "@/types/cloudModels";
-import { useServiceStore } from "@/stores/service";
 
 /**
  * Whether `meta` describes a provider that authenticates WITHOUT a stored key.
@@ -88,15 +85,6 @@ const providerNeedingKeyConfigRef = ref<Record<string, unknown> | null>(null);
  */
 const providersMissingKeyIds = ref<Set<string>>(new Set());
 const providerConfigById = ref<Record<string, Record<string, unknown>>>({});
-
-/**
- * Visibility of the shared in-place "set API key" dialog. Lifted onto the
- * module singleton (rather than a component-local ref) so ALL three entry
- * points — the composer pre-send interception (`useChatTurnSubmit`), the
- * chat error bubble, and the welcome-screen prompt card — open the SAME
- * dialog instance hosted in `ChatMessageList.vue`.
- */
-const dialogVisible = ref(false);
 
 /**
  * Programmatic "navigate to Settings → Cloud Models" callback, registered
@@ -219,26 +207,14 @@ export interface CloudModelStatus {
    */
   showApiKeyPrompt: ComputedRef<boolean>;
   /**
-   * Visibility of the shared in-place "set API key" dialog (hosted in
-   * `ChatMessageList.vue`). Bound via `v-model:visible`. Opened only by
-   * `openApiKeyFlow()` / `openApiKeyFlowForProvider()` on the internal
-   * edition.
-   */
-  dialogVisible: Ref<boolean>;
-  /**
    * True when the given provider currently has models but is missing its
    * API key (per the last fetch). Used by the pre-send interception to check
    * the SPECIFIC provider of the target tab's model, not just the first one.
    */
   providerMissingKey: (providerId: string) => boolean;
   /**
-   * The SINGLE edition-aware entry point shared by all three surfaces
-   * (composer pre-send, chat error bubble, welcome card):
-   *   - internal edition (`service.isInternal === true`) → open the in-place
-   *     dialog (`dialogVisible = true`);
-   *   - otherwise (external OR unknown) → navigate to Settings → Cloud Models.
-   * Unknown edition is treated conservatively as "not internal" so we never
-   * open a key dialog for a provider that does not exist on external.
+   * The SINGLE entry point shared by all three surfaces (composer pre-send,
+   * chat error bubble, welcome card): navigate to Settings → Cloud Models.
    */
   openApiKeyFlow: () => void;
   /**
@@ -274,25 +250,15 @@ export function useCloudModelStatus(): CloudModelStatus {
    * bubble, and welcome card all behave identically.
    */
   function openApiKeyFlow(): void {
-    const service = useServiceStore();
-    if (service.isInternal === true) {
-      // Internal edition: the cloud provider is pre-configured — just set the
-      // key in place.
-      dialogVisible.value = true;
-    } else {
-      // External OR unknown edition: the user must add a provider first, so
-      // guide them to Settings → Cloud Models instead of opening a dialog for
-      // a provider that may not exist. Falls back to a no-op if the navigator
-      // has not been registered yet (App.vue registers it at mount).
-      cloudModelSettingsNavigator?.();
-    }
+    // Guide the user to Settings → Cloud Models to add / fix the provider key.
+    // Falls back to a no-op if the navigator has not been registered yet
+    // (App.vue registers it at mount).
+    cloudModelSettingsNavigator?.();
   }
 
   function openApiKeyFlowForProvider(providerId: string): void {
-    // Seed the dialog refs at the specific provider that triggered the flow
-    // so an internal-edition save PUTs the key for the RIGHT provider. Only
-    // repoint when we actually have that provider's cached config; otherwise
-    // leave the existing (first-missing) refs untouched.
+    // Point the "needs key" refs at the specific provider that triggered the
+    // flow when we have its cached config; otherwise leave them untouched.
     const cfg = providerConfigById.value[providerId];
     if (cfg !== undefined) {
       providerNeedingKeyId.value = providerId;
@@ -334,7 +300,6 @@ export function useCloudModelStatus(): CloudModelStatus {
     providerNeedingKey: providerNeedingKeyId,
     providerNeedingKeyConfig: providerNeedingKeyConfigRef,
     showApiKeyPrompt,
-    dialogVisible,
     providerMissingKey,
     openApiKeyFlow,
     openApiKeyFlowForProvider,

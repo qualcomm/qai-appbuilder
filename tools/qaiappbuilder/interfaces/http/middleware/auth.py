@@ -81,7 +81,6 @@ __all__ = [
     "clear_last_login_name",
     "last_login_display_name",
     "record_login_user",
-    "register_login_callback",
 ]
 
 logger = get_logger("qai.auth")
@@ -89,8 +88,8 @@ logger = get_logger("qai.auth")
 
 # ── last-known login name (process-level) ──────────────────────────────────
 # Single-user desktop deployment: the login gate binds ``request.state.user``
-# per request, but background jobs (e.g. the usage reporter — a scheduled
-# task with NO request context) have no request to read it from. This holder
+# per request, but background jobs (with NO request context) have no request
+# to read it from. This holder
 # is the ONE process-wide truth source for "the most recent logged-in user
 # name", written on every authenticated request AND at login (``/callback``),
 # cleared on logout. Non-request consumers read it via :func:`last_login_name`.
@@ -100,41 +99,16 @@ logger = get_logger("qai.auth")
 # the module-global against concurrent request writes.
 _last_login_lock = threading.Lock()
 _last_login_name: str = ""
-#: Best-effort "a login just happened" observers. The lifecycle registers the
-#: usage recorder enqueue callback so the event is delivered by its worker,
-#: rather than waiting for the next periodic heartbeat. Fired AFTER the name is
-#: recorded, OUTSIDE the lock, each guarded so one bad observer cannot break
-#: login.
-_login_callbacks: "list[Callable[[str], None]]" = []
-
-
-def register_login_callback(fn: "Callable[[str], None]") -> None:
-    """Register a ``fn(username)`` invoked right after a successful login."""
-    _login_callbacks.append(fn)
 
 
 def set_last_login_name(name: str) -> None:
-    """Record the most recent login and notify transition observers.
-
-    This runs on every authenticated request, so observers fire only on a name
-    transition and must remain cheap, idempotent enqueue operations.
-    """
+    """Record the most recent login (runs on every authenticated request)."""
     trimmed = (name or "").strip().split("@")[0]
     if not trimmed:
         return
     global _last_login_name
     with _last_login_lock:
-        changed = trimmed != _last_login_name
         _last_login_name = trimmed
-    # Only nudge observers on an ACTUAL login transition (name changed), so a
-    # steady stream of authenticated requests from the same user does not fire
-    # a usage report on every call — only the first sighting / a user switch.
-    if changed:
-        for fn in list(_login_callbacks):
-            try:
-                fn(trimmed)
-            except Exception:  # noqa: BLE001 — observer must never break login
-                logger.warning("auth.login_callback_failed", exc_info=True)
 
 
 def last_login_name() -> str:
@@ -242,8 +216,6 @@ def public_user(claims: dict[str, Any]) -> dict[str, Any]:
         "display_name": display_name,
         "sub": str(claims.get("sub") or ""),
         "auth_source": str(claims.get("auth_source") or "okta_oidc"),
-        "is_mb_pro_authorized": bool(claims.get("is_mb_pro_authorized", False)),
-        "mb_pro_access_check_failed": bool(claims.get("mb_pro_access_check_failed", False)),
     }
 
 

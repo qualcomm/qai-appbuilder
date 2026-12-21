@@ -79,12 +79,8 @@ class EditionResponse(BaseModel):
     """``GET /api/system/edition`` payload."""
 
     edition: str
-    #: Convenience boolean mirroring ``settings.is_internal`` (``edition ==
-    #: "internal"``). Lets the frontend branch edition-specific UX — e.g. the
-    #: "missing cloud API key" flow opens an in-place key dialog on the
-    #: internal edition (where the provider is pre-configured) but guides the
-    #: user to Settings → Cloud Models on external (where they must add a
-    #: provider first). Non-sensitive: it only reveals which build this is.
+    #: Convenience boolean (``edition == "internal"``), kept for API
+    #: compatibility. Non-sensitive: it only reveals which build this is.
     is_internal: bool
 
 
@@ -213,7 +209,7 @@ def build_router(*, container: "Container") -> APIRouter:
     async def edition() -> EditionResponse:
         return EditionResponse(
             edition=container.settings.edition,
-            is_internal=bool(container.settings.is_internal),
+            is_internal=container.settings.edition == "internal",
         )
 
     @router.post(

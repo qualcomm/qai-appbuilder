@@ -636,8 +636,7 @@ SUB_AGENT_SYSTEM_PROMPT: str = "\n\n".join(
 # Map of known feature tool_modes to their display names (zh-CN / en / zh-TW).
 # ``_build_feature_prompt`` picks the table by the request's ``locale`` (see
 # ``_feature_display_names_for``) so the framing sentence renders a friendly,
-# LOCALIZED feature name instead of the raw tool_mode string (e.g. the bare
-# "gomaster" the user saw before these entries existed).
+# LOCALIZED feature name instead of the raw tool_mode string.
 _FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "model_builder": "模型构建",
     "model-build": "模型构建",
@@ -650,7 +649,6 @@ _FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "ppt_gen": "PPT 生成",
     "ppt": "PPT 生成",
     "translate": "翻译",
-    "gomaster": "GoMaster 模型优化",
     "aihub-device": "AI Hub 设备编译",
     "aihub_device": "AI Hub 设备编译",
 }
@@ -667,7 +665,6 @@ _FEATURE_DISPLAY_NAMES_EN: dict[str, str] = {
     "ppt_gen": "PPT Generation",
     "ppt": "PPT Generation",
     "translate": "Translation",
-    "gomaster": "GoMaster Model Optimization",
     "aihub-device": "AI Hub Device Compilation",
     "aihub_device": "AI Hub Device Compilation",
 }
@@ -684,7 +681,6 @@ _FEATURE_DISPLAY_NAMES_ZH_TW: dict[str, str] = {
     "ppt_gen": "PPT 生成",
     "ppt": "PPT 生成",
     "translate": "翻譯",
-    "gomaster": "GoMaster 模型最佳化",
     "aihub-device": "AI Hub 裝置編譯",
     "aihub_device": "AI Hub 裝置編譯",
 }

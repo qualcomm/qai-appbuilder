@@ -783,7 +783,6 @@ def build_tool_call_message(
     conv: Any,
     tc_frames: list[StreamFrame],
     tr_frames: list[StreamFrame],
-    text_by_round: dict[int, str] | None = None,
     ids_by_round: dict[int, str] | None = None,
 ) -> Message | None:
     """Persist the agentic-loop tool calls as per-round ASSISTANT messages.
@@ -1048,55 +1047,6 @@ def build_tool_call_message(
                 round_by_index[ri] = rnd
                 rounds.append(rnd)
             rnd["cards"].append(_card(idx, tc_f))
-
-        # Self-contained agent (``query::*`` — MB Pro) interleaving: the agent's
-        # answer text arrives as standalone CHUNK frames carrying their OWN
-        # ``round_index`` (a text run between/after tools is its own round), NOT
-        # as a tool_call ``lead_in``. ``text_by_round`` maps each such round to
-        # its text. Merge it so a RELOAD reproduces the live arrival order:
-        #   * a TOOL round whose own text-round has text → use it as the round's
-        #     lead-in (the narration that preceded that round's tool card);
-        #   * a TEXT-ONLY round (a round index present in ``text_by_round`` with
-        #     no tool_call) → synthesise a card-less round so it persists as its
-        #     own assistant message at the right inter-tool position.
-        # Without this, ALL the text fell through to the single final assistant
-        # message and reloaded AFTER every tool card (the reported bug). The
-        # trailing text-only round (after the last tool) is intentionally left
-        # OUT here (``_finalize_turn`` still emits it as the final assistant
-        # message via ``assistant_text_parts``) so the keystone usage/perf meta
-        # lands on it exactly as for a normal turn.
-        if text_by_round:
-            tool_round_indices = set(round_by_index.keys())
-            last_tool_ri = max(tool_round_indices) if tool_round_indices else -1
-            for ri, txt in text_by_round.items():
-                if not (isinstance(txt, str) and txt.strip()):
-                    continue
-                existing = round_by_index.get(ri)
-                if existing is not None:
-                    # Tool round: fill its lead-in from its own round's text
-                    # (only when the tool_call didn't already carry one).
-                    if not existing["lead_in"]:
-                        existing["lead_in"] = txt
-                elif ri > last_tool_ri:
-                    # Trailing text after the last tool → leave for the final
-                    # assistant message (keystone meta lands there).
-                    continue
-                else:
-                    # Inter-tool text-only round → its own card-less message.
-                    round_by_index[ri] = {
-                        "lead_in": txt,
-                        "cards": [],
-                        "request_id": None,
-                        "emitted_at_ms": None,
-                        "round_index": ri,
-                    }
-            # Re-sort rounds by ``round_index`` so newly inserted text-only
-            # rounds slot into their correct position (tc-only build appended
-            # in first-seen order, which is already ascending, but the inserts
-            # must be merged in).
-            rounds = [
-                round_by_index[ri] for ri in sorted(round_by_index.keys())
-            ]
     else:
         # Legacy fallback: a frame with a non-empty lead_in starts a NEW
         # round; frames without lead_in belong to the current round. The

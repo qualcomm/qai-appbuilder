@@ -55,13 +55,6 @@ export interface ToolbarModuleEntry {
    * actually exists (do NOT fabricate keys).
    */
   hint?: string;
-  /**
-   * GoMaster only: which link is wired — "external" (one-click optimize task,
-   * NOT chat), "agent" (conversational), or "both". The composer uses this to
-   * decide whether a chat send routes to ``query::gomaster`` (agent/both only),
-   * and the chat empty-state shows the GoMaster intro. Absent for other modules.
-   */
-  gomasterMode?: string;
 }
 
 export type ToolbarModulesMap = Record<string, ToolbarModuleEntry>;
@@ -75,14 +68,8 @@ export interface VisibleToolbarModule extends ToolbarModuleEntry {
  *
  * Order values leave 10-unit gaps so future modules can slot in without
  * renumbering. The order reflects the intended user journey rather than
- * chronological addition: Model Builder → App Builder → Pro → GoMaster
- * (advanced / cloud-assisted model workflows) → Code → Translate → PPT
- * (general-purpose modes). See `forge_config.py` for the two internal-
- * only modules (pro / gomaster) that the backend injects with orders
- * 30 / 40 respectively — the two files intentionally share the same
- * order scheme so the toolbar looks the same on internal builds
- * regardless of whether a module comes from the frontend fallback or
- * the backend edition-gated injection. */
+ * chronological addition: App Builder → Model Hub → Model Builder
+ * (model workflows) → Code → Translate → PPT (general-purpose modes). */
 export const DEFAULT_TOOLBAR_MODULES: ToolbarModulesMap = {
   model_builder: {
     enabled: true,
@@ -115,11 +102,6 @@ export const DEFAULT_TOOLBAR_MODULES: ToolbarModulesMap = {
     // currently has a matching `*Hint` locale key; peers omit `hint`.
     hint: "index.appBuilderHint",
   },
-  // NOTE: order 40 / 50 are reserved for the internal-only `pro` and
-  // `gomaster` modules that the backend injects (see forge_config.py
-  // `pro.setdefault("order", 40)` / `gomaster.setdefault("order", 50)`).
-  // The frontend has no fallback entries for those two — they only
-  // render on internal editions where the backend ships them.
   code: {
     enabled: true,
     order: 60,
@@ -167,24 +149,6 @@ const _config = ref<ForgeConfig>({});
 const _loading = ref(false);
 let _loadPromise: Promise<void> | null = null;
 
-/**
- * Module-level, i18n-free read of the GoMaster link mode: "external" (one-click
- * optimize task, NOT chat), "agent" (conversational), "both", or null when
- * GoMaster is not wired (external edition / not injected / config not yet
- * loaded). Backend-driven via the gomaster toolbar module's ``gomaster_mode``.
- *
- * This lives at module scope — NOT inside `useForgeConfig()` — precisely so that
- * consumers who only need this reactive value (e.g. `useChatTransport`, which is
- * instantiated OUTSIDE a Vue `setup` context in tests and at some runtime call
- * sites) can import it without dragging in `useForgeConfig()`'s `useI18n()` call,
- * whose "must be called at the top of a `setup` function" constraint would
- * otherwise throw. It reads the same module-level `_config` singleton, so it stays
- * perfectly in sync with the composable's own `gomasterMode`.
- */
-export const gomasterMode = computed<string | null>(
-  () => readToolbarModules(_config.value)["gomaster"]?.gomasterMode ?? null,
-);
-
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 /**
@@ -196,8 +160,6 @@ export const gomasterMode = computed<string | null>(
  *     app_builder    20 → 10
  *     model_hub      15 → 20
  *     model_builder  10 → 30
- *     pro            30 → 40   (backend-injected on internal editions)
- *     gomaster       40 → 50   (backend-injected on internal editions)
  *     code           50 → 60
  *     translate      60 → 70
  *     ppt            70 → 80
@@ -213,14 +175,11 @@ export const gomasterMode = computed<string | null>(
  * show the SAME order, per product requirement.
  *
  * The `from` values are the PREVIOUS defaults (the 2026-07-18 scheme).
- * Mirrored by the backend `forge_config.py` for pro / gomaster.
  */
 const LEGACY_ORDER_MIGRATION: Record<string, { from: number; to: number }> = {
   app_builder: { from: 20, to: 10 },
   model_hub: { from: 15, to: 20 },
   model_builder: { from: 10, to: 30 },
-  pro: { from: 30, to: 40 },
-  gomaster: { from: 40, to: 50 },
   code: { from: 50, to: 60 },
   translate: { from: 60, to: 70 },
   ppt: { from: 70, to: 80 },
@@ -274,10 +233,6 @@ function readToolbarModules(cfg: ForgeConfig | null | undefined): ToolbarModules
       hint: typeof r["hint"] === "string"
         ? (r["hint"] as string)
         : fallback?.hint,
-      // GoMaster link mode ("external"/"agent"/"both"); backend-driven only.
-      gomasterMode: typeof r["gomaster_mode"] === "string"
-        ? (r["gomaster_mode"] as string)
-        : fallback?.gomasterMode,
     };
   }
   return merged;
@@ -373,10 +328,6 @@ export function useForgeConfig() {
     return list;
   });
 
-  // The GoMaster link mode is exposed from the module-level `gomasterMode`
-  // computed (defined above, i18n-free) so consumers outside a Vue `setup`
-  // context can read it without triggering `useI18n()`. Re-exported here so
-  // `useForgeConfig()`'s return shape is unchanged for its component callers.
 
   /**
    * Patch a single module entry and persist. The merge is shallow on
@@ -602,7 +553,6 @@ export function useForgeConfig() {
     // Toolbar-module surface (T2.7-A).
     toolbarModules,
     visibleToolbarModules,
-    gomasterMode,
     patchModule,
     // AI coding pills surface (T2.7-B).
     ccEnabled,

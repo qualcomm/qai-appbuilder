@@ -133,7 +133,7 @@ class UpstreamModelFetcher:
     def _normalize(self, body: Any) -> list[dict[str, Any]]:
         """Normalize various upstream response shapes into a standard list."""
         raw_items: list[Any]
-        is_internal_gw = False
+        is_models_envelope = False
 
         if isinstance(body, list):
             # Format 3: bare list
@@ -144,11 +144,11 @@ class UpstreamModelFetcher:
             if isinstance(data, list):
                 raw_items = data
             else:
-                # Format 2: {"models": [...]} (internal LLM gateway)
+                # Format 2: {"models": [...]} (e.g. QGenie-style gateways)
                 models = body.get("models")
                 if isinstance(models, list):
                     raw_items = models
-                    is_internal_gw = True
+                    is_models_envelope = True
                 else:
                     raise RuntimeError(
                         "Upstream response missing 'data' or 'models' array"
@@ -163,8 +163,8 @@ class UpstreamModelFetcher:
             if not isinstance(item, dict):
                 continue
 
-            if is_internal_gw:
-                model_id = self._extract_internal_gw_id(item)
+            if is_models_envelope:
+                model_id = self._extract_models_envelope_id(item)
             else:
                 model_id = self._extract_standard_id(item)
 
@@ -188,8 +188,8 @@ class UpstreamModelFetcher:
         return None
 
     @staticmethod
-    def _extract_internal_gw_id(item: dict[str, Any]) -> str | None:
-        """Extract model id from internal LLM gateway format.
+    def _extract_models_envelope_id(item: dict[str, Any]) -> str | None:
+        """Extract model id from the ``{"models": [...]}`` envelope format.
 
         Only keeps chat-capable models.
         """

@@ -15,15 +15,12 @@ import vue from "@vitejs/plugin-vue";
 import { fileURLToPath, URL } from "node:url";
 
 export default defineConfig({
-  // Mirror the build-time literal defines from vite.config.ts (§ define,
-  // ~L96-99) so components that read the injected `__APP_VERSION__` /
-  // `__EDITION__` globals (e.g. AppSidebar.vue) don't throw
-  // `ReferenceError: __XXX__ is not defined` under vitest, which has no
-  // Vite `define` substitution of its own. Values are test-fixed: the
-  // real version/edition are irrelevant to unit tests.
+  // Mirror the build-time literal define from vite.config.ts so components
+  // that read the injected `__APP_VERSION__` global (e.g. AppSidebar.vue)
+  // don't throw `ReferenceError` under vitest, which has no Vite `define`
+  // substitution of its own. Test-fixed value.
   define: {
     __APP_VERSION__: JSON.stringify("0.0.0-test"),
-    __EDITION__: JSON.stringify("internal"),
   },
   plugins: [vue()],
   resolve: {

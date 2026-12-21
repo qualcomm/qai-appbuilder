@@ -48,7 +48,6 @@ import index from "./zh-TW/index";
 import input from "./zh-TW/input";
 import language from "./zh-TW/language";
 import layout from "./zh-TW/layout";
-import mbPro from "./zh-TW/mbPro";
 import mcpServers from "./zh-TW/mcpServers";
 import modeIntro from "./zh-TW/modeIntro";
 import modelBuilder from "./zh-TW/modelBuilder";
@@ -60,7 +59,6 @@ import policyTemplates from "./zh-TW/policyTemplates";
 import promptEnhance from "./zh-TW/promptEnhance";
 import promptHistory from "./zh-TW/promptHistory";
 import promptSnapshot from "./zh-TW/promptSnapshot";
-import qgenieQuota from "./zh-TW/qgenieQuota";
 import quota from "./zh-TW/quota";
 import reboot from "./zh-TW/reboot";
 import renameDialog from "./zh-TW/renameDialog";
@@ -119,7 +117,6 @@ const zh_TW: MessageSchema = {
   input,
   language,
   layout,
-  mbPro,
   mcpServers,
   modeIntro,
   modelBuilder,
@@ -131,7 +128,6 @@ const zh_TW: MessageSchema = {
   promptEnhance,
   promptHistory,
   promptSnapshot,
-  qgenieQuota,
   quota,
   reboot,
   renameDialog,

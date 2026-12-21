@@ -95,12 +95,6 @@ from qai.chat.application.ports import (
     ResolvedModel,
     RuntimeLimitStorePort,
 )
-from qai.platform.qgenie_user_agent import (
-    DEFAULT_TRAFFIC_CLASS,
-    TRAFFIC_CLASS_VALUES,
-    configured_traffic_class as _configured_traffic_class,
-    is_qgenie_host,
-)
 from qai.chat.domain.model_profiles import get_model_profile
 from qai.chat.domain.stream_frame import StreamFrame, StreamFrameType
 from qai.chat.infrastructure.llm_stream import HttpOpenAICompatibleLLMStream
@@ -110,13 +104,6 @@ from qai.platform.logging import get_logger
 __all__ = ["ProviderRoutingLLMStream"]
 
 _log = get_logger(__name__)
-
-# Reserved model-hint scheme prefix for query services (internal-only). A hint
-# like ``query::cebot`` routes the turn to the injected query-service transport
-# instead of a model-catalog provider — mirroring the ``local::`` prefix
-# convention for on-device models, without polluting the provider registry with
-# a non-model entry. See ``qai.chat.infrastructure.query_service``.
-_QUERY_SERVICE_PREFIX = "query::"
 
 
 # ---------------------------------------------------------------------------
@@ -225,34 +212,6 @@ def _qwen_thinking_disabled(
     return False
 
 
-# QGenie's dual-bucket metering lives in the platform shared kernel
-# (``qai.platform.qgenie_user_agent``): the host gate, the stored-preference
-# read and the outbound UA are needed by callers in two bounded contexts
-# (``qai.chat`` here, ``qai.security`` for smart approval), and the
-# import-linter contract only permits ``qai.** -> qai.platform.**``. Keeping ONE
-# definition matters because the ``claude-cli`` marker is externally imposed and
-# load-bearing: two copies would drift, and the failure is silent (usage keeps
-# landing in one bucket while the UI claims the other).
-
-
-def _qgenie_traffic_class(
-    base_url: str | None, requested: Any
-) -> str | None:
-    """Resolve the traffic class for a QGenie endpoint, else ``None``.
-
-    ``None`` means "not a QGenie endpoint" and leaves outbound headers exactly
-    as they were for every other provider — this feature must not perturb
-    qai-service or a user's own gateway.
-    """
-    if not base_url or not is_qgenie_host(base_url):
-        return None
-    return (
-        requested
-        if requested in TRAFFIC_CLASS_VALUES
-        else DEFAULT_TRAFFIC_CLASS
-    )
-
-
 def _inject_family_sampling_defaults(
     extra: dict[str, Any],
     *,
@@ -290,8 +249,8 @@ def _inject_family_sampling_defaults(
     * **top_p**: ``resolve_top_p(user_value=extra.get("top_p"))`` — family lock
       wins; else caller value; else omit (None → leave unset).
     * **max_tokens**: ``resolve_max_tokens(user_value=extra.get("max_tokens"))``
-      — caller value > family default; ``None`` / ``<=0`` (unknown / ``query::``
-      route) leaves it unset (no regression).
+      — caller value > family default; ``None`` / ``<=0`` (unknown
+      model) leaves it unset (no regression).
 
     Because each ``resolve_*`` is fed the caller's existing ``extra`` value as
     its ``user_value``, an intentional caller override (compression
@@ -431,7 +390,6 @@ class ProviderRoutingLLMStream:
         "_runtime_limit_store",
         "_local_stream_factory",
         "_local_cache",
-        "_query_stream_factory",
         "_family_max_tokens_overrides",
         "_persist_model_param",
     )
@@ -448,8 +406,6 @@ class ProviderRoutingLLMStream:
         ssl_verify_provider: Callable[[], bool] | None = None,
         runtime_limit_store: RuntimeLimitStorePort | None = None,
         local_stream_factory: Callable[[ResolvedModel], LLMStreamPort]
-        | None = None,
-        query_stream_factory: Callable[[str], LLMStreamPort | None]
         | None = None,
         family_max_tokens_overrides: dict[str, Any] | None = None,
         persist_model_param: Callable[[str, str, Any], Awaitable[None]] | None = None,
@@ -469,9 +425,9 @@ class ProviderRoutingLLMStream:
         # default single-endpoint stream.  Without this the per-provider
         # transports silently reverted to ``HttpOpenAICompatibleLLMStream``'s
         # ``ssl_verify=True`` default and failed SSL verification against
-        # internal https gateways (cloud LLM service / internal LLM endpoint) on the internal
-        # edition (where ``ssl_verify`` defaults to False) — surfacing as an
-        # endless ``category=network`` connect-error retry loop.
+        # gateways behind a MITM proxy when the user set ``ssl_verify=False``
+        # — surfacing as an endless ``category=network`` connect-error retry
+        # loop.
         self._ssl_verify = ssl_verify
         # Live Settings.ssl_verify provider forwarded (not the frozen bool) into
         # every minted per-provider transport. Because the transports are CACHED
@@ -482,7 +438,6 @@ class ProviderRoutingLLMStream:
         self._ssl_verify_provider = ssl_verify_provider
         self._runtime_limit_store = runtime_limit_store
         self._local_stream_factory = local_stream_factory
-        self._query_stream_factory = query_stream_factory
         # 2026-11 (external-skill max_tokens bug, Q2): process-wide,
         # read-once-at-startup family-name → {"max_tokens_default"/"max_tokens_max"}
         # override table, loaded from config/model_family_overrides.json by
@@ -508,7 +463,7 @@ class ProviderRoutingLLMStream:
         self, request: LLMStreamRequest
     ) -> AsyncIterator[StreamFrame]:
         target, effective_request = await self._select_target(request)
-        # Cloud / query-service / default-stream turns: forward frames
+        # Cloud / default-stream turns: forward frames
         # untouched (unchanged pass-through). Only on-device turns need the
         # terminal-frame ordering below.
         _extra = getattr(effective_request, "extra", None)
@@ -549,35 +504,6 @@ class ProviderRoutingLLMStream:
         :class:`LocalModelStreamAdapter` built by ``local_stream_factory``
         (when wired); everything else uses the cloud HTTP transport.
         """
-        # Query-service hints (``query::<id>``) bypass the model-catalog
-        # resolver entirely — they are not model-catalog providers. Dispatch to
-        # the injected query-service transport (internal-only).
-        hint = request.model_hint or ""
-        if hint.startswith(_QUERY_SERVICE_PREFIX):
-            transport = self._query_transport_for(hint)
-            if transport is not None:
-                return transport, request
-            # Miss (factory absent on external edition, or unknown id): fall
-            # back to the default stream, but STRIP the ``query::`` hint first.
-            # Forwarding the pseudo-hint as a real ``model`` would make the
-            # cloud transport send "query::cebot" upstream and surface a
-            # confusing "model not found" error; clearing it lets the default
-            # stream use its own configured default model (or the offline
-            # notice when unconfigured) — a clean graceful degrade.
-            _log.warning(
-                "chat.provider_routing.query_service_unavailable",
-                model_hint=hint,
-            )
-            fallback_request = LLMStreamRequest(
-                conversation_id=request.conversation_id,
-                tab_id=request.tab_id,
-                prompt=request.prompt,
-                history=request.history,
-                model_hint=None,
-                extra=request.extra,
-            )
-            return self._default, fallback_request
-
         if self._resolver is None:
             return self._default, request
 
@@ -675,31 +601,6 @@ class ProviderRoutingLLMStream:
             model_params, resolved.model_id, resolved.api_model_id
         ):
             merged_extra["__thinking_off__"] = True
-        # QGenie meters each request into one of two independent quota buckets
-        # and picks the bucket from the outbound ``User-Agent`` alone. Thread
-        # the user's chosen bucket so the transport can set that header.
-        #
-        # The preference is read from the resolved model's own catalog entry
-        # (``models[].params.traffic_class``), i.e. the SAME channel the
-        # sampling constraints above travel on. That keeps it per MODEL — the
-        # allowances are per-model, so one model running dry must not move
-        # another — and makes it durable across restarts without inventing a
-        # second persistence path: the frontend writes it with the provider
-        # config it already owns, and the resolver already surfaces it here.
-        # A per-request override on ``request.extra`` still wins when present.
-        #
-        # Gated on the endpoint actually being QGenie: every other provider
-        # keeps its previous outbound headers untouched (no ``User-Agent`` set).
-        traffic_class = _qgenie_traffic_class(
-            resolved.base_url,
-            merged_extra.get("__traffic_class__")
-            or _configured_traffic_class(model_params),
-        )
-        if traffic_class is not None:
-            merged_extra["__traffic_class__"] = traffic_class
-        else:
-            # A stale preference must never ride along to a foreign host.
-            merged_extra.pop("__traffic_class__", None)
         target_model_hint = (
             resolved.model_id
             if resolved.model_id and resolved.model_id != request.model_hint
@@ -713,7 +614,7 @@ class ProviderRoutingLLMStream:
         # caller overrides preserved (see ``_inject_family_sampling_defaults``).
         # Keyed on the RESOLVED model id (the on-wire model) so it matches what
         # ``_build_payload`` sees. Local models skip max_tokens (window
-        # self-managed); query::/unknown routes leave max_tokens unset.
+        # self-managed); unknown models leave max_tokens unset.
         _inject_family_sampling_defaults(
             merged_extra,
             model_id=target_model_hint or "",
@@ -799,28 +700,6 @@ class ProviderRoutingLLMStream:
         transport = self._local_stream_factory(resolved)
         self._local_cache[key] = transport
         return transport
-
-    def _query_transport_for(self, model_hint: str) -> LLMStreamPort | None:
-        """Build the query-service transport for ``model_hint`` (never cached).
-
-        Delegates construction to the injected ``query_stream_factory`` so the
-        concrete
-        :class:`~qai.chat.infrastructure.query_service.adapter.QueryServiceAdapter`
-        (built from edition config + ``SecretStore`` credential at the
-        ``apps/api`` composition root) is created fresh on EACH turn. Not
-        memoised: the factory re-reads the api_key from the ``SecretStore``
-        every call, so a credential the user updated mid-session takes effect
-        on the next turn without a restart (AGENTS.md §🔴 State-Truth-First —
-        the credential's truth is the SecretStore, not a frozen construction
-        snapshot). Adapter construction is cheap (object composition; the
-        underlying httpx client is still minted per ``stream()`` call), so
-        skipping the cache costs nothing meaningful. Returns ``None`` when no
-        factory is wired (external edition) or the factory does not recognise
-        the id — the caller then falls back to the default stream.
-        """
-        if self._query_stream_factory is None:
-            return None
-        return self._query_stream_factory(model_hint)
 
 
 # Protocol compliance assertion (caught at import time).

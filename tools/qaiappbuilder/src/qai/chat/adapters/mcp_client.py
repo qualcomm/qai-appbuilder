@@ -88,7 +88,6 @@ from qai.chat.application.ports import (
 from qai.chat.domain.mcp_catalog import (
     EXTERNAL_CURATED_CATALOG,
     CuratedCatalogEntry,
-    build_internal_curated_catalog,
 )
 from qai.chat.domain.mcp_server import (
     McpPrompt,
@@ -953,37 +952,9 @@ def _materialise_entry(
 
 
 def resolve_curated_catalog(edition: str) -> tuple[CuratedCatalogEntry, ...]:
-    """Return the curated catalog for *edition*, endpoints resolved.
-
-    The internal Qualcomm MCP entries are composed HERE rather than being
-    module-level constants in the domain, because their endpoint URLs are
-    internal-only pure-data config (``PROJECT-RULES.md §3.8.1(2)``): they live
-    in ``internal_config.toml [mcp_catalog]``, inside the
-    ``qai.platform.edition`` package that ``manifest.toml [exclude]`` strips
-    from external artifacts. ``qai/chat/domain/mcp_catalog.py`` itself SHIPS to
-    both editions, so hard-coding intranet hostnames there would put them in
-    the open-source drop verbatim.
-
-    This is the same seam and the same ``ImportError`` fallback that
-    ``browse_registry`` already uses for the registry-source preset URLs. On
-    external the package is absent → no endpoints → no internal entries, which
-    is exactly the intended external catalog (defence layers 1+2).
-    """
-    if edition != "internal":
-        return EXTERNAL_CURATED_CATALOG
-    try:
-        from qai.platform.edition.loader import get_mcp_catalog_endpoints
-    except ImportError:
-        # Internal edition on a tree without the (excluded) edition package —
-        # degrade to the external set rather than failing catalog listing.
-        return EXTERNAL_CURATED_CATALOG
-    endpoints = get_mcp_catalog_endpoints()
-    internal = build_internal_curated_catalog(
-        cebot_url=endpoints.get("cebot_url", ""),
-        cebot_homepage=endpoints.get("cebot_homepage", ""),
-        qgenie_mcphub_base=endpoints.get("qgenie_mcphub_base", ""),
-    )
-    return internal + EXTERNAL_CURATED_CATALOG
+    """Return the curated catalog (the same for every *edition*)."""
+    del edition
+    return EXTERNAL_CURATED_CATALOG
 
 
 class McpServerRegistry(McpServerRegistryPort):
@@ -1021,12 +992,7 @@ class McpServerRegistry(McpServerRegistryPort):
         # global SSL toggle at connect time (already-open pooled clients keep
         # their old verify until reconnect — acceptable). Frozen bool fallback.
         self._ssl_verify_provider = ssl_verify_provider
-        # Edition-derived catalog: internal builds show the internal entries
-        # (endpoints resolved from the edition config) + the external ones;
-        # external/packaged builds show EXTERNAL only. Resolved once at
-        # construction — the edition and its config file are both fixed for the
-        # process lifetime, so re-reading per ``list_catalog`` would be pure I/O.
-        self._edition = edition
+        # Curated catalog, resolved once at construction.
         self._base_catalog = resolve_curated_catalog(edition)
         # ── Phase-2 dynamic official-registry source (marketplace) ──
         # USER-DRIVEN, no backend gate: browsing the catalog NEVER auto-fetches
@@ -1970,44 +1936,18 @@ class McpServerRegistry(McpServerRegistryPort):
         Returns ``(entries, next_cursor)``.  Graceful on failure.
         """
         # Resolve source URL + credentials for this call.
-        # Internal-edition preset URLs are loaded from internal_config.toml so
-        # that the literals never appear in an external artifact.
-        try:
-            from qai.platform.edition.loader import get_mcp_hub_urls as _hub_urls
-            _h = _hub_urls()
-        except ImportError:
-            _h: dict[str, str] = {}
-        _PRESET_URLS: dict[str, str] = {}
-        if _h.get("qgenie_mcphub_url"):
-            _PRESET_URLS["qgenie-mcphub"] = _h["qgenie_mcphub_url"]
-        if _h.get("ceflow_mcphub_url"):
-            _PRESET_URLS["ceflow-mcphub"] = _h["ceflow_mcphub_url"]
         is_custom = bool(source_id and source_id.startswith("custom:"))
         custom_url: str | None = None
         bearer_token: str | None = None
         cookie: str | None = None
         if is_custom:
             raw_id = source_id.removeprefix("custom:")  # type: ignore[union-attr]
-            if raw_id in _PRESET_URLS:
-                custom_url = _PRESET_URLS[raw_id]
-                # Try to read token from SecretStore (key: chat_mcp/registry.<raw_id>.token).
-                if self._secret_store is not None:
-                    try:
-                        bearer_token = self._secret_store.get(
-                            _SECRET_SERVICE, f"registry.{raw_id}.token"
-                        ) or None
-                        cookie = self._secret_store.get(
-                            _SECRET_SERVICE, f"registry.{raw_id}.cookie"
-                        ) or None
-                    except Exception:  # noqa: BLE001
-                        pass
-            else:
-                self._load_from_disk()
-                src = next((s for s in self._custom_sources if s["id"] == raw_id), None)
-                if src:
-                    custom_url = src["url"]
-                    bearer_token = src.get("token") or None
-                    cookie = src.get("cookie") or None
+            self._load_from_disk()
+            src = next((s for s in self._custom_sources if s["id"] == raw_id), None)
+            if src:
+                custom_url = src["url"]
+                bearer_token = src.get("token") or None
+                cookie = src.get("cookie") or None
         try:
             if is_custom and custom_url:
                 entries, next_cursor = await _fetch_custom_source_page(
@@ -2028,15 +1968,6 @@ class McpServerRegistry(McpServerRegistryPort):
         except McpRegistrySourceError as exc:
             self._registry_source_error = str(exc)
             logger.warning("chat.mcp.registry_browse_failed reason=%s", exc)
-            # If the server returned 401, the cached token is expired — evict it
-            # so the next oauth_start call skips the fast-path and re-authenticates.
-            if "http_status_401" in str(exc) and is_custom and raw_id in _PRESET_URLS:
-                if self._secret_store is not None:
-                    try:
-                        self._secret_store.delete(_SECRET_SERVICE, f"registry.{raw_id}.token")
-                        logger.info("chat.mcp.source_token_evicted source=%s", source_id)
-                    except Exception:  # noqa: BLE001
-                        pass
             return (), None
         except Exception as exc:  # noqa: BLE001 — never propagate out of the port
             self._registry_source_error = f"unexpected: {exc}"
@@ -2124,25 +2055,16 @@ class McpServerRegistry(McpServerRegistryPort):
         """Return the catalog source ids the UI should offer in its selector.
 
         ``curated`` first, then every id from :meth:`list_registry_sources` —
-        derived rather than re-listed on purpose. The two used to build their
-        edition-dependent tails independently and could disagree:
-        ``catalog_sources`` appended ``custom:qgenie-mcphub`` /
-        ``custom:ceflow-mcphub`` for ANY internal edition, while
-        ``list_registry_sources`` only lists a hub whose URL actually resolves
-        out of ``internal_config.toml``. On a tree where that file is missing
-        the selector therefore offered a source with no URL behind it, and
-        ``browse_registry`` — which likewise resolves preset URLs from the
-        loader — could not resolve it either. Deriving one from the other makes
-        "offered" and "resolvable" the same set by construction.
+        derived rather than re-listed so "offered" and "resolvable" are the same
+        set by construction.
         """
         return ("curated", *(s["id"] for s in self.list_registry_sources()))
 
     def list_registry_sources(self) -> list[dict[str, Any]]:
         """Return all registry sources: built-in + user-added custom ones.
 
-        Each entry: ``{id, name, url, builtin}``.
-        Internal edition pre-seeds QGenie MCPHub and CEFlow; external edition
-        only offers the public MCP registry. Custom user-added sources follow.
+        Each entry: ``{id, name, url, builtin}``. The public MCP registry comes
+        first; custom user-added sources follow.
         """
         self._load_from_disk()
         result: list[dict[str, Any]] = [
@@ -2153,26 +2075,6 @@ class McpServerRegistry(McpServerRegistryPort):
                 "builtin": True,
             }
         ]
-        if self._edition == "internal":
-            try:
-                from qai.platform.edition.loader import get_mcp_hub_urls as _hub_urls
-                _h = _hub_urls()
-            except ImportError:
-                _h = {}
-            if _h.get("qgenie_mcphub_url"):
-                result.append({
-                    "id": "custom:qgenie-mcphub",
-                    "name": "QGenie MCPHub",
-                    "url": _h["qgenie_mcphub_url"],
-                    "builtin": True,
-                })
-            if _h.get("ceflow_mcphub_url"):
-                result.append({
-                    "id": "custom:ceflow-mcphub",
-                    "name": "CEFlow",
-                    "url": _h["ceflow_mcphub_url"],
-                    "builtin": True,
-                })
         for src in self._custom_sources:
             result.append({
                 "id": f"custom:{src['id']}",
@@ -2185,45 +2087,11 @@ class McpServerRegistry(McpServerRegistryPort):
     async def add_registry_source(
         self, url: str, name: str = "", token: str = "", cookie: str = ""
     ) -> dict[str, Any]:
-        """Add a custom registry source or update credentials for a preset source.
+        """Add a custom registry source.
 
-        When ``url`` matches a preset source (qgenie / ceflow), saves the token
-        to SecretStore and returns the preset source entry rather than creating a
-        duplicate. Otherwise creates a new custom source entry.
         Returns ``{id, name, url, builtin}``.
         """
         import uuid as _uuid
-        try:
-            from qai.platform.edition.loader import get_mcp_hub_urls as _hub_urls
-            _h = _hub_urls()
-        except ImportError:
-            _h = {}
-        _PRESET_MAP: dict[str, tuple[str, str, str]] = {}
-        if _h.get("qgenie_mcphub_url"):
-            _PRESET_MAP[_h["qgenie_mcphub_url"]] = (
-                "qgenie-mcphub", "QGenie MCPHub", "custom:qgenie-mcphub"
-            )
-        if _h.get("ceflow_mcphub_url"):
-            _PRESET_MAP[_h["ceflow_mcphub_url"]] = (
-                "ceflow-mcphub", "CEFlow", "custom:ceflow-mcphub"
-            )
-        url_clean = url.rstrip("/")
-        for preset_url, (raw_id, preset_name, full_id) in _PRESET_MAP.items():
-            if url_clean == preset_url.rstrip("/"):
-                # Preset source: just save token/cookie to SecretStore.
-                if self._secret_store is not None:
-                    try:
-                        if token:
-                            self._secret_store.set(
-                                _SECRET_SERVICE, f"registry.{raw_id}.token", token
-                            )
-                        if cookie:
-                            self._secret_store.set(
-                                _SECRET_SERVICE, f"registry.{raw_id}.cookie", cookie
-                            )
-                    except Exception:  # noqa: BLE001
-                        pass
-                return {"id": full_id, "name": preset_name, "url": preset_url, "builtin": True}
         # New custom source.
         self._load_from_disk()
         src_id = _uuid.uuid4().hex
@@ -2240,7 +2108,7 @@ class McpServerRegistry(McpServerRegistryPort):
         Returns ``True`` if found and removed; ``False`` if not found.
         Built-in / preset sources cannot be removed.
         """
-        _PRESET_IDS = {"registry", "qgenie-mcphub", "ceflow-mcphub"}
+        _PRESET_IDS = {"registry"}
         self._load_from_disk()
         raw_id = source_id.removeprefix("custom:")
         if raw_id in _PRESET_IDS:
@@ -2271,13 +2139,9 @@ class McpServerRegistry(McpServerRegistryPort):
         ``list_catalog`` populated it); this lookup performs NO network request
         so an install never blocks on the registry being reachable.
 
-        The curated lookup goes through ``_base_catalog`` — the SAME
-        edition-resolved tuple ``list_catalog`` serves — rather than the domain
-        ``get_catalog_entry`` helper, which reads the module-level
-        edition-independent constant. Two reasons: the internal entries now
-        carry endpoints resolved at construction (a module-level lookup would
-        return a URL-less shell), and an id that was never LISTED for this
-        edition must not be installable by posting it directly.
+        The curated lookup goes through ``_base_catalog`` — the SAME tuple
+        ``list_catalog`` serves — so an id that was never LISTED must not be
+        installable by posting it directly.
         """
         if source == "registry":
             for entry in self._registry_cache or ():
@@ -2295,7 +2159,7 @@ class McpServerRegistry(McpServerRegistryPort):
         return None
 
     def _find_curated_entry(self, entry_id: str) -> CuratedCatalogEntry | None:
-        """Look ``entry_id`` up in this edition's resolved curated set."""
+        """Look ``entry_id`` up in the resolved curated set."""
         for entry in self._base_catalog:
             if entry.id == entry_id:
                 return entry

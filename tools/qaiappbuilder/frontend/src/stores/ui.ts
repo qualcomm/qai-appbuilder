@@ -62,8 +62,6 @@ export type ToolMode =
   | "ppt"
   | "code"
   | "translate"
-  | "pro"
-  | "gomaster"
   | "aihub-device";
 
 interface UiState {

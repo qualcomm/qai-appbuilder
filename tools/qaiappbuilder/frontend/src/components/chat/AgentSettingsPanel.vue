@@ -34,7 +34,6 @@
 import { onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { apiJson } from "@/api";
-import { IS_INTERNAL } from "@/edition";
 import { useConfig, type AppConfig } from "@/composables/useConfig";
 import { useToast } from "@/composables/useToast";
 import { useConfirm } from "@/composables/useConfirm";
@@ -83,17 +82,6 @@ const AUTO_BG_THRESHOLD_DEFAULT = 15000;
 // value arrives.
 const AUTO_BG_ENABLED_DEFAULT = false;
 
-// QGenie quota warn threshold — percent of a model's DAILY allowance at which
-// the user is offered a switch to the other traffic class. Daily only: RPM/TPM
-// are rolling windows that recover within a minute, so warning on those would
-// nag about a condition that fixes itself.
-//
-// Floor of 50 because a warning below half-spent is noise; 100 means "only
-// warn once actually exhausted".
-const QUOTA_WARN_MIN = 50;
-const QUOTA_WARN_MAX = 100;
-const QUOTA_WARN_DEFAULT = 95;
-
 // ─── Agent Loop form ──────────────────────────────────────────────────────
 interface AgentLoopForm {
   max_rounds: number;
@@ -122,10 +110,6 @@ interface AgentLoopForm {
   // on every spawn, so a change here binds without a restart. Range 1..5 —
   // each extra level multiplies concurrent model spend.
   max_subagent_recursion_depth: number;
-  // Percent of the daily QGenie allowance at which to offer a traffic-class
-  // switch. Stored under forge_config.chat.qgenie_quota_warn_percent and read
-  // by the chat store at end-of-turn, so a change binds on the next turn.
-  qgenie_quota_warn_percent: number;
 }
 
 const form = reactive<AgentLoopForm>({
@@ -140,7 +124,6 @@ const form = reactive<AgentLoopForm>({
   bash_auto_background_enabled: AUTO_BG_ENABLED_DEFAULT,
   bash_auto_background_threshold_ms: AUTO_BG_THRESHOLD_DEFAULT,
   max_subagent_recursion_depth: RECURSION_DEPTH_DEFAULT,
-  qgenie_quota_warn_percent: QUOTA_WARN_DEFAULT,
 });
 
 // Full persisted `chat` object, round-tripped so the backend's shallow
@@ -189,12 +172,6 @@ function syncForm(): void {
         ch.max_subagent_recursion_depth,
       );
     }
-    // Absent -> keep the form default (95).
-    if (typeof ch.qgenie_quota_warn_percent === "number") {
-      form.qgenie_quota_warn_percent = clampQuotaWarn(
-        ch.qgenie_quota_warn_percent,
-      );
-    }
   } else {
     rawChat.value = {};
   }
@@ -237,22 +214,6 @@ function clampAutoBgThreshold(value: unknown): number {
   return Math.min(AUTO_BG_THRESHOLD_MAX, Math.max(AUTO_BG_THRESHOLD_MIN, n));
 }
 
-/**
- * Coerce a QGenie quota warn percent into the permitted band.
- *
- * Mirrors the two clamps above: a cleared `v-model.number` field yields `""` /
- * `null` and `Number("")` is `0`, which would mean "warn immediately, always"
- * — so blank restores the default rather than turning the prompt into a nag.
- */
-function clampQuotaWarn(value: unknown): number {
-  if (value === "" || value === null || value === undefined) {
-    return QUOTA_WARN_DEFAULT;
-  }
-  const n = Math.round(Number(value));
-  if (!Number.isFinite(n)) return QUOTA_WARN_DEFAULT;
-  return Math.min(QUOTA_WARN_MAX, Math.max(QUOTA_WARN_MIN, n));
-}
-
 function buildPayload(): Partial<AppConfig> {
   const compaction = resolveCompactionRatios(
     form.compaction_target_ratio,
@@ -286,9 +247,6 @@ function buildPayload(): Partial<AppConfig> {
       // honest about what the UI shows.
       max_subagent_recursion_depth: clampRecursionDepth(
         form.max_subagent_recursion_depth,
-      ),
-      qgenie_quota_warn_percent: clampQuotaWarn(
-        form.qgenie_quota_warn_percent,
       ),
     },
   };
@@ -843,35 +801,6 @@ onMounted(async () => {
             />
             <div class="config-comment">
               {{ t("appConfig.maxSubagentRecursionDepthDesc") }}
-            </div>
-          </div>
-
-          <!-- ═══ QGenie quota warn threshold (internal edition only) ══════
-               QGenie meters each model into two independent daily allowances
-               (API/SDK and IDE/CLI). At this share of the ACTIVE one, the app
-               offers to move subsequent requests to the other.
-
-               Gated on IS_INTERNAL because the QGenie provider ships only with
-               the internal edition — `internal_config.toml` is excluded from
-               the release bundle entirely, so on an external build there is no
-               QGenie model for this threshold to apply to and the field would
-               be a setting that governs nothing. Being a build-time constant,
-               the whole block is dead-code-eliminated there. -->
-          <div v-if="IS_INTERNAL" class="config-field">
-            <label class="config-label">
-              {{ t("appConfig.qgenieQuotaWarnPercentLabel") }}
-            </label>
-            <input
-              v-model.number="form.qgenie_quota_warn_percent"
-              type="number"
-              :min="QUOTA_WARN_MIN"
-              :max="QUOTA_WARN_MAX"
-              step="1"
-              class="config-input config-number"
-              data-testid="qgenie-quota-warn-percent-input"
-            />
-            <div class="config-comment">
-              {{ t("appConfig.qgenieQuotaWarnPercentDesc") }}
             </div>
           </div>
         </div>

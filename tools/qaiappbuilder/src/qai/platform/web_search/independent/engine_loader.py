@@ -34,8 +34,8 @@ __all__ = ["EngineSpec", "build_engines", "load_engine_specs"]
 
 _log = get_logger(__name__)
 
-#: SecretStore namespace credentials are stored under (shared with the CEBot /
-#: cloud-provider paths). The per-engine key is ``EngineSpec.credential_key``.
+#: SecretStore namespace credentials are stored under (shared with the
+#: cloud-provider path). The per-engine key is ``EngineSpec.credential_key``.
 _PROVIDER_SECRET_SERVICE = "qai.model_catalog.provider"  # noqa: S105 — namespace, not a secret
 
 #: The engine transport kind that drives credential-free browser handling.

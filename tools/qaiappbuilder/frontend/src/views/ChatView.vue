@@ -94,8 +94,6 @@ import {
   type ForkConfirmPayload,
 } from "@/composables/useConversationFork";
 import { useRouter } from "vue-router";
-import MbProIframe from "@/components/pipeline/MbProIframe.vue";
-import { useProConnection } from "@/composables/useProConnection";
 import {
   ICON_CHEVRON_DOWN,
   ICON_CHEVRON_UP,
@@ -408,19 +406,11 @@ const { peekTransport } = useChatTransports();
 const activeTab = computed(() => store.activeTab);
 const activeTabId = computed(() => store.activeTabId);
 
-const { isConnectedFor } = useProConnection();
-const activeTabIdStr = computed(() => activeTabId.value !== null ? String(activeTabId.value) : null);
-const showMbProIframe = computed(() =>
-  store.activeTab?.activeMode === "pro" &&
-  activeTabIdStr.value !== null &&
-  isConnectedFor(activeTabIdStr.value),
-);
-
 // Mode-intro card visibility. Rendered as an on-demand overlay attached
 // to a top-right ⓘ button (see the template + ModeIntroCard for the full
 // rationale). The card only makes sense when the tab ALREADY has messages
 // — an empty tab is covered by the mode's dedicated empty-state
-// (App Builder / GoMaster / Pro / Code / Model Builder), which provides
+// (App Builder / Code / Model Builder), which provides
 // the same 3-step guide as a full-screen welcome; showing a second overlay
 // on top of that would be redundant and cluttered.
 //
@@ -441,10 +431,8 @@ const introMode = computed<IntroMode | null>(() => {
   const mode = tab.activeMode;
   if (
     mode === "app-builder" ||
-    mode === "gomaster" ||
     mode === "model-build" ||
     mode === "model-hub" ||
-    mode === "pro" ||
     mode === "code"
   ) {
     return mode;
@@ -968,9 +956,6 @@ function onFillPrompt(prompt: string): void {
 const {
   requestOpenMyApps,
   requestOpenPromote,
-  requestOpenOptimize,
-  requestOpenProSettings,
-  requestOpenProConnect,
   requestOpenCodePersona,
   requestOpenCodeContext,
 } = useModeFrameTriggers();
@@ -981,15 +966,6 @@ function onModeIntroAction(id: string): void {
       break;
     case "open-promote":
       requestOpenPromote();
-      break;
-    case "open-optimize":
-      requestOpenOptimize();
-      break;
-    case "open-pro-settings":
-      requestOpenProSettings();
-      break;
-    case "open-pro-connect":
-      requestOpenProConnect();
       break;
     case "open-code-persona":
       requestOpenCodePersona();
@@ -1491,8 +1467,6 @@ useHeaderActions((): HeaderAction[] => [
           >×</button>
         </div>
       </transition>
-
-      <MbProIframe v-if="showMbProIframe" :tab-id="activeTabIdStr!" />
 
       <ChatMessageList
         ref="messageListRef"

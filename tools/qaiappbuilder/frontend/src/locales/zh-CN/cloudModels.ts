@@ -60,18 +60,8 @@ const cloudModels = {
     desc: "云端模型已为你预先配置好，只需填入 API 密钥即可开始使用。",
     cta: "设置 API 密钥",
   },
-  apiKeyDialog: {
-    title: "设置 API 密钥",
-    subtitle: "该密钥将应用于所有预配置的云端模型。",
-    placeholder: "请输入你的 API 密钥",
-    save: "保存",
-    cancel: "取消",
-    saveSuccess: "API 密钥已保存",
-    saveError: "保存 API 密钥失败",
-  },
   apiKeyError: {
     message: "该云端模型需要先设置 API 密钥才能使用。",
-    setKeyCta: "设置 API 密钥",
     goToSettingsCta: "云端模型设置",
   },
   pinProvider: "置顶此 Provider",

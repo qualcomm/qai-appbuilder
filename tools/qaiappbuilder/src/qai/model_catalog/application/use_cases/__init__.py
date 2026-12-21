@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from .cancel_download import CancelDownloadUseCase
 from .get_model_entry import GetModelEntryUseCase
-from .get_qgenie_quota import QGENIE_PROVIDER_ID, GetQGenieQuotaUseCase
 from .list_cloud_models import ListCloudModelsUseCase
 from .list_download_jobs import ListDownloadJobsUseCase
 from .list_model_entries import ListModelEntriesUseCase
@@ -83,9 +82,6 @@ __all__ = [
     "RemoveVersionCommand",
     # Functional block 2 (cloud models)
     "ListCloudModelsUseCase",
-    # QGenie dual-bucket quota (sidebar gauge + exhaustion switch)
-    "GetQGenieQuotaUseCase",
-    "QGENIE_PROVIDER_ID",
     # Provider auth-mode contract (keyless / SSO token-pool providers)
     "AUTH_MODE_API_KEY",
     "AUTH_MODE_SSO",

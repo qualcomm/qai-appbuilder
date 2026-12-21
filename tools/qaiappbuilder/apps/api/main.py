@@ -79,10 +79,6 @@ from interfaces.http.routes.conversations_search import build_router as build_co
 from interfaces.http.routes.scheduled_tasks import build_router as build_scheduled_tasks_router
 from interfaces.http.routes.events import build_router as build_events_router
 from interfaces.http.routes.events import build_ws_router as build_events_ws_router
-from interfaces.http.routes.mb_pro_session import build_router as build_mb_pro_session_router
-from interfaces.http.routes.gomaster_session import build_router as build_gomaster_session_router
-from interfaces.http.routes.gomaster import build_router as build_gomaster_router
-from interfaces.http.routes.gomaster_optimize import build_router as build_gomaster_optimize_router
 from interfaces.http.routes.gallery_submit import build_router as build_gallery_submit_router
 from interfaces.http.routes.search_engines import build_router as build_search_engines_router
 from interfaces.http.routes.remote_deploy import build_router as build_remote_deploy_router
@@ -345,28 +341,6 @@ def create_app(
     # ``POST /start`` here on purpose — spawning a process must go through
     # the LLM tool layer so the permission-ask + audit pipeline runs.
     app.include_router(build_background_process_router(container=container))
-    # MB Pro (Model Builder Pro) session-control routes — back the chat
-    # composer's「Pro / 增强」mode connect/disconnect buttons. Handlers are
-    # is_internal-gated (404 on external); messages still flow through the
-    # normal chat WS/SSE via the ``query::mb_pro`` hint.
-    app.include_router(build_mb_pro_session_router(container=container))
-    # GoMaster online-integration session-control routes — back the chat
-    # composer's「GoMaster 在线」mode connect/disconnect buttons + the "open the
-    # original GoMaster site" link. Handlers are is_internal-gated (404 on
-    # external; native-url never disclosed there); Agent chat messages still
-    # flow through the normal chat WS/SSE via the ``query::gomaster`` hint, and
-    # non-chat capabilities via the /api/gomaster/* REST proxy routes.
-    app.include_router(build_gomaster_session_router(container=container))
-    # GoMaster online-integration REST/stream capability-proxy routes
-    # (/api/gomaster/*) — back the「GoMaster 在线」panels (graph optimize diff,
-    # real-time QNN logs, model graph, benchmark, artifacts download). Handlers
-    # are is_internal-gated (404 on external); SSE relayed byte-for-byte.
-    app.include_router(build_gomaster_router(container=container))
-    # GoMaster External Auto-Optimize proxy routes (/api/gomaster/optimize/*) —
-    # the ``external`` link: upload ONNX → async optimize job → poll → download
-    # optimized model + report. is_internal-gated + gomaster_mode-gated (404
-    # when the external link is not wired).
-    app.include_router(build_gomaster_optimize_router(container=container))
     # Gallery submission proxy routes (/api/gallery/*) — scan workspace for
     # model artifacts and forward the packaged submission to the external
     # Model Gallery dashboard (upload endpoint in

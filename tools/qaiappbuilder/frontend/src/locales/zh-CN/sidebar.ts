@@ -49,7 +49,6 @@ const sidebar = {
   thisWeek: "本周",
   title: "QAI Appbuilder",
   titleAppBuilder: "QAI Appbuilder",
-  titlePro: "QAI Appbuilder Pro",
   today: "今天",
   toggleSubAgents: "显示/隐藏子 Agent",
   toolCalls: "工具调用 {n} 次",

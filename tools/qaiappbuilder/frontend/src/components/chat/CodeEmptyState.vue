@@ -11,8 +11,8 @@
  * + two primary CTAs (Pick persona / Upload code) that route via the
  * shared `useModeFrameTriggers` bump-token bus to ModeFrameCoding.
  *
- * Design parity: mirrors the visual language of AppBuilderEmptyState /
- * GomasterEmptyState / ProEmptyState so the mode welcome screens read as
+ * Design parity: mirrors the visual language of AppBuilderEmptyState so the
+ * mode welcome screens read as
  * one family. Copy is shared with the intro-card overlay via i18n keys
  * (`modeIntro.code.*`) — single source of truth for the mode's onboarding
  * language.

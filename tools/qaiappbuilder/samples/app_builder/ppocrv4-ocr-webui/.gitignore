@@ -1,5 +1,0 @@
-logs/
-__pycache__/
-*.pyc
-models/*/weights/
-models/*/weights.json

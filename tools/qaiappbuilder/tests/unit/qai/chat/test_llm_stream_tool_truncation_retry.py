@@ -313,4 +313,3 @@ def test_only_ordinary_cloud_turns_defer_the_notice() -> None:
     assert _defers_length_notice("qai-service::qwen3.7-max") is True
     assert _defers_length_notice("deepseek-v4.1-flash") is True
     assert _defers_length_notice("local::some-model") is False
-    assert _defers_length_notice("query::cebot") is False

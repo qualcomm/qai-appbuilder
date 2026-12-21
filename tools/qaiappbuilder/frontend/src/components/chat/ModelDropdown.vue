@@ -159,38 +159,6 @@ async function fetchCloudProviders(): Promise<void> {
   }
 }
 
-// ─── Query services (internal-only) ─────────────────────────────────────────
-// A query service is selected like a model but routes via a `query::<id>`
-// model hint. The backend `/api/model-catalog/query-services` endpoint is
-// edition-gated: it returns the configured services on internal builds and an
-// empty list on external — so on external editions the dropdown shows no
-// "查询服务" group at all (no extra UI gating needed here). Rendered ABOVE the
-// cloud models group (per product placement).
-
-interface QueryServiceEntry {
-  service_id: string;
-  display_name: string;
-  model_id: string; // the `query::<id>` hint selected by clicking the row
-}
-
-interface QueryServicesResponse {
-  services: QueryServiceEntry[];
-}
-
-const queryServices = ref<QueryServiceEntry[]>([]);
-
-async function fetchQueryServices(): Promise<void> {
-  try {
-    const res = await apiJson<QueryServicesResponse>(
-      "GET",
-      "/api/model-catalog/query-services",
-    );
-    queryServices.value = res.services ?? [];
-  } catch {
-    queryServices.value = [];
-  }
-}
-
 // ─── Local model run state (V1 index.html:1022-1024) ─────────────────────────
 // V1 shows a per-local-model "● Running" / "○ Stopped" indicator derived from
 // `m.is_running`. The V2 `/api/service/models` payload lists models on disk
@@ -294,19 +262,6 @@ const filteredCloud = computed<CloudEntry[]>(() =>
   cloudEntries.value.filter(
     (entry) => isCloudEntryVisible(entry) && matchesCloud(entry),
   ),
-);
-
-function matchesQueryService(entry: QueryServiceEntry): boolean {
-  const q = searchTerm.value.trim().toLowerCase();
-  if (q === "") return true;
-  return (
-    entry.display_name.toLowerCase().includes(q) ||
-    entry.service_id.toLowerCase().includes(q)
-  );
-}
-
-const filteredQueryServices = computed<QueryServiceEntry[]>(() =>
-  queryServices.value.filter(matchesQueryService),
 );
 
 /**
@@ -437,14 +392,6 @@ function pickCloud(entry: CloudEntry): void {
   close();
 }
 
-function pickQueryService(entry: QueryServiceEntry): void {
-  // A query service is selected via its `query::<id>` model hint; the routing
-  // layer (ProviderRoutingLLMStream) dispatches `query::*` to the internal
-  // query-service transport. No provider slug (empty, like local picks).
-  emit("select", entry.model_id, "");
-  close();
-}
-
 function gotoService(): void {
   close();
   void router.push("/service");
@@ -464,10 +411,10 @@ function scrollToSelected(): void {
 }
 
 // After any data source finishes loading, the selected item may now be rendered.
-// Watch the loading flags and query-services list; scroll once the selected
+// Watch the loading flags; scroll once the selected
 // element appears in the DOM.
 watch(
-  [localLoading, cloudLoading, queryServices],
+  [localLoading, cloudLoading],
   () => {
     void nextTick(scrollToSelected);
   },
@@ -501,7 +448,6 @@ onMounted(() => {
   void fetchLocalModels();
   void fetchCloudModels();
   void fetchCloudProviders();
-  void fetchQueryServices();
   runtimeStore.acquire();
 });
 
@@ -624,44 +570,6 @@ onBeforeUnmount(() => {
         >✓</span>
       </div>
 
-      <!-- ── 查询服务 / Query Services group (internal-only) ──────────
-           Rendered ABOVE the cloud models group (product placement). The
-           backend `/api/model-catalog/query-services` endpoint returns an
-           empty list on external editions, so this whole group is absent
-           there (no extra gating needed). A query service is selected via its
-           `query::<id>` model hint; the routing layer dispatches it to the
-           internal query-service transport. -->
-      <template v-if="filteredQueryServices.length > 0">
-        <div class="model-group-label">
-          {{ t('chat.modelDropdownGroupQueryServices') }}
-        </div>
-        <div
-          v-for="svc in filteredQueryServices"
-          :key="svc.model_id"
-          class="model-item"
-          :class="{ selected: isSelected(svc.model_id, '') }"
-          role="option"
-          :aria-selected="isSelected(svc.model_id, '')"
-          @click="pickQueryService(svc)"
-        >
-          <span
-            class="model-item-icon"
-            aria-hidden="true"
-          >🔍</span>
-          <div class="model-item-info">
-            <div class="model-item-name">
-              {{ svc.display_name }}
-            </div>
-            <div class="model-item-meta">
-              <span class="badge badge-cloud">{{ t('chat.modelDropdownQueryServiceBadge') }}</span>
-            </div>
-          </div>
-          <span
-            v-if="isSelected(svc.model_id, '')"
-            class="model-item-check"
-          >✓</span>
-        </div>
-      </template>
 
       <!-- ── Cloud groups ──────────────────────────── -->
       <div

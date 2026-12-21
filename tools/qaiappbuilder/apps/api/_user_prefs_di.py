@@ -71,26 +71,6 @@ _PROXY_SECRET_KEY = "proxy_password"  # noqa: S105 — keyring KEY name, not a s
 _PROXY_MASK = "****"
 
 
-def _resolve_gomaster_mode(container: object) -> str:
-    """Resolve the GoMaster link mode from edition config ("external" default).
-
-    Internal-only + edition-excluded: the ``get_query_services`` import is local
-    and guarded so a stripped external tree never crashes, and returns the safe
-    "external" default when not internal / not configured.
-    """
-    settings = getattr(container, "settings", None)
-    if settings is None or not getattr(settings, "is_internal", False):
-        return "external"
-    try:
-        from qai.platform.edition import get_query_services
-
-        fields = get_query_services().get("gomaster") or {}
-        mode = str(fields.get("gomaster_mode", "external")).lower()
-        return mode if mode in ("external", "agent", "both") else "external"
-    except Exception:  # pragma: no cover — excluded on external
-        return "external"
-
-
 @dataclass(slots=True)
 class UserPrefsServices:
     """Application services / ports for the ``user_prefs`` namespace.
@@ -188,18 +168,6 @@ def build_user_prefs_services(container: Container) -> UserPrefsServices:
         load_forge_config_use_case=_ld(
             LoadForgeConfigUseCase,
             bind_host=bind_host,
-            # internal-only edition gate for the「Pro / 增强」toolbar module
-            # (mb-pro-integration-plan.md §6/§7 layer ①). When the build is
-            # internal, the use case injects the ``pro`` toolbar module so the
-            # button renders; external builds leave it absent.
-            is_internal=bool(
-                getattr(getattr(container, "settings", None), "is_internal", False)
-            ),
-            # Which GoMaster link is wired (edition config; "external" default).
-            # Surfaced on the gomaster toolbar module so the composer skips the
-            # ``query::gomaster`` chat route in external mode (one-click optimize,
-            # not a conversation) and the empty-state shows the GoMaster intro.
-            gomaster_mode=_resolve_gomaster_mode(container),
         ),
         get_proxy_use_case=_ld(
             GetProxyUseCase,

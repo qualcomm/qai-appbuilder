@@ -2469,7 +2469,7 @@ class AgentToolHandler:
             # from the main agent (it only injected ``max_tokens``, never the
             # GPT-5 / o-series temperature lock — so a family-locked sub-agent
             # turn could 400). The unified收口 covers all three: cloud opus still
-            # gets 16384, local still skips ``max_tokens``, query::/unknown still
+            # gets 16384, local still skips ``max_tokens``, unknown models still
             # stay unset. See ``test_provider_routing_sampling_defaults.py``.
             stream_request = LLMStreamRequest(
                 conversation_id=conversation_id,

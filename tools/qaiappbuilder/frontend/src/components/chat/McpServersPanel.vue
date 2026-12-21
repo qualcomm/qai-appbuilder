@@ -240,7 +240,7 @@ const hasDynamicSource = computed(() => catalogSources.value.length > 1);
 const registryLoaded = computed(() => marketOnline.value.length > 0);
 
 // Whether the selected source is an online browsable source — the official
-// `registry` OR any custom source (QGenie / CEFlow / user-added). Everything
+// `registry` OR any user-added custom source. Everything
 // that is NOT a local list ("all" shows the built-ins plus whatever is already
 // loaded; "curated" is purely local) browses over the network.
 //
@@ -265,7 +265,7 @@ const browseSourceId = computed(() =>
 );
 
 // Auto-load when the user switches to a browsable source (registry or any custom
-// source like QGenie / CEFlow). "all" and "curated" need no network call.
+// source). "all" and "curated" need no network call.
 watch(selectedSource, (src) => {
   if (src === "all" || src === "curated") return;
   void store.browseRegistry({
@@ -746,18 +746,8 @@ function isSecretField(name: string): boolean {
 }
 
 /** Resolve a header field's display label: look up headers_labels[name] as an i18n key,
- *  fall back to the raw value if the key is missing, then fall back to the header name.
- *  Well-known header names (e.g. X-User-Id) are always mapped to their i18n labels. */
+ *  fall back to the raw value if the key is missing, then fall back to the header name. */
 function resolveHeaderLabel(entry: typeof installEntry.value, name: string): string {
-  // Global well-known header name overrides — apply regardless of headers_labels.
-  const WELL_KNOWN: Record<string, string> = {
-    "X-User-Id": "mcpServers.market.headerLabels.cebotXUserId",
-  };
-  const wellKnownKey = WELL_KNOWN[name];
-  if (wellKnownKey) {
-    const translated = t(wellKnownKey);
-    if (translated !== wellKnownKey) return translated;
-  }
   const raw = entry?.headers_labels?.[name];
   if (!raw) return name;
   const translated = t(raw);
@@ -932,7 +922,7 @@ async function _doInstall(
     if (status.connected) {
       closeInstallModal();
       // Verify the connection is actually functional by running a test call.
-      // Some servers (e.g. CEBot) accept the handshake regardless of credentials
+      // Some servers accept the handshake regardless of credentials
       // and only reject tool calls — this catches that silent failure.
       try {
         const tested = await store.test(status.name);
@@ -1725,14 +1715,6 @@ onUnmounted(() => {
                   data-testid="mcp-install-header"
                 />
               </div>
-              <!-- Warn for servers that only validate credentials at tool-call time -->
-              <p
-                v-if="installEntry?.id === 'CEBot_MCP'"
-                class="mcp-market__hint mcp-market__hint--warn"
-                data-testid="mcp-credential-deferred-warn"
-              >
-                {{ t("mcpServers.market.credentialDeferredHint") }}
-              </p>
             </template>
           </div>
           <footer class="mcp-modal__footer">
@@ -2287,10 +2269,6 @@ onUnmounted(() => {
   font-size: var(--text-sm);
   color: var(--text-secondary);
   margin: 0;
-}
-.mcp-market__hint--warn {
-  color: var(--warning, #d97706);
-  margin-top: 6px;
 }
 .mcp-oauth-error {
   font-size: var(--text-sm);

@@ -47,7 +47,6 @@ import index from "./en/index";
 import input from "./en/input";
 import language from "./en/language";
 import layout from "./en/layout";
-import mbPro from "./en/mbPro";
 import mcpServers from "./en/mcpServers";
 import modeIntro from "./en/modeIntro";
 import modelBuilder from "./en/modelBuilder";
@@ -59,7 +58,6 @@ import policyTemplates from "./en/policyTemplates";
 import promptEnhance from "./en/promptEnhance";
 import promptHistory from "./en/promptHistory";
 import promptSnapshot from "./en/promptSnapshot";
-import qgenieQuota from "./en/qgenieQuota";
 import quota from "./en/quota";
 import reboot from "./en/reboot";
 import renameDialog from "./en/renameDialog";
@@ -118,7 +116,6 @@ const en = {
   input,
   language,
   layout,
-  mbPro,
   mcpServers,
   modeIntro,
   modelBuilder,
@@ -130,7 +127,6 @@ const en = {
   promptEnhance,
   promptHistory,
   promptSnapshot,
-  qgenieQuota,
   quota,
   reboot,
   renameDialog,

@@ -6,12 +6,11 @@
 <script setup lang="ts">
 /**
  * ModeIntroCard — top-right overlay onboarding helper for App Builder /
- * GoMaster / Model Builder / Pro / Code modes.
+ * Model Builder / Model Hub / Code modes.
  *
  * UX contract (2026-07-17 refresh):
  *   1. **Empty conversation** — the mode's dedicated empty-state screen
- *      (AppBuilderEmptyState / GomasterEmptyState / ProEmptyState /
- *      CodeEmptyState / etc.) already provides the full 3-step onboarding
+ *      (AppBuilderEmptyState / CodeEmptyState / etc.) already provides the full 3-step onboarding
  *      as a landing surface. The parent (ChatView) suppresses this card
  *      entirely in that case. This component is designed for the
  *      "conversation has messages" state.
@@ -50,7 +49,7 @@ const emit = defineEmits<{
   "fill-prompt": [prompt: string];
   /**
    * A chip whose action is a semantic UI navigation — the parent decides
-   * what to do (`open-my-apps` / `open-promote` / `open-optimize` / …).
+   * what to do (`open-my-apps` / `open-promote` / …).
    * Kept as a stable string id so new modes can add new chip actions without
    * changing the emit shape.
    */
@@ -112,12 +111,6 @@ const steps = computed<string[]>(() => {
         t("modeIntro.appBuilder.step2"),
         t("modeIntro.appBuilder.step3"),
       ];
-    case "gomaster":
-      return [
-        t("modeIntro.gomaster.step1"),
-        t("modeIntro.gomaster.step2"),
-        t("modeIntro.gomaster.step3"),
-      ];
     case "model-build":
       return [
         t("modeIntro.modelBuilder.step1"),
@@ -129,13 +122,6 @@ const steps = computed<string[]>(() => {
         t("modeIntro.modelHub.step1"),
         t("modeIntro.modelHub.step2"),
         t("modeIntro.modelHub.step3"),
-      ];
-    case "pro":
-      return [
-        t("modeIntro.pro.step1"),
-        t("modeIntro.pro.step2"),
-        t("modeIntro.pro.step3"),
-        t("modeIntro.pro.step4"),
       ];
     case "code":
       return [
@@ -153,10 +139,6 @@ const chips = computed<Chip[]>(() => {
         { id: "open-my-apps", label: t("modeIntro.appBuilder.chipMyApps"), kind: "action" },
         { id: "open-promote", label: t("modeIntro.appBuilder.chipPromote"), kind: "action" },
       ];
-    case "gomaster":
-      return [
-        { id: "open-optimize", label: t("modeIntro.gomaster.chipOptimize"), kind: "action" },
-      ];
     case "model-build":
       return [
         { id: "open-promote", label: t("modeIntro.modelBuilder.chipPromote"), kind: "action" },
@@ -164,11 +146,6 @@ const chips = computed<Chip[]>(() => {
     case "model-hub":
       return [
         { id: "open-promote", label: t("modeIntro.modelHub.chipPromote"), kind: "action" },
-      ];
-    case "pro":
-      return [
-        { id: "open-pro-settings", label: t("modeIntro.pro.chipSettings"), kind: "action" },
-        { id: "open-pro-connect", label: t("modeIntro.pro.chipConnect"), kind: "action" },
       ];
     case "code":
       return [
@@ -182,14 +159,10 @@ const titleKey = computed<string>(() => {
   switch (props.mode) {
     case "app-builder":
       return "modeIntro.appBuilder.title";
-    case "gomaster":
-      return "modeIntro.gomaster.title";
     case "model-build":
       return "modeIntro.modelBuilder.title";
     case "model-hub":
       return "modeIntro.modelHub.title";
-    case "pro":
-      return "modeIntro.pro.title";
     case "code":
       return "modeIntro.code.title";
   }
@@ -199,14 +172,10 @@ const subtitleKey = computed<string>(() => {
   switch (props.mode) {
     case "app-builder":
       return "modeIntro.appBuilder.subtitle";
-    case "gomaster":
-      return "modeIntro.gomaster.subtitle";
     case "model-build":
       return "modeIntro.modelBuilder.subtitle";
     case "model-hub":
       return "modeIntro.modelHub.subtitle";
-    case "pro":
-      return "modeIntro.pro.subtitle";
     case "code":
       return "modeIntro.code.subtitle";
   }

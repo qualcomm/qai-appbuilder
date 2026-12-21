@@ -130,8 +130,8 @@ def resolve_system_model(
     System-level calls are the validator (验收), the manager speaker-selector
     (选发言人) and the social-style policy (社交风格) — work the discussion does
     on its own behalf, NOT a participant speaking.  A discussion is fully
-    self-contained: it never depends on an externally supplied ``model_id``
-    (e.g. ``query::mb_pro``).  The model source is, in order:
+    self-contained: it never depends on an externally supplied ``model_id``.
+    The model source is, in order:
 
     1. the selected mode's ``flow_policy.system_model_id`` (a dedicated,
        mode-template-level setting the user configures), when set;

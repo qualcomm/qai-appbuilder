@@ -229,31 +229,9 @@ function turnStampFields(
   // left selected model instead of each role's own model). For single-Agent
   // chat `streamingSenderModelId` is null → falls back to `tab.modelId`
   // (unchanged behaviour).
-  // Pro (MB Pro) mode: the outgoing transport overrides model_id to
-  // `query::mb_pro` (useChatTransport), and the BACKEND persists the assistant
-  // message with `model_id="query::mb_pro"` (streaming.py _finalize). But
-  // `tab.modelId` is the user's separately-selected real model — so without
-  // this branch the LIVE-committed message would be stamped with the real
-  // model while the SAME message reloaded from DB carries `query::mb_pro`,
-  // an inconsistency that breaks per-message source detection (sender label /
-  // avatar). Stamp `query::mb_pro` so realtime and reload agree, making
-  // `msg.modelId === "query::mb_pro"` a reliable per-message key (symmetric
-  // with how CEBot is `query::cebot` in both paths).
-  //
-  // ORDER MATTERS: a multi-Agent discussion speaker's own model
-  // (`streamingSenderModelId`) ALWAYS wins — discussion and Pro mode are
-  // independent and CAN coexist (activeMode==='pro' + discussion.isDiscussion),
-  // so checking Pro first would clobber each speaker's model with
-  // `query::mb_pro` and reintroduce the "every discussion bubble shows the
-  // same model" regression this stamp was designed to avoid. So: speaker model
-  // first, then Pro, then the tab default. (`activeMode` is still 'pro' at
-  // commit time; we only use it to derive the stamp — the durable per-message
-  // judgment key is the stamped `msg.modelId`, not the tab-level activeMode.)
   const stampModelId = tab.streamingSenderModelId
     ? tab.streamingSenderModelId
-    : tab.activeMode === "pro"
-      ? "query::mb_pro"
-      : tab.modelId;
+    : tab.modelId;
   return {
     ...(usage !== null ? { usage } : {}),
     ...(perf !== null ? { perf } : {}),

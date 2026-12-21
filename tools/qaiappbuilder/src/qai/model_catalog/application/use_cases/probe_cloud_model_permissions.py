@@ -300,8 +300,8 @@ class ProbeCloudModelPermissionsUseCase:
 
         api_key = self._resolve_key(provider_id)
         if not api_key:
-            # No credential for this provider yet (e.g. qgenie first-launch
-            # before the user pastes their API key). Skip: the "no key"
+            # No credential for this provider yet (e.g. before the user
+            # pastes their API key). Skip: the "no key"
             # onboarding UI is the appropriate signal, not a "denied" mark.
             return (provider_id, None)
 
@@ -404,9 +404,9 @@ def _matches_returned(configured: str, returned: set[str]) -> bool:
     """
     if configured in returned:
         return True
-    # Try stripping our stored prefix (``anthropic::``, ``azure::``, ``vertexai::``,
-    # ``query::``) → does the bare id appear? qgenie's TOML seed uses
-    # ``<vendor>::<name>`` while some OpenAI-compat endpoints echo just the
+    # Try stripping our stored prefix (``anthropic::``, ``azure::``, ``vertexai::``)
+    # → does the bare id appear? Some configs use ``<vendor>::<name>`` while
+    # some OpenAI-compat endpoints echo just the
     # bare ``<name>``.
     if "::" in configured:
         bare = configured.split("::", 1)[1]

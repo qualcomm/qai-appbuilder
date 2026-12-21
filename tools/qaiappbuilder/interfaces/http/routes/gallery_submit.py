@@ -59,8 +59,7 @@ _QNN_VERSION_PATTERN = re.compile(
 #: In-process registry of background gallery uploads, keyed by our own
 #: ``upload_id`` (a uuid, distinct from the dashboard's upload_id). Each entry
 #: is a mutable dict the background task updates and the progress route reads.
-#: This is intentionally process-local (single-worker desktop app); it mirrors
-#: the ``gomaster_optimize`` background-upload + poll pattern.
+#: This is intentionally process-local (single-worker desktop app).
 _UPLOADS: dict[str, dict[str, Any]] = {}
 
 #: Strong refs to in-flight upload tasks so the event loop does not GC them

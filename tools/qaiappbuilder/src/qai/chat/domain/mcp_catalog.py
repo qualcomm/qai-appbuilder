@@ -60,10 +60,8 @@ from dataclasses import dataclass
 __all__ = [
     "CURATED_CATALOG",
     "EXTERNAL_CURATED_CATALOG",
-    "INTERNAL_CURATED_CATALOG",
     "CuratedCatalogEntry",
     "McpInstallType",
-    "build_internal_curated_catalog",
     "get_catalog_entry",
 ]
 
@@ -167,142 +165,7 @@ class CuratedCatalogEntry:
 
 
 # ---------------------------------------------------------------------------
-# Qualcomm internal MCP entries (internal edition only).
-#
-# The entry SHAPE lives here (ids, display names, descriptions, header schema,
-# i18n label keys) — it is code. The ENDPOINT VALUES do NOT: they are
-# internal-only pure-data config, so per ``PROJECT-RULES.md §3.8.1(2)`` they
-# live in ``src/qai/platform/edition/internal_config.toml [mcp_catalog]``, a
-# subtree physically excluded from external artifacts. This module ships to
-# BOTH editions (``src/qai/`` is on the release whitelist), so an intranet
-# hostname written here would land verbatim in the open-source drop — the exact
-# leak ``check_release --scan-sensitive`` exists to catch (defence layer 4; both
-# hosts are registered keywords there, so re-hardcoding one fails the release).
-# The hosts are deliberately not named even in this comment: the scan reads
-# comments too, and a comment is the easiest place for a literal to survive a
-# refactor unnoticed.
-#
-# The endpoints are injected at COMPOSITION time by
-# ``qai.chat.adapters.mcp_client.resolve_curated_catalog`` under the existing
-# ``is_internal`` gate — the same seam that already reads
-# ``get_mcp_hub_urls()`` for the registry-source presets. This keeps the domain
-# pure (no I/O, no literals) and keeps the external artifact literal-free by
-# construction rather than by a reviewer noticing.
-# ---------------------------------------------------------------------------
-
-# The QGenie MCPHub-fronted servers: (path slug, entry id, display name,
-# description). All three share one hub base URL, one OAuth discovery document,
-# and one URL shape — ``{base}/connect/{slug}/mcp`` — so they are expanded from
-# this table instead of being spelled out four times.
-_QGENIE_HUB_SERVERS: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "qgenie_chat",
-        "qgenie-chat",
-        "QGenie Chat",
-        "Qualcomm AI chat assistant via QGenie MCPHub — access Qualcomm-hosted "
-        "AI models and chat capabilities through the MCP protocol.",
-    ),
-    (
-        "teams",
-        "teams",
-        "Teams",
-        "Microsoft Teams integration via QGenie MCPHub — send messages, "
-        "manage channels, and access Teams data through the MCP protocol.",
-    ),
-    (
-        "outlook",
-        "outlook",
-        "Outlook",
-        "Microsoft Outlook integration via QGenie MCPHub — read and send emails, "
-        "manage calendar events, and access Outlook data through the MCP protocol.",
-    ),
-)
-
-
-def build_internal_curated_catalog(
-    *,
-    cebot_url: str = "",
-    cebot_homepage: str = "",
-    qgenie_mcphub_base: str = "",
-) -> tuple[CuratedCatalogEntry, ...]:
-    """Build the internal curated entries from injected endpoint values.
-
-    Pure function — the caller supplies the endpoints (internal edition: from
-    ``internal_config.toml [mcp_catalog]``; external edition: nothing, because
-    that whole package is excluded from the artifact).
-
-    An entry whose endpoint did not resolve is OMITTED rather than emitted with
-    an empty ``url``: a remote entry with no URL has nothing to connect to, so
-    listing it would only offer the user an install that must fail. With no
-    endpoints at all this returns ``()`` — which is precisely the external
-    edition's correct catalog.
-    """
-    entries: list[CuratedCatalogEntry] = []
-
-    # CEBot MCP — Qualcomm internal engineering assistant via HTTP + X-User-Id.
-    if cebot_url:
-        entries.append(
-            CuratedCatalogEntry(
-                id="CEBot_MCP",
-                name="CEBot MCP",
-                description=(
-                    "Qualcomm internal engineering assistant via CEBot — query "
-                    "technical knowledge, run diagnostics, and access Qualcomm "
-                    "internal tools."
-                ),
-                install_type="http",
-                command="",
-                args_template=(),
-                source="curated",
-                transport="http",
-                url=cebot_url,
-                headers_schema=("X-User-Id",),
-                headers_required=("X-User-Id",),
-                secret_fields=(),
-                headers_labels={
-                    "X-User-Id": "mcpServers.market.headerLabels.cebotXUserId"
-                },
-                homepage=cebot_homepage or cebot_url,
-            )
-        )
-
-    # QGenie MCPHub-fronted servers (OAuth 2.1 + PKCE via the hub's discovery
-    # document). ``rstrip("/")`` so a trailing slash in the config cannot
-    # produce a ``//connect`` URL that the hub rejects.
-    if qgenie_mcphub_base:
-        base = qgenie_mcphub_base.rstrip("/")
-        oauth_metadata_url = f"{base}/.well-known/oauth-authorization-server"
-        for slug, entry_id, display_name, description in _QGENIE_HUB_SERVERS:
-            entries.append(
-                CuratedCatalogEntry(
-                    id=entry_id,
-                    name=display_name,
-                    description=description,
-                    install_type="http",
-                    command="",
-                    args_template=(),
-                    source="curated",
-                    transport="http",
-                    url=f"{base}/connect/{slug}/mcp",
-                    oauth_metadata_url=oauth_metadata_url,
-                    homepage=base,
-                )
-            )
-
-    return tuple(entries)
-
-
-# Endpoint-free default: ``()`` in EVERY edition. The internal edition's real
-# entries are composed by ``resolve_curated_catalog`` (adapters layer) from the
-# edition config; this constant exists so the module-level ``CURATED_CATALOG``
-# below keeps its historical shape for callers that only need the static,
-# edition-independent set.
-INTERNAL_CURATED_CATALOG: tuple[CuratedCatalogEntry, ...] = (
-    build_internal_curated_catalog()
-)
-
-# ---------------------------------------------------------------------------
-# External (open-source) curated entries — shipped in BOTH editions.
+# External (open-source) curated entries.
 # These are publicly available npm packages that run locally via npx.
 # ---------------------------------------------------------------------------
 EXTERNAL_CURATED_CATALOG: tuple[CuratedCatalogEntry, ...] = (
@@ -455,12 +318,9 @@ EXTERNAL_CURATED_CATALOG: tuple[CuratedCatalogEntry, ...] = (
 )
 
 # ---------------------------------------------------------------------------
-# CURATED_CATALOG — the full combined catalog for internal builds.
-# External builds use EXTERNAL_CURATED_CATALOG only (see mcp_client.py).
+# CURATED_CATALOG — the full curated catalog.
 # ---------------------------------------------------------------------------
-CURATED_CATALOG: tuple[CuratedCatalogEntry, ...] = (
-    INTERNAL_CURATED_CATALOG + EXTERNAL_CURATED_CATALOG
-)
+CURATED_CATALOG: tuple[CuratedCatalogEntry, ...] = EXTERNAL_CURATED_CATALOG
 
 
 def get_catalog_entry(entry_id: str) -> CuratedCatalogEntry | None:

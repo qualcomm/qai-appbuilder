@@ -679,21 +679,6 @@ def build_app_builder_services(container: "Container") -> AppBuilderServices:
         user_root=user_pack_root_for_scan,
     )
 
-    # Edition runtime gate (edition-dual-form-design.md §3 layer 1 / §4.1).
-    # ``ppocrv4`` (OCR) is an internal-only Pack: the internal edition ships
-    # the model, the external edition does NOT bundle it and has no download
-    # source. Drop internal-only built-in Packs from the scanned manifests
-    # when running the external edition so the gallery / manifest provider /
-    # runner registry / dep descriptors all uniformly omit them — even if a
-    # not-yet-physically-stripped tree still carries the Pack dir (defence in
-    # depth on top of the layer-2 manifest.toml [exclude] removal). When the
-    # model is absent (external physical strip) this is a harmless no-op; the
-    # filesystem reader already returned nothing for it. The internal edition
-    # (the dev source tree you run by default) keeps every built-in Pack.
-    pack_manifests = _filter_internal_only_packs(
-        pack_manifests, is_internal=settings.is_internal
-    )
-
     # V1 deps-status 逐 pack 进度 parity — build the ``PackDepDescriptor``
     # list (model_id + absolute requirements.txt path) from the scanned
     # manifests so ``GET /deps-status/packs`` can proactively schedule the
@@ -1527,41 +1512,6 @@ def _pack_shared_pythonpath(container: "Container") -> tuple[Path, ...]:
     return ()
 
 
-#: Built-in Pack ``modelId`` values that are internal-only (edition-dual-form
-#: -design.md §4.1). The internal edition bundles the model + assets; the
-#: external edition neither bundles it nor has any download source, so it must
-#: never appear in the external gallery / runner registry. ``ppocrv4`` (OCR) is
-#: the only such Pack today. Gated at runtime in
-#: :func:`build_app_builder_services` (layer 1 of the four-layer defence) and
-#: physically removed from external artifacts via
-#: ``scripts/release/manifest.toml [exclude]`` (layer 2).
-_INTERNAL_ONLY_PACK_IDS: frozenset[str] = frozenset({"ppocrv4"})
-
-
-def _filter_internal_only_packs(manifests, *, is_internal: bool):
-    """Drop internal-only built-in Packs when running the external edition.
-
-    Pure function (no I/O) so it is trivially unit-testable without building a
-    full container. When ``is_internal`` is ``True`` the manifests pass through
-    unchanged (the internal/dev edition ships every built-in Pack). When
-    ``False`` (external edition), any manifest whose ``model_id`` is in
-    :data:`_INTERNAL_ONLY_PACK_IDS` is removed so the gallery, manifest
-    provider, runner registry and dep descriptors all uniformly omit it.
-
-    Robust by design (hard constraint ②): filtering an already-absent Pack is a
-    harmless no-op, so an external build that has physically stripped the Pack
-    dir behaves identically — the OCR capability is simply, gracefully absent;
-    nothing crashes.
-    """
-    if is_internal:
-        return manifests
-    return tuple(
-        m
-        for m in manifests
-        if getattr(m, "model_id", None) not in _INTERNAL_ONLY_PACK_IDS
-    )
-
-
 def _read_pack_manifests(pack_root: Path | None):
     """Read every ``<pack_root>/<id>/manifest.json`` into PackManifests.
 
@@ -1811,7 +1761,7 @@ def _build_status_resolver(
         shared ``ensure_weights_downloaded`` helper will auto-download on the
         first Run (URLs are hardcoded in the runner, not the manifest, and the
         manifest ``weightsUrl`` is unreliable for this). User imports never
-        auto-download; packs that omit the helper (e.g. ppocrv4, which needs a
+        auto-download; packs that omit the helper (e.g. one that needs a
         manual conversion/import) are correctly excluded. Read-only text probe,
         no import of the runner (which runs as an isolated subprocess).
 

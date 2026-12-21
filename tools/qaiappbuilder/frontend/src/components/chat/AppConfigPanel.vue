@@ -238,18 +238,14 @@ function onShowToolCallsToggle(show: boolean): void {
 // live ModeIntroCard to re-render immediately when the user restores.
 const MODE_INTRO_MODES: IntroMode[] = [
   "app-builder",
-  "gomaster",
   "model-build",
   "model-hub",
-  "pro",
   "code",
 ];
 const modeIntroVisible = reactive<Record<IntroMode, boolean>>({
   "app-builder": true,
-  "gomaster": true,
   "model-build": true,
   "model-hub": true,
-  "pro": true,
   "code": true,
 });
 function refreshModeIntroVisibility(): void {
@@ -1042,23 +1038,6 @@ const globalFontSizePx = computed<number>({
           </div>
           <div class="config-field">
             <label class="config-label">
-              {{ t("appConfig.modeIntroGomaster") }}
-              <label
-                class="toggle"
-                style="margin-left: auto;"
-              >
-                <input
-                  type="checkbox"
-                  :checked="modeIntroVisible['gomaster']"
-                  data-testid="mode-intro-toggle-gomaster"
-                  @change="onToggleModeIntro('gomaster', ($event.target as HTMLInputElement).checked)"
-                />
-                <span class="toggle-slider"></span>
-              </label>
-            </label>
-          </div>
-          <div class="config-field">
-            <label class="config-label">
               {{ t("appConfig.modeIntroModelBuilder") }}
               <label
                 class="toggle"
@@ -1086,23 +1065,6 @@ const globalFontSizePx = computed<number>({
                   :checked="modeIntroVisible['model-hub']"
                   data-testid="mode-intro-toggle-model-hub"
                   @change="onToggleModeIntro('model-hub', ($event.target as HTMLInputElement).checked)"
-                />
-                <span class="toggle-slider"></span>
-              </label>
-            </label>
-          </div>
-          <div class="config-field">
-            <label class="config-label">
-              {{ t("appConfig.modeIntroPro") }}
-              <label
-                class="toggle"
-                style="margin-left: auto;"
-              >
-                <input
-                  type="checkbox"
-                  :checked="modeIntroVisible['pro']"
-                  data-testid="mode-intro-toggle-pro"
-                  @change="onToggleModeIntro('pro', ($event.target as HTMLInputElement).checked)"
                 />
                 <span class="toggle-slider"></span>
               </label>

@@ -34,8 +34,6 @@ const KNOWN: ReadonlySet<string> = new Set([
   "code",
   "translate",
   "ppt",
-  "pro",
-  "gomaster",
   "ssh",
 ]);
 
@@ -152,52 +150,6 @@ function resolve(key: string): string {
     x2="12"
     y2="21"
   /></svg>
-  <!-- pro (增强) — GPU rack -->
-  <svg
-    v-else-if="resolve(iconKey) === 'pro'"
-    :width="size"
-    :height="size"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  ><rect
-    x="2"
-    y="6"
-    width="20"
-    height="12"
-    rx="2"
-  /><path d="M6 6V4" /><path d="M10 6V4" /><path d="M14 6V4" /><path
-    d="M18 6V4"
-  /><path d="M6 20v-2" /><path d="M10 20v-2" /><path d="M14 20v-2" /><path
-    d="M18 20v-2"
-  /><rect
-    x="6"
-    y="9"
-    width="12"
-    height="6"
-    rx="1"
-  /></svg>
-  <!-- gomaster (GoMaster 在线) — neural-network graph (three connected nodes) -->
-  <svg
-    v-else-if="resolve(iconKey) === 'gomaster'"
-    :width="size"
-    :height="size"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  ><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle
-    cx="12"
-    cy="18"
-    r="2.5"
-  /><path d="M7.7 7.7l2.6 8.1M16.3 7.7l-2.6 8.1M8 6h8" /></svg>
   <!-- model_hub (模型市场) — download cloud ("pull pre-compiled models") -->
   <svg
     v-else-if="resolve(iconKey) === 'model_hub'"

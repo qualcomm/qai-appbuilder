@@ -33,7 +33,6 @@ from qai.chat.application.ports import (
     PromptEnhanceRequest,
     PromptEnhancerPort,
 )
-from qai.platform.qgenie_user_agent import apply_qgenie_user_agent
 from qai.platform.logging import get_logger
 from qai.platform.logging.llm_request_log import log_llm_request as _log_llm_request
 
@@ -100,10 +99,8 @@ class HttpPromptEnhancer(PromptEnhancerPort):
     ) -> tuple[str | None, str | None, str, dict[str, object] | None]:
         """Pick (base_url, api_key, model, params) for this enhance request.
 
-        ``params`` is the resolved model's catalog ``params`` dict, carried
-        out so the caller can set the QGenie metering ``User-Agent``: an
-        enhance call must be billed to the same quota bucket as the
-        conversation it serves, not silently to the other one.
+        ``params`` is the resolved model's catalog ``params`` dict (currently
+        unused by the caller).
 
         Prefers the provider-aware resolver (so the selected cloud model's
         endpoint is used); falls back to the statically-configured default
@@ -138,7 +135,7 @@ class HttpPromptEnhancer(PromptEnhancerPort):
         self,
         request: PromptEnhanceRequest,
     ) -> str | None:
-        base_url, api_key, model, model_params = await self._resolve_endpoint(
+        base_url, api_key, model, _model_params = await self._resolve_endpoint(
             request
         )
         if not base_url:
@@ -147,10 +144,6 @@ class HttpPromptEnhancer(PromptEnhancerPort):
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        # QGenie picks which of two independent daily allowances to bill from
-        # this header alone; without it an enhance call always lands in ``Api``
-        # while the gauge may say ``IDE/CLI`` is in use. No-op elsewhere.
-        apply_qgenie_user_agent(headers, base_url, model_params)
         payload = {
             "model": model,
             "messages": [

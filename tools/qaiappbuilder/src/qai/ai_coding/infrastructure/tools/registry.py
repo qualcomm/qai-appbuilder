@@ -186,10 +186,8 @@ _TOOL_FUNCS: dict[str, Any] = {
 # is injected at ``build_default_tool_handlers`` time. The registry + the
 # multi-engine ``web`` provider live in the shared-kernel package
 # ``qai.platform.web_search`` and ship to BOTH editions, so the apps/api DI
-# seam builds a non-empty registry (at least ``web``) internally AND externally
-# → ``web_search`` is now available under both editions. (The intranet
-# ``cebot`` provider remains internal-only, added to the same registry only
-# when ``settings.is_internal``.) The conditional wiring is unchanged: if no
+# seam builds a non-empty registry (``web``) → ``web_search`` is available.
+# The conditional wiring is unchanged: if no
 # registry is injected (extreme construction failure), ``web_search`` never
 # enters the returned handler map and the tool simply does not exist. Kept OUT
 # of ``_TOOL_FUNCS`` so it is never registered unconditionally.
@@ -529,9 +527,8 @@ def build_default_tool_handlers(
     applies).
 
     ``search_registry`` is optional and gates the conditional ``web_search``
-    tool: when a registry is supplied (apps/api DI builds it on both editions —
-    the ``web`` engine roster ships to both; ``cebot`` is added only behind
-    ``settings.is_internal``), ``web_search`` is added to the returned map and
+    tool: when a registry is supplied (apps/api DI builds it with the ``web``
+    engine roster), ``web_search`` is added to the returned map and
     wired to that registry. When it is ``None`` (extreme construction failure),
     ``web_search`` is NOT registered and the tool does not exist — mirroring how
     the App Builder tools are conditionally wired.

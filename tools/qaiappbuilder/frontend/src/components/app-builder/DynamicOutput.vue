@@ -519,7 +519,7 @@ const downloadFormats = computed<DownloadFormat[]>(() => {
 });
 
 function ocrLines(): unknown[] | null {
-  // OCR runners may emit the rows under `lines` (ppocrv4) or the legacy
+  // OCR runners may emit the rows under `lines` or the legacy
   // `blocks` alias — the display path accepts both, so the export/download
   // path must too (otherwise md/txt for a `blocks`-only runner silently
   // degrades to coreText / hides the buttons).

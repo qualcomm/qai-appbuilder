@@ -374,8 +374,6 @@ const chat = {
   modelDropdownDblClickExpand: "Double-click to expand",
   modelDropdownDblClickCollapse: "Double-click to collapse",
   modelDropdownGroupCloud: "CLOUD MODELS",
-  modelDropdownGroupQueryServices: "Query Services",
-  modelDropdownQueryServiceBadge: "Query",
   modelDropdownLocalOfflineTitle: "This Machine — Service Offline",
   modelDropdownLocalOnlineTitle: "This Machine — Service Online",
   modelDropdownLocalOfflineDesc: "Local on-device model service is not running (port 8910).",
@@ -1068,21 +1066,6 @@ const chat = {
     tabLabel: "Search",
     subtitle:
       "Search engines behind the Agent's search tool — turn them on or off, see measured quality, and store API keys.",
-    groupTitle: "Search Source",
-    mode: {
-      label: "Search Mode",
-      cebotOnly: "CEBot Only",
-      webOnly: "Web Search Only",
-      both: "Both (Default)",
-    },
-    defaultProvider: {
-      label: "Default Provider",
-      cebot: "CEBot",
-      web: "Web Search",
-      auto: "Auto",
-    },
-    description:
-      "Choose the data source for the Agent search tool. CEBot covers internal knowledge; Web Search covers the public internet.",
     advanced: {
       toggle: "Advanced (per-engine health)",
       loading: "Loading engines…",

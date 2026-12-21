@@ -30,16 +30,11 @@ Plus per-engine credential management for keyed engines
 Plus one optional probe endpoint (plan §15.8) that reports score state only,
 no live network probing.
 
-Edition parity: the multi-engine ``web`` provider and its engine roster live in
-the shared-kernel package ``qai.platform.web_search`` (shipped to BOTH
-editions), so these engines run and accrue health scores internally AND
-externally. This management surface therefore mirrors that reach — it is
-available under both editions, not internal-only. Availability degrades only
+The multi-engine ``web`` provider and its engine roster live in the
+shared-kernel package ``qai.platform.web_search``. Availability degrades only
 when the roster / ``ScoreStore`` cannot be imported or no ``database`` is wired
 (``_load_edition`` returns ``None``): the list / status endpoints then return an
-empty array and the mutating endpoints 404. (The intranet ``cebot`` backend
-remains internal-only, but it is a separate provider with no per-engine roster
-row and is not surfaced here.)
+empty array and the mutating endpoints 404.
 """
 
 from __future__ import annotations
@@ -57,8 +52,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 __all__ = ["build_router"]
 
-# SecretStore namespace shared with the CEBot bridge / model-catalog provider
-# path; keyed engines name a ``credential_key`` (e.g. ``web_brave``) stored here.
+# SecretStore namespace shared with the model-catalog provider path; keyed
+# engines name a ``credential_key`` (e.g. ``web_brave``) stored here.
 _PROVIDER_SECRET_SERVICE = "qai.model_catalog.provider"  # noqa: S105 — namespace id, not a secret
 
 # Derived per-engine status values (plan §11.3, aligned with FrontendSettings).
@@ -193,9 +188,7 @@ def _load_edition() -> tuple[Any, Any] | None:
     """Return ``(get_search_engines, ScoreStore)``, or ``None`` on failure.
 
     The engine roster + ``ScoreStore`` live in the shared-kernel package
-    ``qai.platform.web_search`` (both editions); this import does not depend on
-    the external-excluded ``qai.platform.edition``, so the management surface is
-    available under both editions. ``None`` only when the shared kernel cannot
+    ``qai.platform.web_search``. ``None`` only when the shared kernel cannot
     be imported (should never happen on a well-formed build) — a defensive
     degrade-to-unavailable path.
     """

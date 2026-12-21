@@ -5,11 +5,9 @@
 # ---------------------------------------------------------------------------
 # Independent web search — the ``web`` provider's engine roster + tuning.
 #
-# This roster ships to BOTH editions: the ``web`` provider (baidu / bing /
-# mojeek / google_browser / brave / tavily / gemini) is available internally
-# AND externally. It lives here in the shared-kernel package
-# ``qai.platform.web_search`` (NOT under the external-excluded
-# ``qai.platform.edition``), read by ``config.get_search_engines()`` /
+# The ``web`` provider roster (baidu / bing / mojeek / google_browser / brave /
+# tavily / gemini). It lives here in the shared-kernel package
+# ``qai.platform.web_search``, read by ``config.get_search_engines()`` /
 # ``config.get_independent_search_config()`` via tomllib.
 #
 # Each [[search_engines]] entry declares one engine loaded by
@@ -17,7 +15,7 @@
 # (importlib). Adding/removing an engine = editing this array only; no code
 # change in the loader / provider / bridge. The api_key is NOT stored here — a
 # keyed engine names a ``credential_key`` read from the SecretStore namespace
-# qai.model_catalog.provider (same store the CEBot bridge uses).
+# qai.model_catalog.provider (same store the cloud-provider path uses).
 #
 # engine_type: "http_keyless" | "http_api" | "browser".
 # enabled_by_default: false hides an engine from the default fallback until the

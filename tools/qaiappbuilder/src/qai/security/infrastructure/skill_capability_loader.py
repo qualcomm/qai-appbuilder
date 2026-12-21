@@ -320,8 +320,8 @@ def _owning_skill_dir(policy_path: Path, scan_root: Path) -> Path:
     ``apps/api/_user_prefs_di.py::_resolve_skills_dirs``). Reusing that rule is
     what keeps the Security > Skill panel and the Skills panel in agreement.
 
-    A policy file nested deeper (``app-builder/models/ppocrv4/skill.policy.json``)
-    therefore belongs to ``app-builder``, not to ``ppocrv4``.
+    A policy file nested deeper (``app-builder/models/whisper-base/skill.policy.json``)
+    therefore belongs to ``app-builder``, not to ``whisper-base``.
     """
     try:
         rel = policy_path.parent.relative_to(scan_root)
@@ -388,8 +388,8 @@ async def load_all(
     --------------------------------------
     A policy file nested inside a skill does NOT become its own capability. The
     recursive walk previously registered one capability per ``skill.policy.json``,
-    so the five App Builder model packs
-    (``app-builder/models/{melotts-zh,ppocrv4,real-esrgan-x4plus,whisper-base,
+    so the App Builder model packs
+    (``app-builder/models/{melotts-zh,real-esrgan-x4plus,whisper-base,
     zipformer-zh}/``) each surfaced as a standalone "skill" — inflating the
     Security > Skill panel with entries the Skills panel (correctly) never showed,
     and making the permission subject a FILE rather than a skill.
@@ -443,7 +443,7 @@ async def load_all(
                 order.append(skill_name)
                 # Re-key onto the OWNING skill. ``load_skill_policy_file``
                 # derives the capability name from the file's own parent dir, so
-                # a nested pack arrives named after itself ("ppocrv4") — which is
+                # a nested pack arrives named after itself ("whisper-base") — which is
                 # exactly how it used to masquerade as a standalone skill.
                 merged[skill_name] = (
                     capability

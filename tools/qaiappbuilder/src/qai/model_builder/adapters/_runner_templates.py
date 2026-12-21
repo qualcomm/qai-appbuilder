@@ -2352,7 +2352,6 @@ Category: {category}, Input: {input_kind}, Output: {output_kind}
 
 For specialized postprocessing (e.g., CTC decode for OCR, attention decode for ASR),
 you may need to customize this runner. See existing runners for reference:
-  - OCR: features/app-builder/models/ppocrv4/runner.py
   - ASR: features/app-builder/models/whisper-base/runner.py
   - TTS: features/app-builder/models/melotts-zh/runner.py
 """
