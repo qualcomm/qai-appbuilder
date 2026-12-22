@@ -352,7 +352,8 @@ def test_install_corrupt_zip_is_422_and_leaves_nothing(api: httpx.Client, backen
     bad = tmp_path / "bad.zip"
     bad.write_bytes(b"not a zip")
     r = _install(api, bad)
-    assert r.status_code == 422 and "corrupt archive" in r.json()["message"]
+    # Not a zip at all -> caught before extraction, with a "download it again" hint (the file is kept).
+    assert r.status_code == 422 and "is not a zip archive" in r.json()["message"]
     assert bad.exists() and "bad" not in _models(backend)
 
 

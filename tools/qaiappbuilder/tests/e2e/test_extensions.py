@@ -411,7 +411,8 @@ def test_ui_menu_and_action_route(be: tuple) -> None:
     assert [a["id"] for a in entries["ui-ext"]["actions"]] == ["greet", "boom"]
 
     ok = cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {"who": "bob"}}).json()
-    assert ok == {"ok": True, "message": "hi bob", "prompt": "p"}
+    # ``open_panel`` (slash-command support, ff33c18c) is always present; "" = do not open a panel.
+    assert ok == {"ok": True, "message": "hi bob", "prompt": "p", "open_panel": ""}
     bad = cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {}})
     assert bad.status_code == 400 and "who" in bad.json()["details"]["field_errors"]
     err = cl.post("/api/extensions/ui-ext/actions/boom", json={}).json()

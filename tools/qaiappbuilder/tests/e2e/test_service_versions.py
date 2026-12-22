@@ -345,6 +345,7 @@ MANIFEST = {"releases": [
      "checksum_sha256": "ab", "size_bytes": 123, "is_recommended": True, "min_driver_version": "1.0",
      "changelog": {"en": "x", "zh-CN": "y"}, "tags": ["t", 5], "description": "d"},
     {"version": "2.48.40", "download_url": "https://example.invalid/dup.zip"},
+    {"version": "2.48.40", "download_url": "ftp://example.invalid/ftp.zip"},
     {"version": "bad", "download_url": "https://example.invalid/b.zip"},
     {"version": "2.0abc", "download_url": "https://example.invalid/b2.zip"},
     {"version": "1.0-beta", "download_url": "https://example.invalid/b3.zip"},
@@ -364,37 +365,65 @@ def _versions(api: httpx.Client) -> list[dict]:
     return r.json()["versions"]
 
 
+# The Downloads page lists ONLY the supported service versions (45d506d3, ``_SUPPORTED_SERVICE_VERSIONS`` in
+# http_catalog_source.py); every other entry is dropped AFTER the normal validation. Everything that is
+# not "2.48.40" below is therefore filtered out, whatever its url / packages look like.
+SUPPORTED = "2.48.40"
+
+
 def test_catalog_json_manifest_is_filtered_and_normalised(api: httpx.Client, served: _Catalog) -> None:
     served.body = json.dumps(MANIFEST)
     got = _versions(api)
-    assert [v["version"] for v in got] == ["2.48.40", "3.0", "4"], "manifest order is kept; dup/invalid/non-http dropped"
+    assert [v["version"] for v in got] == [SUPPORTED], "only the supported version survives; dup/invalid/non-http/other versions dropped"
     first = got[0]
     assert first["download_url"] == "https://example.invalid/a.zip" and first["size_bytes"] == 123
     assert first["is_recommended"] is True and first["changelog"] == {"en": "x", "zh-CN": "y"}
     assert first["tags"] == ["t"], "non-string tags are dropped"
     assert set(first) >= {"version", "download_url", "release_date", "checksum_sha256", "size_bytes", "is_recommended",
                           "min_driver_version", "changelog", "tags", "description", "packages"}
-    packs = got[1]["packages"]
+    assert first["packages"] == []
+
+
+def test_catalog_packages_and_size_are_normalised_for_the_supported_version(api: httpx.Client, served: _Catalog) -> None:
+    served.body = json.dumps({"releases": [
+        {"version": SUPPORTED, "download_url": "", "size_bytes": "12", "packages": [
+            {"platform": "v81", "platform_id": "v81", "download_url": "https://example.invalid/p.zip", "is_default": True},
+            {"download_url": "ftp://no"}, "notadict",
+            {"platform": "v82", "platform_id": "v82", "download_url": "HTTPS://EXAMPLE.INVALID/q.zip"}]},
+    ]})
+    (only,) = _versions(api)
+    packs = only["packages"]
     assert [p["platform_id"] for p in packs] == ["v81", "v82"] and packs[0]["is_default"] is True, "only valid packages survive"
     assert packs[1]["download_url"].startswith("HTTPS://"), "a package url scheme check is case-insensitive too"
-    assert got[1]["download_url"] == "" and got[2]["size_bytes"] == 12, "size_bytes is coerced to int"
-    assert got[2]["download_url"].startswith("HTTP://"), "the scheme check is case-insensitive"
+    assert only["download_url"] == "" and only["size_bytes"] == 12, "size_bytes is coerced to int"
+
+
+def test_catalog_url_scheme_check_is_case_insensitive(api: httpx.Client, served: _Catalog) -> None:
+    served.body = json.dumps({"releases": [{"version": SUPPORTED, "download_url": "HTTP://EXAMPLE.invalid/UPPER.zip"}]})
+    assert _versions(api)[0]["download_url"].startswith("HTTP://")
+
+
+def test_catalog_versions_outside_the_supported_list_are_dropped(api: httpx.Client, served: _Catalog) -> None:
+    """A manifest that only lists other (valid!) versions has nothing to offer, so it is a 422 like an empty one."""
+    served.body = json.dumps({"releases": [{"version": "2.3.7", "download_url": "https://example.invalid/old.zip"}]})
+    r = api.get(V)
+    assert r.status_code == 422 and r.json()["code"] == "service_release.catalog_unavailable"
+    assert "no supported versions" in r.json()["message"].lower()
 
 
 def test_catalog_string_tags_are_exploded_into_characters(api: httpx.Client, served: _Catalog) -> None:
     """KNOWN GAP (current behaviour, pinned): ``tags: "beta"`` becomes ``["b","e","t","a"]``."""
-    served.body = json.dumps({"releases": [{"version": "1.0", "download_url": "http://x/y.zip", "tags": "beta"}]})
+    served.body = json.dumps({"releases": [{"version": SUPPORTED, "download_url": "http://x/y.zip", "tags": "beta"}]})
     assert _versions(api)[0]["tags"] == ["b", "e", "t", "a"]
 
 
 def test_catalog_plain_text_list(api: httpx.Client, served: _Catalog) -> None:
-    served.body = ("2.1.0 https://example.invalid/a.zip\n2.1.0 https://example.invalid/dup.zip\nbad https://x\n"
-                   "2.0 ftp://nope\nonlyone\n\n1.9 http://example.invalid/old.zip extra tokens\n"
+    served.body = (f"{SUPPORTED} https://example.invalid/a.zip\n{SUPPORTED} https://example.invalid/dup.zip\nbad https://x\n"
+                   f"{SUPPORTED} ftp://nope\nonlyone\n\n1.9 http://example.invalid/old.zip extra tokens\n"
                    "3.0 HTTP://EXAMPLE.invalid/UP.zip\n2.0abc https://example.invalid/suffix.zip")
     got = _versions(api)
-    assert [(v["version"], v["download_url"]) for v in got] == [
-        ("2.1.0", "https://example.invalid/a.zip"), ("1.9", "http://example.invalid/old.zip"),
-        ("3.0", "HTTP://EXAMPLE.invalid/UP.zip")]
+    assert [(v["version"], v["download_url"]) for v in got] == [(SUPPORTED, "https://example.invalid/a.zip")], (
+        "plain-text lines are validated (dup / bad / ftp / one-token dropped) and then filtered to the supported version")
     assert got[0]["packages"] == [] and got[0]["size_bytes"] == 0
 
 
@@ -407,9 +436,10 @@ def test_catalog_plain_text_list(api: httpx.Client, served: _Catalog) -> None:
         (200, '{"releases": [oops', "Invalid JSON manifest"),
         (200, '{"releases": 5}', "'releases' must be a list"),
         (200, '{"nothing": 1}', "'releases' must be a list"),
-        (200, '{"releases": [{"version": "x"}]}', "No valid versions"),
-        (200, "[1,2]", "No valid versions"),
-        (200, "hello world\nfoo bar", "No valid versions"),
+        # nothing valid, or nothing supported, ends in the same "No supported versions found" 422
+        (200, '{"releases": [{"version": "x"}]}', "No supported versions"),
+        (200, "[1,2]", "No supported versions"),
+        (200, "hello world\nfoo bar", "No supported versions"),
     ],
 )
 def test_catalog_content_problems_are_422(api: httpx.Client, served: _Catalog, code: int, body: str, message: str) -> None:
@@ -447,10 +477,10 @@ def test_catalog_unsupported_scheme_is_503(api: httpx.Client) -> None:
 
 
 def test_catalog_url_change_takes_effect_immediately(api: httpx.Client, served: _Catalog) -> None:
-    served.body = "1.0 http://example.invalid/a.zip"
-    assert [v["version"] for v in _versions(api)] == ["1.0"]
-    served.body = "2.0 http://example.invalid/b.zip"
-    assert [v["version"] for v in _versions(api)] == ["2.0"], "nothing is cached between calls"
+    served.body = f"{SUPPORTED} http://example.invalid/a.zip"
+    assert [v["download_url"] for v in _versions(api)] == ["http://example.invalid/a.zip"]
+    served.body = f"{SUPPORTED} http://example.invalid/b.zip"
+    assert [v["download_url"] for v in _versions(api)] == ["http://example.invalid/b.zip"], "nothing is cached between calls"
     assert served.hits == 2
 
 
@@ -501,7 +531,9 @@ def test_install_rejects_missing_non_zip_and_corrupt_archives(api: httpx.Client,
     txt.write_text("x")
     bad = tmp_path / "bad.zip"
     bad.write_bytes(b"not a zip at all")
-    for path, needle in ((tmp_path / "nope.zip", "invalid save_path"), (txt, "invalid save_path"), (bad, "corrupt archive")):
+    # A file that is not a zip at all (truncated download / saved error page) is caught up front with a
+    # "download it again" message; "corrupt archive" is reserved for a zip that fails while being read.
+    for path, needle in ((tmp_path / "nope.zip", "invalid save_path"), (txt, "invalid save_path"), (bad, "is not a zip archive")):
         r = api.post(f"{V}/service-install", json={"save_path": str(path), "version": "1.0"})
         assert r.status_code == 422 and r.json()["code"] == "service_release.install_failed", r.text
         assert needle in r.json()["message"]
@@ -580,7 +612,7 @@ def test_failed_reinstall_restores_the_working_install(api: httpx.Client, backen
     bad.parent.mkdir()
     bad.write_bytes(b"corrupt")
     r = api.post(f"{V}/service-install", json={"save_path": str(bad), "version": "3.0"})
-    assert r.status_code == 422 and "corrupt archive" in r.json()["message"]
+    assert r.status_code == 422 and "is not a zip archive" in r.json()["message"]
     names = _bin(backend)
     assert len(names) == 1 and not names[0].endswith(".bak"), names
     assert (backend.data_dir / "bin" / names[0] / "GenieAPIService.exe").read_text() == "GOOD"

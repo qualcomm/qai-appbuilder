@@ -146,6 +146,9 @@ def test_an_unknown_build_says_so_without_the_internal_url(world, qsc):  # noqa:
 
     qsc.post = missing
     out = _search(world, [GOOD])
-    assert f"Build '{BUILD}' was not found in QSC" in out
+    # A product build is tried first, then an image build; a 404 on both means QSC
+    # does not know the build string.
+    assert f"HTTP 404 for '{BUILD}' as ProductBuild and ImageBuild" in out
+    assert "QSC does not know this build" in out
     assert "https://" not in out and "stardust" not in out
     assert "<internal endpoint>" in out and "b5bb6ae5-0b3c-4e5e" in out
