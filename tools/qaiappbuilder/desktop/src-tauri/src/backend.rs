@@ -81,16 +81,15 @@ pub fn spawn(root: &Path, python: &Path, port: u16) -> Result<Backend, String> {
         .env("PYTHONPYCACHEPREFIX", root.join("data").join("caches").join("pycache"))
         .stdin(Stdio::null());
     // Keep the backend output in a log file: the release shell has no console.
-    let logs = crate::layout::log_dir(root);
-    let _ = std::fs::create_dir_all(&logs);
-    match std::fs::OpenOptions::new().create(true).append(true).open(logs.join("desktop-backend.log")) {
-        Ok(f) => {
+    // (If `<root>\data\logs` cannot be written the log lands in a fallback folder; see `diag::open_log`.)
+    match crate::diag::open_log(Some(root), "desktop-backend.log") {
+        Some((f, _path)) => {
             if let Ok(f2) = f.try_clone() {
                 cmd.stderr(Stdio::from(f2));
             }
             cmd.stdout(Stdio::from(f));
         }
-        Err(_) => {
+        None => {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
