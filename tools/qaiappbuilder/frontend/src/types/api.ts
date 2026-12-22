@@ -8270,18 +8270,18 @@ export interface paths {
             cookie?: never;
         };
         /** Dispatch */
-        get: operations["dispatch_api_ext__extension___path__post_get"];
+        get: operations["dispatch_api_ext__extension___path__get"];
         /** Dispatch */
-        put: operations["dispatch_api_ext__extension___path__post_put"];
+        put: operations["dispatch_api_ext__extension___path__put"];
         /** Dispatch */
-        post: operations["dispatch_api_ext__extension___path__post_post"];
+        post: operations["dispatch_api_ext__extension___path__post"];
         /** Dispatch */
-        delete: operations["dispatch_api_ext__extension___path__post_delete"];
+        delete: operations["dispatch_api_ext__extension___path__delete"];
         options?: never;
         /** Dispatch */
-        head: operations["dispatch_api_ext__extension___path__post_head"];
+        head: operations["dispatch_api_ext__extension___path__head"];
         /** Dispatch */
-        patch: operations["dispatch_api_ext__extension___path__post_patch"];
+        patch: operations["dispatch_api_ext__extension___path__patch"];
         trace?: never;
     };
 }
@@ -31719,7 +31719,7 @@ export interface operations {
             };
         };
     };
-    dispatch_api_ext__extension___path__post_get: {
+    dispatch_api_ext__extension___path__get: {
         parameters: {
             query?: never;
             header?: never;
@@ -31751,7 +31751,7 @@ export interface operations {
             };
         };
     };
-    dispatch_api_ext__extension___path__post_put: {
+    dispatch_api_ext__extension___path__put: {
         parameters: {
             query?: never;
             header?: never;
@@ -31783,7 +31783,7 @@ export interface operations {
             };
         };
     };
-    dispatch_api_ext__extension___path__post_post: {
+    dispatch_api_ext__extension___path__post: {
         parameters: {
             query?: never;
             header?: never;
@@ -31815,7 +31815,7 @@ export interface operations {
             };
         };
     };
-    dispatch_api_ext__extension___path__post_delete: {
+    dispatch_api_ext__extension___path__delete: {
         parameters: {
             query?: never;
             header?: never;
@@ -31847,7 +31847,7 @@ export interface operations {
             };
         };
     };
-    dispatch_api_ext__extension___path__post_head: {
+    dispatch_api_ext__extension___path__head: {
         parameters: {
             query?: never;
             header?: never;
@@ -31879,7 +31879,7 @@ export interface operations {
             };
         };
     };
-    dispatch_api_ext__extension___path__post_patch: {
+    dispatch_api_ext__extension___path__patch: {
         parameters: {
             query?: never;
             header?: never;

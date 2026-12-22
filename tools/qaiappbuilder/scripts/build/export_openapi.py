@@ -6,10 +6,11 @@
 """Export the backend OpenAPI schema to ``tools/openapi/api-snapshot.json``.
 
 The frontend ``pnpm gen:types`` script (``frontend/package.json``) generates
-``frontend/src/types/api.ts`` from that snapshot, and ``Build.bat --full`` /
-``./build.sh --full`` run ``gen:types`` first. Re-run this script whenever a
-backend route or DTO changes, then run ``pnpm gen:types`` and commit both
-files together.
+``frontend/src/types/api.ts`` from that snapshot. The snapshot itself is NOT
+committed (``.gitignore``); ``Build.bat --full`` / ``./build.sh --full`` run
+this script automatically when it is missing, then ``gen:types``. After a
+backend route or DTO change, re-run this script, then ``pnpm gen:types``, and
+commit the regenerated ``api.ts``.
 
 The schema is built in-process from ``create_app(...).openapi()`` rather than
 fetched from a running server, because ``/openapi.json`` is disabled when the
@@ -17,9 +18,11 @@ server binds ``0.0.0.0`` or ``server.docs_enabled`` is off. The app is built
 against a throw-away data directory so the export never touches ``data/``;
 the lifespan (startup tasks) is not run.
 
-Usage (from the repo root, with ``PYTHONPATH=src;.``)::
+Usage (with ``PYTHONPATH=<repo>/src;<repo>``; the output path does not depend
+on the working directory)::
 
     python -m scripts.build.export_openapi [--output PATH]
+    python <repo>/scripts/build/export_openapi.py [--output PATH]
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_OUTPUT = _REPO_ROOT / "tools" / "openapi" / "api-snapshot.json"
+_HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 
 
 def build_schema(repo_root: Path = _REPO_ROOT) -> dict:
@@ -45,7 +49,7 @@ def build_schema(repo_root: Path = _REPO_ROOT) -> dict:
             overrides={"data": {"data_dir": str(Path(tmp) / "data")}},
         )
         app = create_app(settings=settings, repo_root=repo_root)
-        return _dedupe_operation_ids(app.openapi())
+        return _sort_path_methods(_dedupe_operation_ids(app.openapi()))
 
 
 def _dedupe_operation_ids(schema: dict) -> dict:
@@ -55,6 +59,11 @@ def _dedupe_operation_ids(schema: dict) -> dict:
     FastAPI emit the SAME operationId for each method, which openapi-typescript
     turns into duplicate identifiers in ``api.ts``. Suffix the HTTP method onto
     every repeated id so the generated types compile.
+
+    FastAPI derives that shared id from ``list(route.methods)[0]`` - a set, so
+    the embedded method (``..._get`` vs ``..._post``) changes between runs.
+    Strip it before appending the real method so the result is deterministic
+    and re-exporting does not churn the committed ``api.ts``.
     """
     seen: dict[str, int] = {}
     for ops in schema.get("paths", {}).values():
@@ -64,8 +73,29 @@ def _dedupe_operation_ids(schema: dict) -> dict:
     for ops in schema.get("paths", {}).values():
         for method, op in ops.items():
             if isinstance(op, dict) and seen.get(op.get("operationId", ""), 0) > 1:
-                op["operationId"] = f"{op['operationId']}_{method}"
+                base = op["operationId"]
+                for verb in _HTTP_METHODS:
+                    if base.endswith(f"_{verb}"):
+                        base = base[: -len(verb) - 1]
+                        break
+                op["operationId"] = f"{base}_{method}"
     return schema
+
+
+def _sort_path_methods(schema: dict) -> dict:
+    """Order each path's operations by HTTP method (stable across runs).
+
+    A multi-method route stores its methods in a set, so FastAPI emits them in
+    hash order; paths themselves keep registration order.
+    """
+    order = {m: i for i, m in enumerate(_HTTP_METHODS)}
+    paths = schema.get("paths", {})
+    for path, ops in paths.items():
+        paths[path] = dict(
+            sorted(ops.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
+        )
+    return schema
+
 
 
 def main(argv: list[str] | None = None) -> int:
