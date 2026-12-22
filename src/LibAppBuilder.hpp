@@ -71,6 +71,8 @@ extern "C" LIBAPPBUILDER_API size_t QNN_OutputPoolGetLimitMB();
 // Bytes currently held idle by the pool (allocated, not owned by any caller).
 extern "C" LIBAPPBUILDER_API size_t QNN_OutputPoolGetIdleBytes();
 extern "C" LIBAPPBUILDER_API bool SetLogLevel(int32_t log_level, const std::string log_path = "None");
+// Process-wide QNN profiling level (0 off, 1 basic, 2 detailed) of the models loaded after this call
+// without a level of their own (see LibAppBuilder::ModelInitializeWithProfiling()).
 extern "C" LIBAPPBUILDER_API bool SetProfilingLevel(int32_t profiling_level);
 extern "C" LIBAPPBUILDER_API bool SetPerfProfileGlobal(const std::string& perf_profile);
 extern "C" LIBAPPBUILDER_API bool RelPerfProfileGlobal();
@@ -107,6 +109,16 @@ public:
                          const std::string& backend_lib_path, const std::string& system_lib_path,
                          std::vector<LoraAdapter>& lora_adapters,
                          bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float", uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={});
+
+    // Same as the in-process ModelInitialize() above (pass an empty 'lora_adapters' for a model without
+    // LoRA), with a QNN profiling level for this model only: 0 off, 1 basic, 2 detailed, -1 the
+    // process-wide level of SetProfilingLevel(). The process-wide level is neither changed nor needed,
+    // so models loaded at the same time by several threads cannot pick up each other's level.
+    bool ModelInitializeWithProfiling(const std::string& model_name, const std::string& model_path,
+                                      const std::string& backend_lib_path, const std::string& system_lib_path,
+                                      std::vector<LoraAdapter>& lora_adapters, int32_t profiling_level,
+                                      bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float",
+                                      uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={});
 
     bool ModelInference(std::string model_name, std::vector<uint8_t*>& inputBuffers, 
                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,

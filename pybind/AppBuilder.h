@@ -946,11 +946,15 @@ public:
     std::string m_proc_name;
     std::vector<LoraAdapter> m_lora_adapters;
 
+    // profiling_level: QNN profiling level of this model only (0 off, 1 basic, 2 detailed); -1: the
+    // process-wide level of set_profiling_level(), which is not changed either way.
     QNNContext(const std::string& model_name, const std::string& model_path, const std::string& backend_lib_path, const std::string& system_lib_path,
-               bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float", uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={});
+               bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float", uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={},
+               int32_t profiling_level=-1);
 
     QNNContext(const std::string& model_name, const std::string& model_path, const std::string& backend_lib_path, const std::string& system_lib_path, const std::vector<LoraAdapter>& lora_adapters,
-               bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float", uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={});
+               bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float", uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={},
+               int32_t profiling_level=-1);
 
     QNNContext(const std::string& model_name, const std::string& proc_name, const std::string& model_path, const std::string& backend_lib_path, const std::string& system_lib_path,
                bool async = false, const std::string& input_data_type="float", const std::string& output_data_type="float", uint32_t deviceID=0, std::string coreIdsStr="");
@@ -959,12 +963,17 @@ public:
     std::vector<py::array> Inference(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
 
     // Same as Inference(input, ...), and also returns the timing snapshot of exactly this call as a
-    // dict. Unlike GetLastTimings() it cannot be overwritten by another thread's call.
-    py::tuple InferenceTimed(const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
+    // dict. Unlike GetLastTimings() it cannot be overwritten by another thread's call. read_profile:
+    // also read the QNN profile events of this call (only with profiling on); plain Inference() never
+    // reads them, because walking the event tree costs time on every call.
+    py::tuple InferenceTimed(const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float", bool read_profile = true);
+    // The same for a process-isolated context: (outputs, timings) of exactly this call.
+    py::tuple InferenceTimed(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
 
     // Snapshot (dict) of the most recently finished Inference() of this context, or None if there is
     // none yet. Each call gets a request_id from a per-context counter, so a snapshot is immutable
-    // and can be matched to its call. With concurrent callers use InferenceTimed() instead.
+    // and can be matched to its call. Meant for one calling thread: with several threads the most
+    // recent call may be another thread's, so use InferenceTimed() there.
     py::object GetLastTimings();
 
     // Async cross-process inference: returns a request_id string immediately.
@@ -1010,6 +1019,8 @@ private:
     };
     uint64_t nextRequestId() { return m_next_request_id.fetch_add(1, std::memory_order_relaxed) + 1; }
     void recordTimings(const TimingRecord& rec);
+    // One call of a process-isolated context; fills and records 'rec'.
+    std::vector<py::array> inferenceSvc(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type, TimingRecord& rec);
     static py::dict timingsToDict(const TimingRecord& rec);
 
     std::atomic<uint64_t> m_next_request_id{0};

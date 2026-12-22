@@ -1298,26 +1298,27 @@ constexpr int    kMaxProfileDepth  = 16;
 constexpr size_t kMaxProfileEvents = 200000;
 
 // Visits the events of a profile handle level by level: all top-level events, then all their
-// sub-events, and so on. 'visit(eventId, eventData)' returns true to stop the walk. Per-node events
-// (QNN_PROFILE_EVENTTYPE_NODE) are visited but not descended into: DETAILED profiles can hold
-// thousands of them and none of the timing events we look for lives below one.
+// sub-events, and so on. 'visit(eventId, eventData)' returns true to stop the walk; the function
+// returns true when the visitor stopped it. Per-node events (QNN_PROFILE_EVENTTYPE_NODE) are visited
+// but not descended into: DETAILED profiles can hold thousands of them and none of the timing events
+// we look for lives below one.
 template <typename Visitor>
-void walkProfileEvents(const QNN_INTERFACE_VER_TYPE& qnn, Qnn_ProfileHandle_t handle, Visitor visit) {
-  if (nullptr == handle) return;
+bool walkProfileEvents(const QNN_INTERFACE_VER_TYPE& qnn, Qnn_ProfileHandle_t handle, Visitor visit) {
+  if (nullptr == handle) return false;
   const QnnProfile_EventId_t* events{nullptr};
   uint32_t numEvents{0};
   if (QNN_PROFILE_NO_ERROR != qnn.profileGetEvents(handle, &events, &numEvents) || nullptr == events) {
-    return;
+    return false;
   }
   std::vector<QnnProfile_EventId_t> level(events, events + numEvents);
   size_t visited = 0;
   for (int depth = 0; depth < kMaxProfileDepth && !level.empty(); depth++) {
     std::vector<QnnProfile_EventId_t> next;
     for (QnnProfile_EventId_t id : level) {
-      if (++visited > kMaxProfileEvents) return;
+      if (++visited > kMaxProfileEvents) return false;
       QnnProfile_EventData_t data = QNN_PROFILE_EVENT_DATA_INIT;
       if (QNN_PROFILE_NO_ERROR != qnn.profileGetEventData(id, &data)) continue;
-      if (visit(id, data)) return;
+      if (visit(id, data)) return true;
       if (data.type == QNN_PROFILE_EVENTTYPE_NODE) continue;
       const QnnProfile_EventId_t* subEvents{nullptr};
       uint32_t numSubEvents{0};
@@ -1327,6 +1328,7 @@ void walkProfileEvents(const QNN_INTERFACE_VER_TYPE& qnn, Qnn_ProfileHandle_t ha
     }
     level.swap(next);
   }
+  return false;
 }
 
 }  // namespace
@@ -1354,33 +1356,51 @@ void qnn_app::QnnInferenceEngine::readProfileSample(QnnProfileSample& sample) {
   const auto t0 = qai_timing::Clock::now();
   QnnProfileSample s;
   s.valid = true;
+  // One bit per field of QnnProfileSample. A backend reports the same events for every execution of a
+  // model, so once a complete walk has shown which of them it reports ('expected'), a later walk stops
+  // as soon as it has found those: with DETAILED profiling that skips the per-node events.
+  enum : uint32_t {
+    kBitExecute = 1u << 0, kBitQueueWait = 1u << 1, kBitPreprocess = 1u << 2, kBitDevice = 1u << 3,
+    kBitPostprocess = 1u << 4, kBitHostRpc = 1u << 5, kBitRpc = 1u << 6, kBitAccel = 1u << 7,
+    kBitAccelExclWait = 1u << 8, kBitAccelCycles = 1u << 9
+  };
+  const uint32_t expected = m_profileEventsReported;  // 0: not known yet, walk the whole tree
+  uint32_t found = 0;
   // First event of each type wins; a type reported with the wrong unit is ignored rather than
   // mislabeled (the generic QNN events must be microseconds; the HTP ones are typed by their ID).
-  auto setUs = [](int64_t& dst, const QnnProfile_EventData_t& d, bool requireMicroUnit) {
+  auto setUs = [&found](int64_t& dst, uint32_t bit, const QnnProfile_EventData_t& d, bool requireMicroUnit) {
     if (dst >= 0) return;
     if (requireMicroUnit && d.unit != QNN_PROFILE_EVENTUNIT_MICROSEC) return;
     if (d.unit == QNN_PROFILE_EVENTUNIT_CYCLES) return;
     dst = static_cast<int64_t>(d.value);
+    found |= bit;
   };
-  walkProfileEvents(m_qnnFunctionPointers.qnnInterface, m_profileBackendHandle,
-                    [&](QnnProfile_EventId_t, const QnnProfile_EventData_t& d) {
-                      switch (d.type) {
-                        case QNN_PROFILE_EVENTTYPE_EXECUTE:             setUs(s.execute_us, d, true); break;
-                        case QNN_PROFILE_EVENTTYPE_EXECUTE_QUEUE_WAIT:  setUs(s.queue_wait_us, d, true); break;
-                        case QNN_PROFILE_EVENTTYPE_EXECUTE_PREPROCESS:  setUs(s.preprocess_us, d, true); break;
-                        case QNN_PROFILE_EVENTTYPE_EXECUTE_DEVICE:      setUs(s.device_us, d, true); break;
-                        case QNN_PROFILE_EVENTTYPE_EXECUTE_POSTPROCESS: setUs(s.postprocess_us, d, true); break;
-                        case kHtpEventHostRpcUs:       setUs(s.htp_host_rpc_us, d, false); break;
-                        case kHtpEventHtpRpcUs:        setUs(s.htp_rpc_us, d, false); break;
-                        case kHtpEventAccelUs:         setUs(s.htp_accel_us, d, false); break;
-                        case kHtpEventAccelExclWaitUs: setUs(s.htp_accel_excl_wait_us, d, false); break;
-                        case kHtpEventAccelCycles:
-                          if (s.htp_accel_cycles < 0) s.htp_accel_cycles = static_cast<int64_t>(d.value);
-                          break;
-                        default: break;
-                      }
-                      return false;  // walk everything: the events are at different levels
-                    });
+  const bool stoppedEarly = walkProfileEvents(
+      m_qnnFunctionPointers.qnnInterface, m_profileBackendHandle,
+      [&](QnnProfile_EventId_t, const QnnProfile_EventData_t& d) {
+        switch (d.type) {
+          case QNN_PROFILE_EVENTTYPE_EXECUTE:             setUs(s.execute_us, kBitExecute, d, true); break;
+          case QNN_PROFILE_EVENTTYPE_EXECUTE_QUEUE_WAIT:  setUs(s.queue_wait_us, kBitQueueWait, d, true); break;
+          case QNN_PROFILE_EVENTTYPE_EXECUTE_PREPROCESS:  setUs(s.preprocess_us, kBitPreprocess, d, true); break;
+          case QNN_PROFILE_EVENTTYPE_EXECUTE_DEVICE:      setUs(s.device_us, kBitDevice, d, true); break;
+          case QNN_PROFILE_EVENTTYPE_EXECUTE_POSTPROCESS: setUs(s.postprocess_us, kBitPostprocess, d, true); break;
+          case kHtpEventHostRpcUs:       setUs(s.htp_host_rpc_us, kBitHostRpc, d, false); break;
+          case kHtpEventHtpRpcUs:        setUs(s.htp_rpc_us, kBitRpc, d, false); break;
+          case kHtpEventAccelUs:         setUs(s.htp_accel_us, kBitAccel, d, false); break;
+          case kHtpEventAccelExclWaitUs: setUs(s.htp_accel_excl_wait_us, kBitAccelExclWait, d, false); break;
+          case kHtpEventAccelCycles:
+            if (s.htp_accel_cycles < 0) {
+              s.htp_accel_cycles = static_cast<int64_t>(d.value);
+              found |= kBitAccelCycles;
+            }
+            break;
+          default: break;
+        }
+        // The events are at different levels, so without 'expected' the whole tree is walked.
+        return expected != 0 && (found & expected) == expected;
+      });
+  // A walk to the end shows what the backend reports now (also when that changed, or is nothing).
+  if (!stoppedEarly) m_profileEventsReported = found;
   s.read_us = qai_timing::elapsedUs(t0, qai_timing::Clock::now());
   sample = s;
 }
@@ -2153,7 +2173,11 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
   auto tExecBegin   = tStart;
   auto tExecEnd     = tStart;
   uint64_t profileReadUs = 0;
-  if (timings) *timings = InferenceTimings{};
+  const bool wantProfile = timings != nullptr && timings->want_profile;
+  if (timings) {
+    *timings = InferenceTimings{};
+    timings->want_profile = wantProfile;  // the request is kept, the results are reset
+  }
 
   if (nullptr == m_graphsInfo || nullptr == (*m_graphsInfo)) {
     QNN_ERROR("m_graphsInfo is nullptr");
@@ -2406,8 +2430,8 @@ qnn_app::StatusCode qnn_app::QnnInferenceEngine::executeGraphsBuffers(std::vecto
           binding.restore();
 
           // The profile handle is re-used by every execution, so right now it holds exactly this
-          // call's events. Read them only when the caller wants timings and profiling is on.
-          if (timings && QNN_GRAPH_NO_ERROR == executeStatus && m_profileBackendHandle != nullptr) {
+          // call's events. Read them only when the caller asked for them and profiling is on.
+          if (wantProfile && QNN_GRAPH_NO_ERROR == executeStatus && m_profileBackendHandle != nullptr) {
             readProfileSample(timings->profile);
             profileReadUs = timings->profile.read_us;
           }

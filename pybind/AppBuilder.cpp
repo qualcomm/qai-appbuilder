@@ -24,11 +24,18 @@ ShareMemory::~ShareMemory() {
 
 QNNContext::QNNContext(const std::string& model_name,
                        const std::string& model_path, const std::string& backend_lib_path, const std::string& system_lib_path,
-                       bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs) {
+                       bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs,
+                       int32_t profiling_level) {
     m_model_name = model_name;
 
     dropInputMeta(model_name);  // a re-created model may have new metadata
-    g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
+    if (profiling_level < 0) {
+        g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
+    } else {
+        std::vector<LoraAdapter> noAdapters;
+        g_LibAppBuilder.ModelInitializeWithProfiling(model_name, model_path, backend_lib_path, system_lib_path, noAdapters, profiling_level,
+                                                     async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
+    }
 }
 
 QNNContext::QNNContext(const std::string& model_name, const std::string& proc_name,
@@ -44,13 +51,19 @@ QNNContext::QNNContext(const std::string& model_name, const std::string& proc_na
 QNNContext::QNNContext(const std::string& model_name,
                        const std::string& model_path, const std::string& backend_lib_path,
                        const std::string& system_lib_path, const std::vector<LoraAdapter>& lora_adapters,
-                       bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs) {
+                       bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs,
+                       int32_t profiling_level) {
 
     m_model_name = model_name;
     m_lora_adapters = lora_adapters;
 
     dropInputMeta(model_name);  // a re-created model may have new metadata
-    g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
+    if (profiling_level < 0) {
+        g_LibAppBuilder.ModelInitialize(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
+    } else {
+        g_LibAppBuilder.ModelInitializeWithProfiling(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters, profiling_level,
+                                                     async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
+    }
 }
 
 // issue#24
@@ -200,12 +213,13 @@ py::object QNNContext::GetLastTimings() {
     return timingsToDict(rec);
 }
 
-py::tuple QNNContext::InferenceTimed(const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
+py::tuple QNNContext::InferenceTimed(const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type, bool read_profile) {
     if (!m_proc_name.empty()) {
-        throw std::runtime_error("InferenceTimed is only available for in-process contexts; use Inference(share_memory, ...) and GetLastTimings() for process-isolated ones");
+        throw std::runtime_error("this context runs its model in a separate process: use InferenceTimed(share_memory, input, ...)");
     }
     TimingRecord rec;
     rec.request_id = nextRequestId();
+    rec.t.native.want_profile = read_profile;
     std::vector<py::array> out = inference_impl(m_model_name, input, perf_profile, graphIndex, input_data_type, output_data_type, &rec.t);
     recordTimings(rec);
     return py::make_tuple(py::cast(std::move(out)), timingsToDict(rec));
@@ -213,7 +227,8 @@ py::tuple QNNContext::InferenceTimed(const std::vector<py::array>& input, const 
 
 std::vector<py::array>
 QNNContext::Inference(const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
-    // The timing record costs a few clock reads and one small struct copy, so it is always kept.
+    // The timing record costs a few clock reads and one small struct copy, so it is always kept. The
+    // profile events are not read here (want_profile stays false): only InferenceTimed() asks for them.
     TimingRecord rec;
     rec.request_id = nextRequestId();
     std::vector<py::array> out = inference_impl(m_model_name, input, perf_profile, graphIndex, input_data_type, output_data_type, &rec.t);
@@ -222,8 +237,7 @@ QNNContext::Inference(const std::vector<py::array>& input, const std::string& pe
 }
 
 std::vector<py::array>
-QNNContext::Inference(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
-    TimingRecord rec;
+QNNContext::inferenceSvc(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type, TimingRecord& rec) {
     rec.request_id = nextRequestId();
     rec.t.in_process = false;
     const auto t0 = qai_timing::Clock::now();
@@ -232,6 +246,18 @@ QNNContext::Inference(const ShareMemory& share_memory, const std::vector<py::arr
     rec.t.ok = !out.empty();
     recordTimings(rec);
     return out;
+}
+
+std::vector<py::array>
+QNNContext::Inference(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
+    TimingRecord rec;
+    return inferenceSvc(share_memory, input, perf_profile, graphIndex, input_data_type, output_data_type, rec);
+}
+
+py::tuple QNNContext::InferenceTimed(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
+    TimingRecord rec;
+    std::vector<py::array> out = inferenceSvc(share_memory, input, perf_profile, graphIndex, input_data_type, output_data_type, rec);
+    return py::make_tuple(py::cast(std::move(out)), timingsToDict(rec));
 }
 
 std::string
@@ -452,6 +478,9 @@ PYBIND11_MODULE(appbuilder, m) {
     py::class_<QNNContext>(m, "QNNContext")
         .def(py::init<const std::string&, const std::string&, const std::string&, const std::string&, bool, const std::string&, const std::string&, uint32_t, std::string, const std::vector<std::string>&>())
         .def(py::init<const std::string&, const std::string&, const std::string&, const std::string&, const std::vector<LoraAdapter>&, bool, const std::string&, const std::string&, uint32_t, std::string, const std::vector<std::string>&>())
+        // The same two in-process constructors with a trailing per-context profiling level (int).
+        .def(py::init<const std::string&, const std::string&, const std::string&, const std::string&, bool, const std::string&, const std::string&, uint32_t, std::string, const std::vector<std::string>&, int32_t>())
+        .def(py::init<const std::string&, const std::string&, const std::string&, const std::string&, const std::vector<LoraAdapter>&, bool, const std::string&, const std::string&, uint32_t, std::string, const std::vector<std::string>&, int32_t>())
         .def(py::init<const std::string&, const std::string&, const std::string&, const std::string&, const std::string&, bool, const std::string&, const std::string&, uint32_t, std::string>())
         .def("Inference", py::overload_cast<const std::vector<py::array>&, const std::string&, size_t, const std::string&, const std::string&>(&QNNContext::Inference))
         .def("Inference", py::overload_cast<const ShareMemory&, const std::vector<py::array>&, const std::string&, size_t, const std::string&, const std::string&>(&QNNContext::Inference))
@@ -485,12 +514,16 @@ PYBIND11_MODULE(appbuilder, m) {
         .def("getOutputName", py::overload_cast<const std::string&>(&QNNContext::getOutputName))
         .def("getGraphName", py::overload_cast<const std::string&>(&QNNContext::getGraphName))
         .def("getProfilingEvent", py::overload_cast<uint32_t>(&QNNContext::getProfilingEvent))
-        .def("InferenceTimed", &QNNContext::InferenceTimed,
+        .def("InferenceTimed", py::overload_cast<const std::vector<py::array>&, const std::string&, size_t, const std::string&, const std::string&, bool>(&QNNContext::InferenceTimed),
              py::arg("input"), py::arg("perf_profile") = "default", py::arg("graphIndex") = 0,
+             py::arg("input_data_type") = "float", py::arg("output_data_type") = "float", py::arg("read_profile") = true,
+             "Inference() that also returns (outputs, timings) of exactly this call; read_profile: also read the QNN profile events (profiling on only).")
+        .def("InferenceTimed", py::overload_cast<const ShareMemory&, const std::vector<py::array>&, const std::string&, size_t, const std::string&, const std::string&>(&QNNContext::InferenceTimed),
+             py::arg("share_memory"), py::arg("input"), py::arg("perf_profile") = "default", py::arg("graphIndex") = 0,
              py::arg("input_data_type") = "float", py::arg("output_data_type") = "float",
-             "Inference() that also returns (outputs, timings) for exactly this call.")
+             "Inference(share_memory, ...) of a process-isolated context that also returns (outputs, timings) of exactly this call.")
         .def("GetLastTimings", &QNNContext::GetLastTimings,
-             "Timing snapshot (dict) of the most recently finished Inference(), or None.");
+             "Timing snapshot (dict) of the most recently finished Inference(), or None. For one calling thread; use InferenceTimed() with several.");
 
     py::class_<LoraAdapter>(m, "LoraAdapter")
         .def(py::init<const std::string &, const std::vector<std::string> &>());

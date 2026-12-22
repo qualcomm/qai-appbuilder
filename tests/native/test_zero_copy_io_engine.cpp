@@ -280,10 +280,13 @@ std::unique_ptr<QnnInferenceEngine> makeEngine(const ModelSpec& model, OutputDat
 //   |- 4 HTP RPC 80us
 //   |  |- 5 HTP accel 55us
 //   |  |  `- 8 HTP host RPC 999us   (deeper duplicate: the first, shallower one wins)
+//   |  |     `- 9, 10, 11, 12 other events (type 5555): a walk that knows what to look for stops before them
 //   |  `- 6 HTP accel cycles 1000 (unit CYCLES)
 //   `- 7 EXECUTE_DEVICE 4 (unit CYCLES: not a time, must not be reported as microseconds)
 // -------------------------------------------------------------------------------------------------
 constexpr uint32_t kHtpHostRpc = 3001, kHtpRpc = 3002, kHtpAccelCycles = 3003, kHtpAccel = 3004;
+constexpr uint32_t kOtherEvent = 5555;
+size_t g_eventDataCalls = 0;  // profileGetEventData() calls: the cost of a walk
 
 struct FakeEvent {
   QnnProfile_EventId_t id;
@@ -300,7 +303,11 @@ const std::vector<FakeEvent> g_events = {
     {5, kHtpAccel, QNN_PROFILE_EVENTUNIT_MICROSEC, 55, {8}},
     {6, kHtpAccelCycles, QNN_PROFILE_EVENTUNIT_CYCLES, 1000, {}},
     {7, QNN_PROFILE_EVENTTYPE_EXECUTE_DEVICE, QNN_PROFILE_EVENTUNIT_CYCLES, 4, {}},
-    {8, kHtpHostRpc, QNN_PROFILE_EVENTUNIT_MICROSEC, 999, {}},
+    {8, kHtpHostRpc, QNN_PROFILE_EVENTUNIT_MICROSEC, 999, {9, 10, 11, 12}},
+    {9, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 1, {}},
+    {10, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 2, {}},
+    {11, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 3, {}},
+    {12, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 4, {}},
     {99, kHtpAccel, QNN_PROFILE_EVENTUNIT_MICROSEC, 7777, {}},
 };
 const std::vector<QnnProfile_EventId_t> g_topLevel = {1, 2};
@@ -330,6 +337,7 @@ Qnn_ErrorHandle_t fakeProfileGetSubEvents(QnnProfile_EventId_t id, const QnnProf
   return QNN_PROFILE_NO_ERROR;
 }
 Qnn_ErrorHandle_t fakeProfileGetEventData(QnnProfile_EventId_t id, QnnProfile_EventData_t* data) {
+  g_eventDataCalls++;
   const FakeEvent* e = findEvent(id);
   if (e == nullptr) return QNN_PROFILE_ERROR_INVALID_ARGUMENT;
   data->type       = e->type;
@@ -519,8 +527,10 @@ void testDynamicOutput() {
 // timings
 // -------------------------------------------------------------------------------------------------
 // InferenceTimings of a call: the stage times add up, are measured around the real graphExecute(),
-// and are not reported for a failed call; the profile events are found at every level of the event
-// tree (first and shallowest of a type wins) and only reported with profiling on.
+// and are not reported for a failed call; the profile events are only read when the caller asks for
+// them (want_profile) and profiling is on, are found at every level of the event tree (first and
+// shallowest of a type wins), and once the engine knows which events the backend reports, a walk stops
+// as soon as it has found them.
 void testTimings() {
   const ModelSpec model{{{"x", QNN_DATATYPE_FLOAT_32, {1, 4}, false}},
                         {{"z", QNN_DATATYPE_FLOAT_32, {1, 4}, false}}};
@@ -583,12 +593,25 @@ void testTimings() {
       return;
     }
     g_backend = Backend{};
-    g_backend.produced = {0};
+    g_backend.produced = {0, 0, 0};
     g_backend.executeDelayUs = 1000;
-    InferenceTimings t;
     bool ok = false;
-    runOnce(*engine, 0, &t, ok);
+
+    // Not asked for: the events are not read at all, even with profiling on.
+    InferenceTimings plain;
+    g_eventDataCalls = 0;
+    runOnce(*engine, 0, &plain, ok);
+    expect(ok && plain.engine_valid, "profiled inference without want_profile failed");
+    expect(!plain.profile.valid && g_eventDataCalls == 0, "profile events were read although nobody asked for them");
+
+    // Asked for: the first walk goes through the whole tree.
+    InferenceTimings t;
+    t.want_profile = true;
+    g_eventDataCalls = 0;
+    runOnce(*engine, 1, &t, ok);
+    const size_t fullWalk = g_eventDataCalls;
     expect(ok && t.engine_valid, "profiled inference failed");
+    expect(t.want_profile, "the want_profile request was lost");
     const QnnProfileSample& p = t.profile;
     expect(p.valid, "profile not read with profiling on");
     expect(p.execute_us == 900, "EXECUTE event (top level) not found");
@@ -598,6 +621,20 @@ void testTimings() {
     expect(p.htp_accel_cycles == 1000, "HTP accelerator cycles not found");
     expect(p.device_us == -1, "an event in cycles was reported as microseconds");
     expect(p.queue_wait_us == -1 && p.htp_accel_excl_wait_us == -1, "an event the backend did not report was invented");
+    expect(fullWalk == 12, "the first walk must visit every event except those below a NODE event");
+
+    // The next walk knows which events the backend reports and stops once it has found them.
+    InferenceTimings t2;
+    t2.want_profile = true;
+    g_eventDataCalls = 0;
+    runOnce(*engine, 2, &t2, ok);
+    const QnnProfileSample& p2 = t2.profile;
+    expect(ok && p2.valid, "second profiled inference failed");
+    expect(g_eventDataCalls < fullWalk, "a walk with known events did not stop early");
+    expect(p2.execute_us == p.execute_us && p2.htp_host_rpc_us == p.htp_host_rpc_us && p2.htp_rpc_us == p.htp_rpc_us &&
+               p2.htp_accel_us == p.htp_accel_us && p2.htp_accel_cycles == p.htp_accel_cycles &&
+               p2.device_us == -1 && p2.queue_wait_us == -1 && p2.htp_accel_excl_wait_us == -1,
+           "the early-stopping walk reported other values than the complete one");
 
     expect(engine->getProfilingEvent(kHtpAccel) == 55, "getProfilingEvent() does not look below the top level");
     expect(engine->getProfilingEvent(QNN_PROFILE_EVENTTYPE_EXECUTE) == 900, "getProfilingEvent(EXECUTE)");

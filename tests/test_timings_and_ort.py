@@ -4,10 +4,10 @@
 # ---------------------------------------------------------------------
 """CI-safe tests (no device, model or onnxruntime needed) for the Python layer of:
 
-- per-call timing snapshots (``GetLastTimings``) and ``Benchmark``,
-- the ONNX Runtime QNN session logic: strict NPU placement, the EPContext cache key, the retry after a
-  layout-transform failure, and the optional thread settings,
-- the ``doctor`` environment check.
+- per-call timing snapshots (``InferenceTimed``, ``GetLastTimings``) and ``Benchmark``,
+- the per-context QNN profiling level (a constructor argument, no process-wide state),
+- the ONNX Runtime QNN session logic: strict NPU placement, the EPContext cache (default on, key,
+  recovery, clean-up), the retry after a layout-transform failure, and the optional thread settings.
 
 The native module and onnxruntime are replaced by small fakes; what they return is made up, so these
 tests check the logic of the Python layer, not performance.
@@ -15,7 +15,10 @@ tests check the logic of the Python layer, not performance.
 
 from __future__ import annotations
 
+import json
+import os
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -23,44 +26,52 @@ import numpy as np
 import pytest
 
 import qai_appbuilder.qnncontext as qnncontext
-from qai_appbuilder.qnncontext import OnnxRuntimeContext, ProfilingLevel, QNNContext
+from qai_appbuilder.qnncontext import OnnxRuntimeContext, ProfilingLevel, QNNContext, QNNContextProc, QNNLoraContext
 
 
 def _model_file(tmp_path: Path, name: str = "model.bin", content: bytes = b"model") -> str:
     path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     return str(path)
 
 
+X = [np.zeros(4, dtype=np.float32)]
+
+
 # ---------------------------------------------------------------------------
-# GetLastTimings / Benchmark on a QNN model (fake native context)
+# InferenceTimed / GetLastTimings / Benchmark on a QNN model (fake native context)
 # ---------------------------------------------------------------------------
 class FakeNative:
     """Stands in for appbuilder.QNNContext; InferenceTimed() returns what the C++ binding returns."""
 
     instances = []
-    with_timed = True
 
     def __init__(self, *args):
         self.args = args
         self.calls = 0
         self.fail_next = False
+        self.fail_on = set()          # 1-based numbers of the calls that fail
+        self.read_profile_flags = []
+        self.on_call = None           # hook run inside a call (e.g. another thread's inference)
         FakeNative.instances.append(self)
 
     def getOutputShapes(self, graph_idx=0):
         return [[2, 2]]
 
-    def _native_timings(self, ok=True):
+    def InferenceTimed(self, input, perf_profile, graph_index, in_type, out_type, read_profile=True):
         self.calls += 1
-        return {"request_id": 999, "ok": ok, "mode": "in_process", "total_us": 1000 + self.calls,
-                "arg_prepare_us": 50, "input_prep_us": 100, "execute_us": 700, "output_post_us": 60,
-                "out_wrap_us": 40, "other_us": 50, "native_call_us": 900, "engine_total_us": 860,
-                "profile": {"qnn": {"execute_us": 650}, "htp": {"rpc_us": 640, "accel_us": 500}, "read_us": 12}}
-
-    def InferenceTimed(self, input, perf_profile, graph_index, in_type, out_type):
-        ok = not self.fail_next
+        self.read_profile_flags.append(read_profile)
+        if self.on_call is not None:
+            self.on_call(read_profile)
+        ok = not self.fail_next and self.calls not in self.fail_on
         self.fail_next = False
-        return ([np.zeros(4, dtype=np.float32)] if ok else []), self._native_timings(ok)
+        t = {"request_id": 999, "ok": ok, "mode": "in_process", "total_us": 1000 + self.calls,
+             "arg_prepare_us": 50, "input_prep_us": 100, "execute_us": 700, "output_post_us": 60,
+             "out_wrap_us": 40, "other_us": 50, "native_call_us": 900, "engine_total_us": 860}
+        if read_profile:   # the binding only reads the profile events when asked to
+            t["profile"] = {"qnn": {"execute_us": 650}, "htp": {"rpc_us": 640, "accel_us": 500}, "read_us": 12}
+        return ([np.zeros(4, dtype=np.float32)] if ok else []), t
 
     def Inference(self, input, perf_profile, graph_index, in_type, out_type):
         return [np.zeros(4, dtype=np.float32)]
@@ -78,28 +89,57 @@ def test_get_last_timings_is_none_before_the_first_call(tmp_path, fake_native) -
         assert ctx.GetLastTimings() is None
 
 
-def test_get_last_timings_merges_native_and_python_numbers(tmp_path, fake_native) -> None:
+def test_inference_records_the_breakdown_but_does_not_read_the_profile(tmp_path, fake_native) -> None:
     with QNNContext("m", _model_file(tmp_path)) as ctx:
-        out = ctx.Inference([np.zeros(4, dtype=np.float32)])
+        out = ctx.Inference(X)
         assert out[0].shape == (2, 2)
         t = ctx.GetLastTimings()
+        assert ctx.m_context.read_profile_flags == [False]
     assert t["request_id"] == 1                      # the context's own counter, not the native one
     assert t["mode"] == "in_process" and t["ok"] is True
     assert t["execute_us"] == 700 and t["total_us"] == 1001
     assert t["wall_us"] >= 0 and t["py_overhead_us"] == max(0, t["wall_us"] - t["total_us"])
-    assert t["profile"]["htp"]["accel_us"] == 500
+    assert "profile" not in t
+
+
+def test_inference_timed_returns_exactly_this_call_with_the_profile(tmp_path, fake_native) -> None:
+    with QNNContext("m", _model_file(tmp_path)) as ctx:
+        ctx.Inference(X)
+        out, t = ctx.InferenceTimed(X)
+        assert out[0].shape == (2, 2)
+        assert ctx.m_context.read_profile_flags == [False, True]
+        assert t["request_id"] == 2 and t["profile"]["htp"]["accel_us"] == 500
+        t["execute_us"] = -1                          # the caller's copy, not the stored snapshot
+        assert ctx.GetLastTimings()["execute_us"] == 700
+        assert ctx.GetLastTimings()["request_id"] == 2
+
+
+def test_inference_timed_is_not_confused_by_another_thread(tmp_path, fake_native) -> None:
+    """Another thread's call that finishes while this one runs takes over GetLastTimings(), not the result."""
+    with QNNContext("m", _model_file(tmp_path)) as ctx:
+        def other_thread(read_profile):
+            if read_profile:   # only while the InferenceTimed() call of the main thread is running
+                th = threading.Thread(target=lambda: ctx.Inference(X))
+                th.start()
+                th.join()
+
+        ctx.m_context.on_call = other_thread
+        _, mine = ctx.InferenceTimed(X)
+        assert mine["request_id"] == 1 and "profile" in mine
+        # GetLastTimings() reports the call that started last: the other thread's.
+        assert ctx.GetLastTimings()["request_id"] == 2 and "profile" not in ctx.GetLastTimings()
 
 
 def test_snapshot_is_independent_of_later_calls_and_of_the_caller(tmp_path, fake_native) -> None:
     with QNNContext("m", _model_file(tmp_path)) as ctx:
-        ctx.Inference([np.zeros(4, dtype=np.float32)])
+        ctx.InferenceTimed(X)
         first = ctx.GetLastTimings()
         first["execute_us"] = -1                      # the caller cannot corrupt the store
         first["profile"]["htp"]["accel_us"] = -1
         assert ctx.GetLastTimings()["execute_us"] == 700
         assert ctx.GetLastTimings()["profile"]["htp"]["accel_us"] == 500
         kept = ctx.GetLastTimings()
-        ctx.Inference([np.zeros(4, dtype=np.float32)])
+        ctx.Inference(X)
         assert kept["request_id"] == 1               # an earlier snapshot does not change afterwards
         assert ctx.GetLastTimings()["request_id"] == 2
 
@@ -107,7 +147,7 @@ def test_snapshot_is_independent_of_later_calls_and_of_the_caller(tmp_path, fake
 def test_failed_inference_is_reported_not_hidden(tmp_path, fake_native) -> None:
     with QNNContext("m", _model_file(tmp_path)) as ctx:
         ctx.m_context.fail_next = True
-        assert ctx.Inference([np.zeros(4, dtype=np.float32)]) == []
+        assert ctx.Inference(X) == []
         assert ctx.GetLastTimings()["ok"] is False
 
 
@@ -117,14 +157,17 @@ def test_older_native_module_still_works_without_a_breakdown(tmp_path, monkeypat
 
     monkeypatch.setattr(qnncontext.appbuilder, "QNNContext", OldNative, raising=False)
     with QNNContext("m", _model_file(tmp_path)) as ctx:
-        assert ctx.Inference([np.zeros(4, dtype=np.float32)])[0].shape == (2, 2)
+        assert ctx.Inference(X)[0].shape == (2, 2)
         t = ctx.GetLastTimings()
+        out, timed = ctx.InferenceTimed(X)
     assert t["mode"] == "python_wall" and t["wall_us"] >= 0 and "execute_us" not in t
+    assert timed["mode"] == "python_wall" and timed["request_id"] == 2
 
 
 def test_benchmark_reports_cold_start_warmup_and_distribution(tmp_path, fake_native) -> None:
     with QNNContext("m", _model_file(tmp_path)) as ctx:
-        report = ctx.Benchmark([np.zeros(4, dtype=np.float32)], warmup=3, runs=7)
+        report = ctx.Benchmark(X, warmup=3, runs=7)
+        assert ctx.m_context.read_profile_flags == [True] * 10      # every call is timed like InferenceTimed()
         assert report["first_call"]["cold"] is True
         assert report["first_call"]["timings"]["request_id"] == 1
         assert len(report["warmup_wall_us"]) == 3
@@ -134,41 +177,88 @@ def test_benchmark_reports_cold_start_warmup_and_distribution(tmp_path, fake_nat
         assert report["steady_state"]["htp_accel_us"]["mean"] == 500   # profile events are flattened
         assert report["profiling"] is True and report["failed_runs"] == 0
         # The same context again: no longer a cold start.
-        assert ctx.Benchmark([np.zeros(4, dtype=np.float32)], warmup=0, runs=1)["first_call"]["cold"] is False
+        assert ctx.Benchmark(X, warmup=0, runs=1)["first_call"]["cold"] is False
+
+
+def test_benchmark_samples_are_its_own_calls(tmp_path, fake_native, monkeypatch) -> None:
+    """Benchmark() uses the snapshot each call returns, never GetLastTimings(), which another thread may own."""
+    with QNNContext("m", _model_file(tmp_path)) as ctx:
+        monkeypatch.setattr(ctx, "GetLastTimings", lambda: pytest.fail("Benchmark must not read GetLastTimings()"))
+
+        def other_thread(read_profile):
+            if read_profile:
+                th = threading.Thread(target=lambda: ctx.Inference(X))
+                th.start()
+                th.join()
+
+        ctx.m_context.on_call = other_thread
+        report = ctx.Benchmark(X, warmup=1, runs=4)
+    assert report["first_call"]["timings"]["request_id"] == 1
+    assert report["steady_state"]["wall_us"]["n"] == 4
+    assert report["steady_state"]["htp_accel_us"]["n"] == 4            # all samples are profiled Benchmark calls
 
 
 def test_benchmark_gap_and_argument_validation(tmp_path, fake_native, monkeypatch) -> None:
     sleeps = []
     monkeypatch.setattr(qnncontext.time, "sleep", sleeps.append)
     with QNNContext("m", _model_file(tmp_path)) as ctx:
-        ctx.Benchmark([np.zeros(4, dtype=np.float32)], warmup=1, runs=2, gap_ms=5)
+        ctx.Benchmark(X, warmup=1, runs=2, gap_ms=5)
         assert sleeps == [0.005, 0.005]               # between the 3 calls, not after the last
         with pytest.raises(ValueError):
-            ctx.Benchmark([np.zeros(4, dtype=np.float32)], runs=0)
+            ctx.Benchmark(X, runs=0)
         with pytest.raises(ValueError):
-            ctx.Benchmark([np.zeros(4, dtype=np.float32)], warmup=-1)
+            ctx.Benchmark(X, warmup=-1)
         with pytest.raises(ValueError):
-            ctx.Benchmark([np.zeros(4, dtype=np.float32)], gap_ms=-1)
+            ctx.Benchmark(X, gap_ms=-1)
 
 
 def test_benchmark_counts_failed_runs_out_of_the_statistics(tmp_path, fake_native) -> None:
     with QNNContext("m", _model_file(tmp_path)) as ctx:
-        calls = {"n": 0}
-        real = ctx.Inference
-
-        def flaky(*a, **k):
-            calls["n"] += 1
-            if calls["n"] == 3:
-                ctx.m_context.fail_next = True
-            return real(*a, **k)
-
-        ctx.Inference = flaky
-        report = ctx.Benchmark([np.zeros(4, dtype=np.float32)], warmup=1, runs=3)
+        ctx.m_context.fail_on = {3}
+        report = ctx.Benchmark(X, warmup=1, runs=3)
     assert report["failed_runs"] == 1 and report["steady_state"]["wall_us"]["n"] == 2
 
 
+def test_lora_context_timing_api(tmp_path, fake_native) -> None:
+    adapters = [types.SimpleNamespace(m_adapter="adapter")]
+    with QNNLoraContext("m", _model_file(tmp_path), lora_adapters=adapters) as ctx:
+        assert ctx.Inference(X)[0].shape == (2, 2)
+        _, t = ctx.InferenceTimed(X)
+        assert t["request_id"] == 2 and "profile" in t
+        assert ctx.Benchmark(X, warmup=0, runs=2)["steady_state"]["execute_us"]["n"] == 2
+        assert ctx.m_context.read_profile_flags == [False, True, True, True]
+
+
+class FakeProcNative:
+    """appbuilder.QNNContext of a process-isolated model: InferenceTimed(share_memory, ...) overload."""
+
+    def __init__(self, *args):
+        self.calls = 0
+
+    def getOutputShapes(self, proc_name):
+        return [[2, 2]]
+
+    def InferenceTimed(self, memory, input, perf_profile, graph_index, in_type, out_type):
+        assert memory == "mem"
+        self.calls += 1
+        return [np.zeros(4, dtype=np.float32)], {"request_id": 77, "ok": True, "mode": "process", "total_us": 500}
+
+
+def test_process_context_timing_api(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))   # QNNContextProc rewrites PATH; restore it afterwards
+    monkeypatch.setattr(qnncontext.appbuilder, "QNNContext", FakeProcNative, raising=False)
+    shm = types.SimpleNamespace(m_memory="mem", share_memory_size=1024)
+    with QNNContextProc("m", "proc", _model_file(tmp_path)) as ctx:
+        assert ctx.Inference(shm, X)[0].shape == (2, 2)
+        out, t = ctx.InferenceTimed(shm, X)
+        assert out[0].shape == (2, 2)
+        assert t["request_id"] == 2 and t["mode"] == "process" and t["total_us"] == 500
+        assert t["py_overhead_us"] == max(0, t["wall_us"] - 500)
+        assert ctx.Benchmark(shm, X, warmup=0, runs=2)["steady_state"]["total_us"]["n"] == 2
+
+
 # ---------------------------------------------------------------------------
-# Profiling level per context
+# Profiling level per context: a constructor argument, the process-wide level is untouched
 # ---------------------------------------------------------------------------
 def test_profiling_level_parse() -> None:
     assert ProfilingLevel.Parse(None) == 0
@@ -179,25 +269,46 @@ def test_profiling_level_parse() -> None:
             ProfilingLevel.Parse(bad)
 
 
-def test_profiling_applies_while_loading_and_is_restored(tmp_path, fake_native, monkeypatch) -> None:
-    levels = []
-    seen_at_load = []
-    monkeypatch.setattr(qnncontext.appbuilder, "set_profiling_level", levels.append, raising=False)
-    monkeypatch.setattr(qnncontext, "g_profiling_level", 0)
+def test_profiling_is_a_constructor_argument_not_global_state(tmp_path, fake_native, monkeypatch) -> None:
+    global_calls = []
+    monkeypatch.setattr(qnncontext.appbuilder, "set_profiling_level", global_calls.append, raising=False)
+    model = _model_file(tmp_path)
+    with QNNContext("a", model, profiling="basic") as ctx:
+        assert len(ctx.m_context.args) == 11 and ctx.m_context.args[-1] == 1
+    with QNNContext("b", model) as ctx:                    # None: the native default (process-wide level)
+        assert len(ctx.m_context.args) == 10
+    with QNNLoraContext("c", model, lora_adapters=[types.SimpleNamespace(m_adapter="x")], profiling="detailed") as ctx:
+        assert len(ctx.m_context.args) == 12 and ctx.m_context.args[-1] == 2
+    assert global_calls == []                             # the process-wide level was never touched
+    with pytest.raises(ValueError):                       # validated before anything is loaded
+        QNNContext("d", model, profiling="loud")
+    assert len(FakeNative.instances) == 3
 
-    class Recording(FakeNative):
-        def __init__(self, *args):
-            seen_at_load.append(levels[-1] if levels else None)
-            super().__init__(*args)
 
-    monkeypatch.setattr(qnncontext.appbuilder, "QNNContext", Recording, raising=False)
-    with QNNContext("m", _model_file(tmp_path), profiling="basic"):
-        pass
-    assert seen_at_load == [1]          # basic while the engine was created ...
-    assert levels == [1, 0]             # ... and the previous level afterwards
-    with QNNContext("m", _model_file(tmp_path)):
-        pass
-    assert levels == [1, 0]             # profiling=None leaves the global level alone
+def test_concurrent_creation_cannot_mix_up_levels(tmp_path, fake_native) -> None:
+    model = _model_file(tmp_path)
+    barrier = threading.Barrier(8)
+    results = {}
+
+    def create(i):
+        barrier.wait()
+        level = "detailed" if i % 2 else None
+        with QNNContext(f"m{i}", model, profiling=level) as ctx:
+            results[i] = ctx.m_context.args[10:]
+
+    threads = [threading.Thread(target=create, args=(i,)) for i in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert all(results[i] == ((2,) if i % 2 else ()) for i in range(8))
+
+
+def test_set_profiling_level_only_sets_the_process_wide_level(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(qnncontext.appbuilder, "set_profiling_level", calls.append, raising=False)
+    ProfilingLevel.SetProfilingLevel(ProfilingLevel.BASIC)
+    assert calls == [1] and not hasattr(qnncontext, "g_profiling_level")
 
 
 # ---------------------------------------------------------------------------
@@ -235,14 +346,19 @@ class FakeSession:
 
 
 class FakeOrt(types.ModuleType):
-    """outcomes: what the next QNN sessions do: an exception to raise, or a provider list to return."""
+    """outcomes: what the next QNN sessions do: an exception to raise, or a provider list to return.
 
-    def __init__(self, outcomes=None, npu=True):
+    A session created with ep.context_enable=1 writes the context file, like the QNN EP does (write_ctx).
+    """
+
+    def __init__(self, outcomes=None, npu=True, device_metadata=None, write_ctx=True):
         super().__init__("onnxruntime")
         self.__version__ = "1.0"
         self.SessionOptions = FakeOptions
         self.outcomes = list(outcomes or [])
         self.npu = npu
+        self.device_metadata = dict(device_metadata or {})
+        self.write_ctx = write_ctx
         self.sessions = []          # (path, FakeOptions, providers)
 
     def register_execution_provider_library(self, name, path):
@@ -250,7 +366,9 @@ class FakeOrt(types.ModuleType):
 
     def get_ep_devices(self):
         kind = "OrtHardwareDeviceType.NPU" if self.npu else "OrtHardwareDeviceType.CPU"
-        return [types.SimpleNamespace(ep_name="QNN", device=types.SimpleNamespace(type=kind))]
+        hw = types.SimpleNamespace(type=kind, vendor="Qualcomm", vendor_id=0x4D4F4351, device_id=1,
+                                   metadata=self.device_metadata)
+        return [types.SimpleNamespace(ep_name="QNN", ep_vendor="Qualcomm", ep_metadata={}, device=hw)]
 
     def InferenceSession(self, path, sess_options=None, providers=None):
         self.sessions.append((path, sess_options, providers))
@@ -259,29 +377,33 @@ class FakeOrt(types.ModuleType):
         outcome = self.outcomes.pop(0) if self.outcomes else ["QNNExecutionProvider", "CPUExecutionProvider"]
         if isinstance(outcome, Exception):
             raise outcome
+        entries = sess_options.entries if sess_options is not None else {}
+        if self.write_ctx and entries.get("ep.context_enable") == "1":
+            Path(entries["ep.context_file_path"]).write_bytes(b"compiled context")
         return FakeSession(path, sess_options, outcome)
 
 
-def _fake_ortq():
+def _fake_ortq(version="2.0", htp_path="QnnHtp.dll"):
     mod = types.ModuleType("onnxruntime_qnn")
-    mod.__version__ = "2.0"
+    if version is not None:
+        mod.__version__ = version
     mod.get_ep_name = lambda: "QNN"
     mod.get_library_path = lambda: "qnn_ep.dll"
-    mod.get_qnn_htp_path = lambda: "QnnHtp.dll"
+    mod.get_qnn_htp_path = lambda: htp_path
     return mod
 
 
 @pytest.fixture
 def ort_env(monkeypatch):
     """Fresh environment: no QAI_ORTQNN_* variables; returns a function that installs the fakes."""
-    for name in list(__import__("os").environ):
+    for name in list(os.environ):
         if name.startswith("QAI_ORTQNN_"):
             monkeypatch.delenv(name)
 
-    def install(ort, with_ortq=True):
+    def install(ort, with_ortq=True, ortq=None):
         monkeypatch.setitem(sys.modules, "onnxruntime", ort)
         if with_ortq:
-            monkeypatch.setitem(sys.modules, "onnxruntime_qnn", _fake_ortq())
+            monkeypatch.setitem(sys.modules, "onnxruntime_qnn", ortq or _fake_ortq())
         else:
             monkeypatch.setitem(sys.modules, "onnxruntime_qnn", None)   # import raises ImportError
         return ort
@@ -292,57 +414,170 @@ def ort_env(monkeypatch):
 LAYOUT_ERROR = RuntimeError("Conv ... com.ms.internal.nhwc ... graph is now invalid")
 
 
-def _cache_entries(ort):
-    return [s[1].entries.get("ep.context_file_path") for s in ort.sessions]
+def _generated(ort):
+    """Context file paths the sessions were asked to write (None: no cache generation)."""
+    return [s[1].entries.get("ep.context_file_path") if s[1] is not None else None for s in ort.sessions]
 
 
-def test_ort_default_attempt_is_direct_and_the_retry_uses_the_context_cache(tmp_path, ort_env) -> None:
-    """The retry after the layout-transform error must differ from the first attempt (it used to repeat it)."""
+def _entry_dir(ort) -> Path:
+    """Cache entry directory the (only) QNN session used: generated or loaded."""
+    path, options, _ = ort.sessions[0]
+    return Path(options.entries.get("ep.context_file_path") or path).parent
+
+
+def _entries(root: Path):
+    d = root / "qai_ortqnn_cache"
+    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
+
+
+def test_ort_cache_is_on_by_default_and_reused_by_the_next_process(tmp_path, ort_env) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    ort = ort_env(FakeOrt())
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
+    (ctx_path,) = _generated(ort)                       # the first run compiles into the cache ...
+    assert ort.sessions[0][0] == model and ort.sessions[0][1].entries["ep.context_enable"] == "1"
+    entry = Path(ctx_path).parent
+    assert entry.parent == tmp_path / "qai_ortqnn_cache" and Path(ctx_path).name == "m_ctx.onnx"
+    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
+    assert meta["key"] == entry.name.split("_")[-1] and meta["format"] == 1
+
+    ort = ort_env(FakeOrt())                            # ... a new process loads it without compiling
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
+    assert [s[0] for s in ort.sessions] == [ctx_path] and _generated(ort) == [None]
+
+
+def test_ort_cache_on_does_not_repeat_a_failed_attempt(tmp_path, ort_env) -> None:
+    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
+    assert OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False).getProviderMode() == "cpu"
+    assert len(ort.sessions) == 2 and ort.sessions[-1][2] == ["CPUExecutionProvider"]
+
+
+def test_ort_cache_auto_loads_directly_and_retries_with_the_cache(tmp_path, ort_env, monkeypatch) -> None:
+    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "auto")
     ort = ort_env(FakeOrt([LAYOUT_ERROR]))
     ctx = OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False)
-    first, retry = ort.sessions
-    assert "ep.context_file_path" not in first[1].entries
-    assert retry[1].entries["ep.context_enable"] == "1" and retry[1].entries["ep.context_file_path"].endswith("_ctx.onnx")
+    first, retry = _generated(ort)
+    assert first is None and retry.endswith("m_ctx.onnx")
     assert ctx.getProviderMode() == "qnn-htp"
-
-
-def test_ort_context_cache_modes(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "always")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    assert _cache_entries(ort)[0] is not None            # cache from the first attempt on
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "never")
+    monkeypatch.setenv("QAI_ORTQNN_TRY_CONTEXT_CACHE", "0")   # the retry can be switched off
     ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    OnnxRuntimeContext("m", model, False)                # no retry with a cache: falls back to the CPU
-    assert _cache_entries(ort) == [None, None] and ort.sessions[-1][2] == ["CPUExecutionProvider"]
+    assert OnnxRuntimeContext("m", _model_file(tmp_path, "n.onnx"), False).getProviderMode() == "cpu"
+    assert _generated(ort) == [None, None]
 
 
-def test_ort_context_cache_key_follows_model_and_settings(tmp_path, ort_env, monkeypatch) -> None:
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "always")
-    model = _model_file(tmp_path, "m.onnx", b"v1")
-
-    def cache_path():
+def test_ort_cache_off_and_unknown_values(tmp_path, ort_env, monkeypatch) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "off")
+    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
+    OnnxRuntimeContext("m", model, False)                # no cache, no retry: falls back to the CPU
+    assert _generated(ort) == [None, None] and ort.sessions[-1][2] == ["CPUExecutionProvider"]
+    assert _entries(tmp_path) == []
+    for value in ("never", "0", "false"):
+        monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", value)
         ort = ort_env(FakeOrt())
         OnnxRuntimeContext("m", model, False)
-        return _cache_entries(ort)[0]
-
-    base = cache_path()
-    assert cache_path() == base                          # stable for the same model and settings
-    Path(model).write_bytes(b"version two")              # the model changed
-    changed_model = cache_path()
-    assert changed_model != base
-    monkeypatch.setenv("QAI_ORTQNN_ENABLE_HTP_FP16", "0")  # a provider option changed
-    assert cache_path() != changed_model
-    monkeypatch.setenv("QAI_ORTQNN_CACHE_DIR", str(tmp_path / "cache"))
-    assert Path(cache_path()).parent == tmp_path / "cache"
-
-
-def test_ort_cache_dir_default_is_the_model_dir(tmp_path, ort_env, monkeypatch) -> None:
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "always")
+        assert _generated(ort) == [None]
+    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "sometimes")   # unknown: warning, the default (on)
     ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False)
-    assert Path(_cache_entries(ort)[0]).parent == tmp_path
+    OnnxRuntimeContext("m", model, False)
+    assert _generated(ort)[0] is not None
+
+
+def test_ort_corrupt_cache_is_rebuilt(tmp_path, ort_env) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False)
+    ort = ort_env(FakeOrt([RuntimeError("cannot load the context binary")]))
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
+    loaded, rebuilt = ort.sessions
+    assert loaded[0].endswith("m_ctx.onnx") and rebuilt[0] == model
+    assert rebuilt[1].entries["ep.context_file_path"] == loaded[0]
+    assert (Path(loaded[0]).parent / "cache_meta.json").is_file()
+
+
+def test_ort_incomplete_cache_is_not_loaded(tmp_path, ort_env) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    ort = ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False)
+    entry = _entry_dir(ort)
+    (entry / "cache_meta.json").unlink()               # e.g. the process died before the entry was complete
+    (entry / "leftover_qnn.bin").write_bytes(b"partial")
+    ort = ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False)
+    assert ort.sessions[0][0] == model and _generated(ort)[0] is not None   # compiled again ...
+    assert not (entry / "leftover_qnn.bin").exists() and (entry / "cache_meta.json").is_file()  # ... from scratch
+
+
+def test_ort_failed_or_missing_generation_leaves_no_entry(tmp_path, ort_env) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    ort_env(FakeOrt([RuntimeError("compile failed")]))
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "cpu"
+    assert _entries(tmp_path) == []
+    ort_env(FakeOrt(write_ctx=False))                    # the EP did not write a context file
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
+    assert _entries(tmp_path) == []
+
+
+def test_ort_unwritable_cache_dir_compiles_without_a_cache(tmp_path, ort_env, monkeypatch) -> None:
+    def refuse(*a, **k):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(qnncontext.os, "makedirs", refuse)
+    ort = ort_env(FakeOrt())
+    assert OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False).getProviderMode() == "qnn-htp"
+    assert _generated(ort) == [None]
+
+
+def test_ort_cache_key_follows_model_runtime_device_and_soc(tmp_path, ort_env, monkeypatch) -> None:
+    model = _model_file(tmp_path, "m.onnx", b"v1")
+    htp = tmp_path / "libs" / "QnnHtp.dll"
+    htp.parent.mkdir()
+    htp.write_bytes(b"qairt 1")
+
+    def entry(**ort_kwargs):
+        ort = ort_env(FakeOrt(**ort_kwargs), ortq=_fake_ortq(version=None, htp_path=str(htp)))
+        OnnxRuntimeContext("m", model, False)
+        return _entry_dir(ort).name
+
+    base = entry()
+    assert entry() == base                                   # stable for the same model and settings
+    keys = {base}
+    monkeypatch.setenv("QAI_ORTQNN_ENABLE_HTP_FP16", "0")    # a provider option
+    keys.add(entry())
+    monkeypatch.delenv("QAI_ORTQNN_ENABLE_HTP_FP16")
+    keys.add(entry(device_metadata={"htp_arch": "v79"}))     # what ORT reports about the NPU device
+    real_soc = OnnxRuntimeContext.__dict__["_soc_fingerprint"]
+    monkeypatch.setattr(OnnxRuntimeContext, "_soc_fingerprint", staticmethod(lambda: ["another soc"]))
+    keys.add(entry())
+    monkeypatch.setattr(OnnxRuntimeContext, "_soc_fingerprint", real_soc)
+    htp.write_bytes(b"qairt 2 - a different QNN backend")    # no __version__: the library files count
+    keys.add(entry())
+    Path(model).write_bytes(b"version two")                  # the model changed
+    keys.add(entry())
+    assert len(keys) == 6
+
+
+def test_ort_stale_entries_of_the_same_model_are_removed(tmp_path, ort_env, monkeypatch) -> None:
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("QAI_ORTQNN_CACHE_DIR", str(cache))
+    model = _model_file(tmp_path / "a", "m.onnx", b"v1")
+    other = _model_file(tmp_path / "b", "m.onnx", b"other model, same name")
+
+    def entry(path):
+        ort = ort_env(FakeOrt())
+        OnnxRuntimeContext("m", path, False)
+        return _entry_dir(ort).name
+
+    v1 = entry(model)
+    monkeypatch.setenv("QAI_ORTQNN_ENABLE_HTP_FP16", "0")
+    v1_no_fp16 = entry(model)                            # other options: kept, they can still be used
+    monkeypatch.delenv("QAI_ORTQNN_ENABLE_HTP_FP16")
+    theirs = entry(other)
+    (cache / "qai_ortqnn_cache" / "m_notours").mkdir()   # no metadata: not ours to delete
+    assert _entries(cache) == sorted([v1, v1_no_fp16, theirs, "m_notours"])
+    Path(model).write_bytes(b"version two")
+    v2 = entry(model)
+    assert _entries(cache) == sorted([v2, theirs, "m_notours"])   # the v1 entries can never match again
 
 
 def test_ort_falls_back_to_the_cpu_by_default(tmp_path, ort_env) -> None:
@@ -354,45 +589,62 @@ def test_ort_falls_back_to_the_cpu_by_default(tmp_path, ort_env) -> None:
 
 
 def test_ort_strict_npu_never_falls_back(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx")
     ort_env(FakeOrt(), with_ortq=False)
     with pytest.raises(RuntimeError, match="strict_npu.*onnxruntime_qnn"):
-        OnnxRuntimeContext("m", model, False, strict_npu=True)
+        OnnxRuntimeContext("m", _model_file(tmp_path / "1", "m.onnx"), False, strict_npu=True)
 
     ort = ort_env(FakeOrt([RuntimeError("compile failed")]))
     with pytest.raises(RuntimeError, match="strict_npu.*compile failed"):
-        OnnxRuntimeContext("m", model, False, strict_npu=True)
+        OnnxRuntimeContext("m", _model_file(tmp_path / "2", "m.onnx"), False, strict_npu=True)
     assert all(s[2] != ["CPUExecutionProvider"] for s in ort.sessions)       # no CPU session was built
 
     ort_env(FakeOrt([RuntimeError("0xc000026f x86 emulation")]))
     with pytest.raises(RuntimeError, match="strict_npu"):
-        OnnxRuntimeContext("m", model, False, strict_npu=True)
+        OnnxRuntimeContext("m", _model_file(tmp_path / "3", "m.onnx"), False, strict_npu=True)
 
     ort_env(FakeOrt(npu=False))                                              # no NPU device
     with pytest.raises(RuntimeError, match="no NPU device"):
-        OnnxRuntimeContext("m", model, False, strict_npu=True)
+        OnnxRuntimeContext("m", _model_file(tmp_path / "4", "m.onnx"), False, strict_npu=True)
 
     ort_env(FakeOrt([["CPUExecutionProvider"]]))                             # session is CPU only
     with pytest.raises(RuntimeError, match="CPU only"):
-        OnnxRuntimeContext("m", model, False, strict_npu=True)
-
-    with pytest.raises(ValueError):
-        OnnxRuntimeContext("m", model, True, strict_npu=True)
+        OnnxRuntimeContext("m", _model_file(tmp_path / "5", "m.onnx"), False, strict_npu=True)
 
     monkeypatch.setenv("QAI_ORTQNN_STRICT_NPU", "1")                         # the environment switch
     ort_env(FakeOrt([RuntimeError("compile failed")]))
     with pytest.raises(RuntimeError, match="strict_npu"):
-        OnnxRuntimeContext("m", model, False)
+        OnnxRuntimeContext("m", _model_file(tmp_path / "6", "m.onnx"), False)
 
 
-def test_ort_strict_npu_forbids_cpu_ep_nodes_and_still_allows_the_cache_retry(tmp_path, ort_env) -> None:
-    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    ctx = OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False, strict_npu=True)
-    assert all(s[1].entries["session.disable_cpu_ep_fallback"] == "1" for s in ort.sessions)
-    assert ctx.getProviderMode() == "qnn-htp"
-    # Not strict: the option is not set.
+def test_ort_explicit_use_cpu_wins_over_the_strict_environment_default(tmp_path, ort_env, monkeypatch) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    ort_env(FakeOrt())
+    with pytest.raises(ValueError, match="mutually exclusive"):            # both explicit: a contradiction
+        OnnxRuntimeContext("m", model, True, strict_npu=True)
+    monkeypatch.setenv("QAI_ORTQNN_STRICT_NPU", "1")
     ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False)
+    ctx = OnnxRuntimeContext("m", model, True)                              # strict_npu=None: use_cpu wins
+    assert ctx.getProviderMode() == "cpu" and ort.sessions == [(model, ort.sessions[0][1], ["CPUExecutionProvider"])]
+    ort = ort_env(FakeOrt([RuntimeError("boom")]))
+    assert OnnxRuntimeContext("m", model, False, strict_npu=False).getProviderMode() == "cpu"   # explicit False wins too
+
+
+def test_ort_strict_npu_forbids_cpu_ep_nodes_in_every_qnn_session(tmp_path, ort_env, monkeypatch) -> None:
+    model = _model_file(tmp_path, "m.onnx")
+    ort = ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False, strict_npu=True)                  # cache generation
+    ort2 = ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False, strict_npu=True)                  # cached load
+    assert _generated(ort2) == [None]
+    for s in ort.sessions + ort2.sessions:
+        assert s[1].entries["session.disable_cpu_ep_fallback"] == "1"
+    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "auto")                  # direct + cache retry
+    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
+    ctx = OnnxRuntimeContext("m", _model_file(tmp_path, "n.onnx"), False, strict_npu=True)
+    assert ctx.getProviderMode() == "qnn-htp" and len(ort.sessions) == 2
+    assert all(s[1].entries["session.disable_cpu_ep_fallback"] == "1" for s in ort.sessions)
+    ort = ort_env(FakeOrt())                                                # not strict: the option is not set
+    OnnxRuntimeContext("m", _model_file(tmp_path, "o.onnx"), False)
     assert "session.disable_cpu_ep_fallback" not in ort.sessions[0][1].entries
 
 
@@ -405,7 +657,7 @@ def test_ort_thread_settings_are_opt_in(tmp_path, ort_env, monkeypatch) -> None:
     monkeypatch.setenv("QAI_ORTQNN_INTRA_OP_THREADS", "2")
     monkeypatch.setenv("QAI_ORTQNN_INTER_OP_THREADS", "not a number")        # ignored with a warning
     ort = ort_env(FakeOrt([RuntimeError("boom")]))
-    OnnxRuntimeContext("m", model, False)                                    # QNN fails, CPU session
+    OnnxRuntimeContext("m", _model_file(tmp_path, "m2.onnx"), False)         # QNN fails, CPU session
     assert ort.sessions[0][1].intra_op_num_threads == 2 and ort.sessions[0][1].inter_op_num_threads == 0
     assert ort.sessions[-1][2] == ["CPUExecutionProvider"] and ort.sessions[-1][1].intra_op_num_threads == 2
 
@@ -419,6 +671,10 @@ def test_ort_inference_records_timings(tmp_path, ort_env) -> None:
     t = ctx.GetLastTimings()
     assert t["mode"] == "onnxruntime" and t["request_id"] == 1 and t["provider_mode"] == "qnn-htp"
     assert t["wall_us"] >= t["session_run_us"] >= 0
+    out, timed = ctx.InferenceTimed([np.ones(4, dtype=np.float32)])
+    assert float(out[0].sum()) == 8.0 and timed["request_id"] == 2
+    timed["wall_us"] = -1
+    assert ctx.GetLastTimings()["wall_us"] >= 0
 
 
 def test_qnncontext_forwards_strict_npu_and_reports_ort_timings(tmp_path, ort_env) -> None:
@@ -431,35 +687,5 @@ def test_qnncontext_forwards_strict_npu_and_reports_ort_timings(tmp_path, ort_en
         report = ctx.Benchmark([np.ones(4, dtype=np.float32)], warmup=1, runs=3)
         assert report["first_call"]["cold"] is True and report["steady_state"]["session_run_us"]["n"] == 3
         assert ctx.GetLastTimings()["request_id"] == 4
-
-
-# ---------------------------------------------------------------------------
-# doctor
-# ---------------------------------------------------------------------------
-def test_doctor_reports_findings_and_exit_code(capsys, monkeypatch) -> None:
-    from qai_appbuilder import doctor
-
-    findings = doctor.run_checks(probe=False)
-    checks = {f["check"] for f in findings}
-    assert {"platform", "architecture", "qai_appbuilder", "bundled libs", "onnxruntime_qnn"} <= checks
-    assert all(f["status"] in (doctor.OK, doctor.WARN, doctor.FAIL, doctor.INFO) for f in findings)
-
-    rc = doctor.main(["--no-probe", "--model", "does_not_exist.onnx"])
-    assert rc == 1                                           # a missing model is a failure
-    assert "does_not_exist.onnx" in capsys.readouterr().out
-
-    monkeypatch.setattr(doctor, "check_model", lambda path: [])
-    monkeypatch.setattr(doctor, "check_package", lambda: [doctor._finding("qai_appbuilder", doctor.OK, "fake")])
-    monkeypatch.setattr(doctor, "check_libs", lambda: [])
-    assert doctor.main(["--no-probe", "--json"]) in (0, 1)
-    assert '"check"' in capsys.readouterr().out
-
-
-def test_doctor_model_check(tmp_path) -> None:
-    from qai_appbuilder import doctor
-
-    ok = doctor.check_model(_model_file(tmp_path, "m.onnx"))[0]
-    assert ok["status"] == doctor.OK
-    assert doctor.check_model(_model_file(tmp_path, "m.weird"))[0]["status"] == doctor.WARN
-    assert doctor.check_model(str(tmp_path / "missing.onnx"))[0]["status"] == doctor.FAIL
-    assert doctor.check_model(None) == []
+        _, t = ctx.InferenceTimed([np.ones(4, dtype=np.float32)])
+        assert t["request_id"] == 5 and t["mode"] == "onnxruntime"

@@ -35,7 +35,7 @@
    - 3.9 [PerfProfile - 性能模式管理](#39-perfprofile---性能模式管理)
    - 3.10 [Native 模式详解（高性能）](#310-native-模式详解高性能)
    - 3.11 [模型生命周期与进程退出清理](#311-模型生命周期与进程退出清理)
-   - 3.12 [耗时分解、Benchmark 与环境诊断](#312-耗时分解benchmark-与环境诊断)
+   - 3.12 [耗时分解与 Benchmark](#312-耗时分解与-benchmark)
 
 4. [C++ API 详解](#4-c-api-详解)
    
@@ -1492,47 +1492,58 @@ _shutdown_all_models()   # 立即销毁所有剩余的 QNN engine
 
 ---
 
-### 3.12 耗时分解、Benchmark 与环境诊断
+### 3.12 耗时分解与 Benchmark
 
-**时间花在哪里？** `QNNContext.GetLastTimings()` 返回最近一次 `Inference()` 的快照（`dict`；首次调用前为 `None`），所有时长均为
-墙钟时间，单位微秒。每个快照带有独立的 `request_id`，生成后不再被修改；多个线程共用同一个 context 时，"最近一次"指最后*开始*的那次调用。
+**时间花在哪里？** `QNNContext.InferenceTimed(inputs)` 执行一次推理并返回 `(outputs, timings)`，其中 `timings` 是*这一次*调用的快照（`dict`）。
+`GetLastTimings()` 返回最近一次调用的快照（首次调用前为 `None`），适用于单线程调用 context 的代码：多个线程共用同一个 context 时，
+"最近一次"可能是别的线程的调用，此时请使用 `InferenceTimed()`。所有时长均为墙钟时间，单位微秒；每个快照带有独立的 `request_id`，生成后不再被修改。
 
 ```python
 from qai_appbuilder import QNNContext
 
-ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: "off"（默认）/ "basic" / "detailed"
-outputs = ctx.Inference(inputs)
-t = ctx.GetLastTimings()
-# t["wall_us"]         应用看到的整个 Inference() 调用耗时（端到端）
+ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: None（进程级级别）/ "off" / "basic" / "detailed"
+outputs, t = ctx.InferenceTimed(inputs)
+# t["wall_us"]         应用看到的整个调用耗时（端到端）
 # t["total_us"]        其中原生绑定层内的耗时（py_overhead_us = wall_us - total_us，即 Python 封装层）
 # t["arg_prepare_us"]  校验/转换 numpy 输入
 # t["input_prep_us"]   绑定或拷贝输入、准备输出缓冲区
 # t["execute_us"]      仅 QnnGraph_execute()
 # t["output_post_us"]  读回/转换输出；t["out_wrap_us"]：构造 numpy 输出
 # t["other_us"]        engine 取用、锁、GIL 交接等其余部分
-# t["profile"]         仅在开启 profiling 时出现，且只包含后端实际上报的事件：
-#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles}}
+# t["profile"]         仅在开启 profiling 时由 InferenceTimed() / Benchmark() 给出，且只包含后端实际上报的事件：
+#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles},
+#                       "read_us": 读取这些事件的耗时}
 ```
 
-* `profiling=` 让 QNN 后端收集自己的计时事件，本身会带来一定开销：测量延迟时请关闭 profiling，用开启 profiling 的运行来解释延迟的构成。
-  `accel_cycles` 仅在 `"detailed"` 级别上报。
+* `profiling=` 让 QNN 后端收集自己的计时事件，且只对这个 context 生效：级别在加载模型时作为参数传给原生 context，
+  不会修改 `QNNConfig.Config(profiling_level=...)` 设置的进程级级别，因此其他线程同时创建的 context 不受影响。
+  `profiling=None`（默认）使用加载模型那一刻的进程级级别，请在创建 context 之前设置好。profiling 本身有开销：
+  测量延迟时请关闭 profiling，用开启 profiling 的运行来解释延迟的构成。`accel_cycles` 仅在 `"detailed"` 级别上报。
+* 普通的 `Inference()` 只记录各阶段耗时（几次时钟读取），从不读取 profile 事件；`InferenceTimed()` 与 `Benchmark()` 才会读取。
+  第一次读取后，context 就知道后端会上报哪些事件，之后找齐这些事件就停止遍历事件树（`"detailed"` 级别下可跳过逐节点事件）。
 * `ctx.Benchmark(inputs, warmup=10, runs=100, gap_ms=0)` 重复推理并返回 `first_call`（该 context 的首次推理时 `cold` 为真）、被丢弃的
   预热耗时，以及上述每项指标的 `steady_state` 分布（n / mean / std / min / p50 / p90 / p99 / max）。`gap_ms` 在调用之间暂停，
-  用来观察有节奏的负载（而不是连续循环）的表现。
-* `QNNContextProc` 报告 `wall_us` 与 `total_us`（含 IPC 往返）；`.onnx` 模型报告 `wall_us`、`input_prep_us`、`session_run_us`；
-  `.tflite` / `.pte` 模型报告 `wall_us`。
+  用来观察有节奏的负载（而不是连续循环）的表现。每个样本都是其自身调用返回的快照，但只有在 Benchmark 独占该 context（以及 NPU）时
+  数字才有意义：请在单个线程中调用，运行期间不要让其他线程使用同一个 context。
+* `QNNContextProc` 报告 `wall_us` 与 `total_us`（含 IPC 往返；`InferenceTimed(share_memory, inputs)`）；`.onnx` 模型报告 `wall_us`、
+  `input_prep_us`、`session_run_us`；`.tflite` / `.pte` 模型报告 `wall_us`。
 
 **ONNX 模型（`onnxruntime_qnn`）。**
 
 | 设置 | 作用 |
 |---|---|
-| `QNNContext(..., strict_npu=True)` 或 `QAI_ORTQNN_STRICT_NPU=1` | 绝不退回 CPU：没有 NPU 设备、没有 QNN provider、NPU 会话创建失败、或有节点需要 CPU provider 时，抛出 `RuntimeError`，而不是静默回退。 |
-| `QAI_ORTQNN_CONTEXT_CACHE=auto`（默认）/ `always` / `never` | `auto`：先直接加载模型，仅在出现已知的 layout-transform 失败时，才用 EPContext 缓存重试；`always`：第一次就使用缓存；`never`：不使用缓存。缓存文件名包含对模型文件（路径、大小、修改时间）、onnxruntime / onnxruntime_qnn 版本、provider 选项和平台计算出的 key，模型或选项变化后不会误加载过期缓存。 |
-| `QAI_ORTQNN_CACHE_DIR` | 缓存文件目录（默认在模型文件旁）。 |
+| `QNNContext(..., strict_npu=True)` 或 `QAI_ORTQNN_STRICT_NPU=1` | 绝不退回 CPU：没有 NPU 设备、没有 QNN provider、NPU 会话创建失败、或有节点需要 CPU provider 时，抛出 `RuntimeError`，而不是静默回退。环境变量只是默认值：显式的 `use_cpu=True`（`OnnxRuntimeContext`）优先于它；而同时显式传入 `strict_npu=True` 与 `use_cpu=True` 会抛出 `ValueError`。 |
+| `QAI_ORTQNN_CONTEXT_CACHE=on`（默认）/ `auto` / `off` | `on`：首次运行把模型编译进 EPContext 缓存，之后的运行直接加载缓存，新进程不必重新编译模型。`auto`：先直接加载模型，仅在出现已知的 layout-transform 失败时才用缓存重试。`off`：不使用缓存。 |
+| `QAI_ORTQNN_CACHE_DIR` | 缓存根目录（默认为模型所在目录），缓存条目位于其下的 `qai_ortqnn_cache/` 子目录。 |
 | `QAI_ORTQNN_INTRA_OP_THREADS`、`QAI_ORTQNN_INTER_OP_THREADS` | ONNX Runtime 线程数。不设置（默认）则沿用 ONNX Runtime 自身默认值。 |
 
-**环境检查。** `python -m qai_appbuilder.doctor [--json] [--model PATH]` 会检查平台、已安装的包及其自带的 QNN 库、可选的 ONNX Runtime QNN 包，
-以及（Linux）FastRPC 设备节点，不会加载任何模型。若包本身无法 import，可直接运行文件：`python path/to/qai_appbuilder/doctor.py`。
+**EPContext 缓存。** 每个条目是一个目录 `qai_ortqnn_cache/<模型名>_<key>/`，其中包含 context 模型、QNN EP 写在旁边的 context 二进制文件，
+以及最后写入、用来标记条目完整的 `cache_meta.json`。key 涵盖：模型文件（路径、大小、修改时间）、onnxruntime / onnxruntime_qnn 版本
+（模块没有 `__version__` 时取已安装发行包的版本）、QNN EP 与 QNN 后端库文件（路径、大小、修改时间）、provider 选项、ONNX Runtime 报告的
+NPU 设备以及 SoC，因此模型、选项、运行库或设备变化后不会误加载过期缓存。不完整的条目、或加载失败（损坏或已不兼容）的条目会被删除并重新编译一次；
+编译失败不会留下条目；无法创建缓存目录时不使用缓存直接编译。写入新条目后，会删除同一模型文件中再也不可能命中的旧条目（模型文件的旧版本、
+其他 onnxruntime / QNN 库）；其他模型或其他 provider 选项的条目会保留。限制：模型旁的外部权重文件不在 key 中；多个进程同时首次加载同一模型时
+彼此之间不做协调。早期版本写在模型旁的缓存文件（`<模型名>_ctx.onnx`）既不会被使用，也不会被删除。
 
 ---
 
@@ -1692,9 +1703,14 @@ bool SetPerfProfileGlobal(const std::string& perf_profile);
 // 释放全局性能模式
 bool RelPerfProfileGlobal();
 
-// 设置性能分析级别
+// 设置进程级性能分析级别（之后加载、且没有自己级别的模型使用）
 bool SetProfilingLevel(int32_t profiling_level);
 ```
+
+若只想给某一个模型设置级别而不改动进程级级别，请用
+`LibAppBuilder::ModelInitializeWithProfiling(model_name, model_path, backend_lib_path, system_lib_path, lora_adapters, profiling_level, ...)`
+加载（参数同 `ModelInitialize`；`lora_adapters` 可为空；`profiling_level` 为 `-1` 表示使用进程级级别）。
+`ModelInferencePooled(..., InferenceTimings* timings)` 报告单次调用的耗时；设置 `timings->want_profile = true` 时还会读取该次调用的 QNN profile 事件。
 
 **性能分析级别**：
 

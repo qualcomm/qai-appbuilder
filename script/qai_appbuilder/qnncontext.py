@@ -22,6 +22,8 @@ import time
 import copy
 import hashlib
 import contextlib
+import json
+import shutil
 import numpy as np
 from qai_appbuilder import appbuilder
 
@@ -38,7 +40,6 @@ if sys.platform.startswith('linux'):
 g_backend_lib_path = "None"
 g_system_lib_path = "None"
 g_runtime = None
-g_profiling_level = 0  # last level set through ProfilingLevel.SetProfilingLevel()
 g_base_path = os.path.dirname(os.path.abspath(__file__))
 # Prepend/append the package dir to PATH using the platform separator (';' on
 # Windows, ':' on Linux) so the spawned QAIAppSvc service binary is found.
@@ -230,29 +231,16 @@ def _distribution(values) -> dict:
     }
 
 
-_profiling_lock = threading.Lock()
+def _new_qnn_context(args, profiling):
+    """``appbuilder.QNNContext(*args)``, with a QNN profiling level of its own when ``profiling`` is not None.
 
-
-@contextlib.contextmanager
-def _profiling_scope(level):
-    """Apply a profiling level for the duration of a context construction, then restore the old one.
-
-    The QNN profiling level is read when a model is loaded, so it is a per-context property even
-    though the setter is global.
+    The level is a constructor argument of the native context and applies to that model only. The
+    process-wide level (``QNNConfig.Config(profiling_level=...)`` / ``ProfilingLevel.SetProfilingLevel()``)
+    is neither read nor changed, so contexts that other threads create at the same time cannot pick it up.
     """
-    if level is None:
-        yield
-        return
-    wanted = ProfilingLevel.Parse(level)
-    with _profiling_lock:
-        previous = g_profiling_level
-        if wanted != previous:
-            ProfilingLevel.SetProfilingLevel(wanted)
-        try:
-            yield
-        finally:
-            if wanted != previous:
-                ProfilingLevel.SetProfilingLevel(previous)
+    if profiling is None:
+        return appbuilder.QNNContext(*args)
+    return appbuilder.QNNContext(*args, ProfilingLevel.Parse(profiling))
 
 
 
@@ -339,10 +327,12 @@ class OnnxRuntimeContext:
     def __init__(self, model_name: str, model_path: str, use_cpu: bool, strict_npu=None):
         """
         Args:
+            use_cpu: True: run on the CPU execution provider.
             strict_npu: True: never run on the CPU. A missing QNN execution provider, a missing NPU
                 device, a failed NPU session or a graph that needs the CPU execution provider raises
-                RuntimeError instead of silently falling back. None: follow the environment variable
-                ``QAI_ORTQNN_STRICT_NPU`` (default off).
+                RuntimeError instead of silently falling back; cannot be combined with use_cpu=True.
+                None: follow the environment variable ``QAI_ORTQNN_STRICT_NPU`` (default off), which
+                is only a default: an explicit use_cpu=True takes precedence over it.
         """
         import importlib
         import platform
@@ -366,10 +356,11 @@ class OnnxRuntimeContext:
         self._provider_options = {}
         self._timings = _TimingStore()
         if strict_npu is None:
-            strict_npu = self._env_true("QAI_ORTQNN_STRICT_NPU", "0")
+            # The environment variable is a default; an explicit use_cpu=True of the caller wins over it.
+            strict_npu = False if use_cpu else self._env_true("QAI_ORTQNN_STRICT_NPU", "0")
         self._strict_npu = bool(strict_npu)
         if self._strict_npu and use_cpu:
-            raise ValueError("strict_npu and use_cpu are mutually exclusive")
+            raise ValueError("strict_npu=True and use_cpu=True are mutually exclusive")
 
         ortq = None
         if not use_cpu:
@@ -404,19 +395,24 @@ class OnnxRuntimeContext:
 
     @staticmethod
     def _context_cache_mode() -> str:
-        """How the EPContext cache is used: QAI_ORTQNN_CONTEXT_CACHE = auto | always | never.
+        """How the EPContext cache is used: QAI_ORTQNN_CONTEXT_CACHE = on | auto | off.
 
-        auto (default): load the graph directly; only when that fails with the known layout-transform
-        error, retry once with an EPContext cache (see QAI_ORTQNN_TRY_CONTEXT_CACHE).
-        always: use the EPContext cache from the first attempt on.
-        never: never create or load an EPContext cache.
+        on (default, the behavior before this setting existed): the first run compiles the graph into an
+        EPContext cache and later runs load that cache, so a new process does not compile the model again.
+        auto: load the graph directly; use the cache only to retry once after the known layout-transform
+        error (see QAI_ORTQNN_TRY_CONTEXT_CACHE).
+        off: never create or load an EPContext cache.
         """
-        v = str(os.environ.get("QAI_ORTQNN_CONTEXT_CACHE", "auto") or "auto").strip().lower()
-        if v in ("1", "true", "yes", "on", "always"):
-            return "always"
+        raw = os.environ.get("QAI_ORTQNN_CONTEXT_CACHE", "")
+        v = str(raw or "").strip().lower()
+        if v in ("", "1", "true", "yes", "on", "always"):
+            return "on"
         if v in ("0", "false", "no", "off", "never"):
-            return "never"
-        return "auto"
+            return "off"
+        if v == "auto":
+            return "auto"
+        print(f"[OnnxRuntimeContext] Warning: ignoring QAI_ORTQNN_CONTEXT_CACHE={raw!r} (use on, auto or off)")
+        return "on"
 
     @staticmethod
     def _apply_session_tuning(so) -> None:
@@ -438,34 +434,244 @@ class OnnxRuntimeContext:
                 continue
             setattr(so, attr, n)
 
-    def _context_cache_path(self, ort, ortq) -> str:
-        """EPContext cache file for this model *and* these settings.
+    # ------------------------------------------------------------------
+    # EPContext cache: one directory per model and settings (see _context_cache_entry)
+    # ------------------------------------------------------------------
+    _CACHE_FORMAT = 1                      # bump when the layout or the key of an entry changes
+    _CACHE_DIR_NAME = "qai_ortqnn_cache"
+    _CACHE_META_NAME = "cache_meta.json"
 
-        The name carries a key over everything that changes what the QNN EP compiles: the model file
-        (path, size, modification time), the onnxruntime / onnxruntime_qnn versions, the provider
-        options (backend, fp16, ...) and the platform. A changed model or option therefore compiles a
-        new cache instead of silently loading a stale one. Directory: QAI_ORTQNN_CACHE_DIR, default the
-        model's own directory. (Files next to a model, e.g. external weight data, are not part of the key.)
-        """
-        import platform
+    @staticmethod
+    def _stable(value):
+        """A JSON value that is the same in every process (never an object repr with an address in it)."""
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        name = getattr(value, "name", None)    # enum members
+        if isinstance(name, str):
+            return name
         try:
-            st = os.stat(self.model_path)
-            model_part = [os.path.normcase(os.path.abspath(self.model_path)), st.st_size, st.st_mtime_ns]
+            return sorted((str(k), OnnxRuntimeContext._stable(v)) for k, v in dict(value).items())
+        except Exception:
+            return type(value).__name__
+
+    @staticmethod
+    def _file_fingerprint(path):
+        """[path, size, mtime_ns] of a file; [path] when it cannot be read, [] without a path."""
+        if not path:
+            return []
+        p = os.path.normcase(os.path.abspath(str(path)))
+        try:
+            st = os.stat(p)
         except OSError:
-            model_part = [os.path.normcase(os.path.abspath(self.model_path))]
-        key_src = repr([
-            model_part,
-            getattr(ort, "__version__", ""),
-            getattr(ortq, "__version__", ""),
-            sorted((str(k), str(v)) for k, v in self._provider_options.items()),
-            sys.platform,
-            platform.machine(),
-        ])
-        key = hashlib.sha256(key_src.encode("utf-8")).hexdigest()[:12]
+            return [p]
+        return [p, st.st_size, st.st_mtime_ns]
+
+    @staticmethod
+    def _dist_version(*names) -> str:
+        """Installed version of the first of these distributions that exists ('' when none does)."""
+        try:
+            from importlib import metadata
+        except ImportError:
+            return ""
+        for name in names:
+            try:
+                return str(metadata.version(name))
+            except Exception:
+                continue
+        return ""
+
+    @staticmethod
+    def _soc_fingerprint():
+        """What identifies this SoC without loading anything: a compiled QNN context only loads on the NPU
+        generation it was compiled for."""
+        import platform
+        parts = [sys.platform, platform.machine()]
+        if sys.platform.startswith("win"):
+            parts.append(os.environ.get("PROCESSOR_IDENTIFIER", ""))
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                    r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                    parts.append(str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip())
+            except (ImportError, OSError):
+                parts.append("")
+        else:
+            for p in ("/sys/devices/soc0/soc_id", "/sys/devices/soc0/machine", "/sys/devices/soc0/family",
+                      "/proc/device-tree/model"):
+                try:
+                    with open(p, "rb") as fh:
+                        parts.append(fh.read(256).decode("utf-8", "replace").strip("\x00\r\n "))
+                except OSError:
+                    parts.append("")
+        return parts
+
+    @classmethod
+    def _device_fingerprint(cls, device):
+        """Identity of the chosen OrtEpDevice: vendor, ids and the metadata ORT reports for it."""
+        def attr(obj, name):
+            try:
+                return getattr(obj, name, None)
+            except Exception:
+                return None
+
+        hw = attr(device, "device")
+        return [cls._stable(attr(device, "ep_vendor")), cls._stable(attr(device, "ep_metadata")),
+                cls._stable(attr(hw, "type")), cls._stable(attr(hw, "vendor")), cls._stable(attr(hw, "vendor_id")),
+                cls._stable(attr(hw, "device_id")), cls._stable(attr(hw, "metadata"))]
+
+    def _context_cache_entry(self, ort, ortq, device, backend_path) -> dict:
+        """Where the EPContext cache of this model *and* these settings lives.
+
+        Each entry is a directory ``<cache dir>/qai_ortqnn_cache/<model stem>_<key>/`` that holds the context
+        model, the context binary the QNN EP writes next to it, and ``cache_meta.json``, which is written last
+        and marks the entry complete. The key covers what changes the compiled context or whether it still
+        loads: the model file (path, size, mtime), the onnxruntime / onnxruntime_qnn versions (taken from the
+        installed distributions when a module has no ``__version__``), the QNN EP and QNN backend libraries
+        (path, size, mtime: they change with the QAIRT version even without version metadata), the provider
+        options, the NPU device ORT reports and the SoC. Cache dir: QAI_ORTQNN_CACHE_DIR, default the model's
+        own directory. (Files next to a model, e.g. external weight data, are not part of the key.)
+        """
+        model_fp = self._file_fingerprint(self.model_path)
+        try:
+            ep_library = ortq.get_library_path() if hasattr(ortq, "get_library_path") else None
+        except Exception:
+            ep_library = None
+        runtime = [
+            str(getattr(ort, "__version__", "") or self._dist_version("onnxruntime", "onnxruntime-qnn")),
+            str(getattr(ortq, "__version__", "") or self._dist_version("onnxruntime-qnn", "onnxruntime_qnn")),
+            self._file_fingerprint(ep_library),
+            self._file_fingerprint(backend_path),
+        ]
+        key_src = {
+            "format": self._CACHE_FORMAT,
+            "model": model_fp,
+            "runtime": runtime,
+            "provider_options": sorted([str(k), str(v)] for k, v in self._provider_options.items()),
+            "device": self._device_fingerprint(device),
+            "soc": self._soc_fingerprint(),
+        }
+        blob = json.dumps(key_src, sort_keys=True, default=lambda o: type(o).__name__)
+        key = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
         stem = os.path.splitext(os.path.basename(self.model_path))[0]
-        cache_dir = os.environ.get("QAI_ORTQNN_CACHE_DIR", "").strip() or os.path.dirname(os.path.abspath(self.model_path))
-        os.makedirs(cache_dir, exist_ok=True)
-        return os.path.join(cache_dir, f"{stem}_{key}_ctx.onnx")
+        root = os.environ.get("QAI_ORTQNN_CACHE_DIR", "").strip() or os.path.dirname(os.path.abspath(self.model_path))
+        entry_dir = os.path.join(root, self._CACHE_DIR_NAME, f"{stem}_{key}")
+        return {
+            "key": key,
+            "dir": entry_dir,
+            "ctx": os.path.join(entry_dir, f"{stem}_ctx.onnx"),
+            "meta": os.path.join(entry_dir, self._CACHE_META_NAME),
+            "prefix": f"{stem}_",
+            "model_path": os.path.normcase(os.path.abspath(self.model_path)),
+            "model": model_fp,
+            "runtime": runtime,
+        }
+
+    @staticmethod
+    def _read_cache_meta(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        return meta if isinstance(meta, dict) else None
+
+    def _cache_entry_complete(self, entry) -> bool:
+        meta = self._read_cache_meta(entry["meta"])
+        return bool(meta) and meta.get("format") == self._CACHE_FORMAT and meta.get("key") == entry["key"] \
+            and os.path.isfile(entry["ctx"])
+
+    def _commit_cache_entry(self, entry) -> None:
+        """Write cache_meta.json, atomically and last: only from now on the entry counts as complete."""
+        meta = {"format": self._CACHE_FORMAT, "key": entry["key"], "model_path": entry["model_path"],
+                "model": entry["model"], "runtime": entry["runtime"], "created": int(time.time())}
+        tmp = f"{entry['meta']}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, indent=1)
+            os.replace(tmp, entry["meta"])
+        except OSError as e:
+            print(f"[OnnxRuntimeContext] Warning: could not write {entry['meta']} ({e}); "
+                  "the context cache is compiled again next time.")
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+
+    @staticmethod
+    def _remove_cache_entry(entry) -> None:
+        if os.path.isdir(entry["dir"]):
+            shutil.rmtree(entry["dir"], ignore_errors=True)
+
+    def _remove_stale_cache_entries(self, entry) -> None:
+        """Delete the other entries of this model file that cannot be used any more: those compiled from an older
+        version of the file or with other onnxruntime / onnxruntime_qnn / QNN libraries. Entries of other models,
+        entries for other provider options or devices, and directories without our metadata are kept."""
+        parent = os.path.dirname(entry["dir"])
+        try:
+            names = os.listdir(parent)
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(parent, name)
+            if path == entry["dir"] or not name.startswith(entry["prefix"]) or not os.path.isdir(path):
+                continue
+            meta = self._read_cache_meta(os.path.join(path, self._CACHE_META_NAME))
+            if not meta or meta.get("model_path") != entry["model_path"]:
+                continue
+            if meta.get("model") != entry["model"] or meta.get("runtime") != entry["runtime"]:
+                print(f"[OnnxRuntimeContext] Removing stale context cache: {path}")
+                shutil.rmtree(path, ignore_errors=True)
+
+    def _qnn_session_options(self, ort, device):
+        """SessionOptions of a QNN session on ``device`` (thread settings, strict placement, provider options)."""
+        so = ort.SessionOptions()
+        self._apply_session_tuning(so)
+        if self._strict_npu:
+            # ORT fails the session instead of assigning a node to the CPU execution provider.
+            so.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+        # NOTE: We intentionally do NOT disable ORT-level graph optimizations or
+        # set enable_htp_graph_finalization_optimization_level here. Doing so
+        # prevents ORT's layout transformer from reconciling the
+        # com.ms.internal.nhwc nodes the QNN EP inserts. Leaving the defaults in
+        # place mirrors the proven yolov8_det-npu.py path.
+        so.add_provider_for_devices([device], self._provider_options)
+        return so
+
+    def _cached_qnn_session(self, ort, ortq, device, backend_path):
+        """QNN session through the EPContext cache: load the complete cache entry, or compile the model into a
+        new one. An entry that is incomplete (e.g. the process died while writing it) or that fails to load
+        (corrupt, or not compatible any more) is deleted and compiled again, once."""
+        entry = self._context_cache_entry(ort, ortq, device, backend_path)
+        print(f"[OnnxRuntimeContext]ctx_path: {entry['ctx']}")
+        if self._cache_entry_complete(entry):
+            try:
+                print(f"[OnnxRuntimeContext]Loading cached context from: {entry['ctx']}")
+                return ort.InferenceSession(entry["ctx"], self._qnn_session_options(ort, device))
+            except Exception as e:
+                print(f"[OnnxRuntimeContext] Warning: the cached context could not be loaded ({e}); "
+                      "deleting it and compiling the model again.")
+        self._remove_cache_entry(entry)
+        try:
+            os.makedirs(entry["dir"], exist_ok=True)
+        except OSError as e:
+            print(f"[OnnxRuntimeContext] Warning: cannot create the context cache directory {entry['dir']} ({e}); "
+                  "compiling the model without a cache.")
+            return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
+        so = self._qnn_session_options(ort, device)
+        so.add_session_config_entry("ep.context_enable", "1")
+        so.add_session_config_entry("ep.context_file_path", entry["ctx"])
+        print(f"[OnnxRuntimeContext]Generating context cache at: {entry['ctx']}")
+        try:
+            sess = ort.InferenceSession(self.model_path, so)
+        except Exception:
+            self._remove_cache_entry(entry)    # never leave a half-written entry behind
+            raise
+        if os.path.isfile(entry["ctx"]):
+            self._commit_cache_entry(entry)
+            self._remove_stale_cache_entries(entry)
+        else:
+            print("[OnnxRuntimeContext] Warning: the QNN execution provider wrote no context cache; "
+                  "the model is compiled again next time.")
+            self._remove_cache_entry(entry)
+        return sess
 
     def _check_placement(self, sess) -> None:
         """strict_npu: a session that only has the CPU execution provider is not an NPU session."""
@@ -569,17 +775,6 @@ class OnnxRuntimeContext:
         if self._env_true("QAI_ORTQNN_ENABLE_HTP_FP16", "1"):
             self._provider_options["enable_htp_fp16_precision"] = "1"
 
-        so = ort.SessionOptions()
-        self._apply_session_tuning(so)
-        if self._strict_npu:
-            # ORT fails the session instead of assigning a node to the CPU execution provider.
-            so.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-        # NOTE: We intentionally do NOT disable ORT-level graph optimizations or
-        # set enable_htp_graph_finalization_optimization_level here. Doing so
-        # prevents ORT's layout transformer from reconciling the
-        # com.ms.internal.nhwc nodes the QNN EP inserts. Leaving the defaults in
-        # place mirrors the proven yolov8_det-npu.py path.
-        so.add_provider_for_devices([chosen_device], self._provider_options)
         print(f"[OnnxRuntimeContext]use_context_cache: {use_context_cache}")
         if self._model_has_epcontext(self.model_path):
             # The model is ALREADY a precompiled EPContext wrapper (its graph
@@ -592,34 +787,13 @@ class OnnxRuntimeContext:
             # the embedded/adjacent context binary.
             print("[OnnxRuntimeContext] Model is already an EPContext graph; "
                   "loading precompiled QNN context directly (no recompile).")
-            return ort.InferenceSession(self.model_path, so)
+            return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, chosen_device))
         if use_context_cache:
-            # Compile/serialize the QNN HTP graph into an EPContext binary that
-            # sits next to the model. On subsequent runs ORT loads the prebuilt
-            # context instead of re-partitioning the float32 graph.
-            #
-            # ORT derives the context file name as "<model_stem>_ctx.onnx" by
-            # default; we set it explicitly (with a key over the model and the
-            # settings, see _context_cache_path) so we can detect/reuse it.
-            ctx_path = self._context_cache_path(ort, ortq)
-            print(f"[OnnxRuntimeContext]ctx_path: {ctx_path}")
-            if os.path.exists(ctx_path):
-                # A previously-compiled context exists: load it directly. This
-                # reuses the precompiled graph and avoids the
-                # "EP context model ... exists already" generation error.
-                load_so = ort.SessionOptions()
-                self._apply_session_tuning(load_so)
-                if self._strict_npu:
-                    load_so.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-                load_so.add_provider_for_devices([chosen_device], self._provider_options)
-                print(f"[OnnxRuntimeContext]Loading cached context from: {ctx_path}")
-                return ort.InferenceSession(ctx_path, load_so)
-            # ctx file does not exist yet: ask QNN EP to compile and save it.
-            so.add_session_config_entry("ep.context_enable", "1")
-            so.add_session_config_entry("ep.context_file_path", ctx_path)
-            print(f"[OnnxRuntimeContext]Generating context cache at: {ctx_path}")
-            return ort.InferenceSession(self.model_path, so)
-        return ort.InferenceSession(self.model_path, so)
+            # Compile/serialize the QNN HTP graph into an EPContext binary once; later runs load the
+            # prebuilt context instead of re-partitioning and compiling the float32 graph. The entry
+            # is keyed over the model and the settings (see _context_cache_entry).
+            return self._cached_qnn_session(ort, ortq, chosen_device, backend_path)
+        return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, chosen_device))
 
     def _cpu_session(self, ort):
         so = ort.SessionOptions()
@@ -630,9 +804,10 @@ class OnnxRuntimeContext:
         """Create an ORT InferenceSession, preferring the QNN HTP (NPU) backend.
 
         Strategy:
-          1. Try the direct QNN/HTP session (no context cache; QAI_ORTQNN_CONTEXT_CACHE=always
-             starts with the EPContext cache instead).
-          2. If that fails with the known layout-transform error, retry once
+          1. Create the QNN/HTP session. By default (QAI_ORTQNN_CONTEXT_CACHE=on) this goes through the
+             EPContext cache: the first run compiles the model into it, later runs load it. With auto /
+             off the model is loaded directly.
+          2. auto only: if that fails with the known layout-transform error, retry once
              using the EPContext precompile workaround.
           3. Fall back to CPUExecutionProvider on any remaining failure, unless
              strict_npu is set: then RuntimeError is raised instead.
@@ -647,10 +822,10 @@ class OnnxRuntimeContext:
             return self._cpu_session(ort)
 
         cache_mode = self._context_cache_mode()
-        first_uses_cache = cache_mode == "always"
+        first_uses_cache = cache_mode == "on"
         last_exc = None
 
-        # Attempt 1: direct QNN/HTP session.
+        # Attempt 1: QNN/HTP session (through the EPContext cache unless the mode is auto / off).
         try:
             sess = self._build_qnn_session(ort, ortq, use_context_cache=first_uses_cache)
             self._check_placement(sess)
@@ -661,7 +836,7 @@ class OnnxRuntimeContext:
         except Exception as e:
             last_exc = e
             err = str(e)
-            print(f"[OnnxRuntimeContext] Direct QNN/HTP session failed: {err}")
+            print(f"[OnnxRuntimeContext] QNN/HTP session failed: {err}")
 
             # Check for x86 emulation errors on ARM64 systems
             if "0xc000026f" in err or "x86 emulation" in err.lower() or "internal error" in err.lower():
@@ -675,11 +850,10 @@ class OnnxRuntimeContext:
                 self._provider_options = {}
                 return self._cpu_session(ort)
 
-            # Attempt 2: EPContext precompile workaround for the layout-transform
-            # bug ("com.ms.internal.nhwc ... graph is now invalid").
+            # Attempt 2 (mode auto): EPContext precompile workaround for the layout-transform
+            # bug ("com.ms.internal.nhwc ... graph is now invalid"). Mode on already used it.
             if ("com.ms.internal.nhwc" in err or "graph is now invalid" in err) and \
-               not first_uses_cache and cache_mode != "never" and \
-               self._env_true("QAI_ORTQNN_TRY_CONTEXT_CACHE", "1"):
+               cache_mode == "auto" and self._env_true("QAI_ORTQNN_TRY_CONTEXT_CACHE", "1"):
                 try:
                     print("[OnnxRuntimeContext] Retrying with EPContext precompile "
                           "(ep.context_file_path) workaround ...")
@@ -738,7 +912,8 @@ class OnnxRuntimeContext:
 
         return np.ascontiguousarray(arr)
 
-    def Inference(self, input, *args):
+    def _run(self, input):
+        """One inference: (outputs, timing snapshot of exactly this call); the snapshot is also recorded."""
         rid = self._timings.begin()
         t0 = time.perf_counter_ns()
         if isinstance(input, dict):
@@ -765,7 +940,7 @@ class OnnxRuntimeContext:
         t2 = time.perf_counter_ns()
         # ORT does not break the run down further: session_run_us covers input binding, execution on
         # the selected provider and output allocation.
-        self._timings.commit({
+        snap = {
             "request_id": rid,
             "ok": True,
             "mode": "onnxruntime",
@@ -773,11 +948,21 @@ class OnnxRuntimeContext:
             "wall_us": _elapsed_us(t0, t2),
             "input_prep_us": _elapsed_us(t0, t1),
             "session_run_us": _elapsed_us(t1, t2),
-        })
-        return output
+        }
+        self._timings.commit(snap)
+        return output, snap
+
+    def Inference(self, input, *args):
+        return self._run(input)[0]
+
+    def InferenceTimed(self, input, *args):
+        """Inference() that also returns the timing snapshot of exactly this call: ``(outputs, timings)``."""
+        output, snap = self._run(input)
+        return output, copy.deepcopy(snap)
 
     def GetLastTimings(self):
-        """Timing snapshot (dict) of the most recently finished Inference(), or None."""
+        """Timing snapshot (dict) of the most recently finished Inference(), or None (one calling thread;
+        with several use InferenceTimed())."""
         return self._timings.last()
 
     def getInputShapes(self, graph_index: int = 0):
@@ -846,9 +1031,13 @@ class ProfilingLevel:
 
     @staticmethod
     def SetProfilingLevel(profiling_level):
-        global g_profiling_level
+        """Process-wide QNN profiling level of the contexts created afterwards without their own ``profiling=``.
+
+        It is read once, when a model is loaded; a context created with ``profiling=`` neither reads nor
+        changes it. Set it before creating those contexts: a model that another thread loads at the same
+        moment gets either the old or the new level.
+        """
         appbuilder.set_profiling_level(profiling_level)
-        g_profiling_level = int(profiling_level)
 
     @staticmethod
     def Parse(value) -> int:
@@ -998,7 +1187,8 @@ class QNNConfig:
         log_level : int
             Log verbosity, see :class:`LogLevel`.
         profiling_level : int
-            Profiling verbosity, see :class:`ProfilingLevel`.
+            Profiling verbosity, see :class:`ProfilingLevel`: the process-wide level of the contexts
+            created afterwards without their own ``profiling=`` (see :meth:`ProfilingLevel.SetProfilingLevel`).
         log_path : str
             Optional log file path; ``"None"`` disables file logging.
         """
@@ -1128,8 +1318,10 @@ class _QNNContextBase:
         """Where the time of the most recently finished ``Inference()`` went, or None before the first call.
 
         Returns an independent snapshot (a dict that is never changed afterwards) with its own
-        ``request_id``; with several threads calling ``Inference()`` on one context, "most recent" is the
-        call that started last. All durations are wall-clock microseconds (integers).
+        ``request_id``. All durations are wall-clock microseconds (integers). Meant for code that calls the
+        context from one thread: when several threads share it, the most recent call (the one that started
+        last) may be another thread's, so use ``InferenceTimed()``, which returns the snapshot of exactly
+        that call.
 
         Keys of a context that runs a QNN model in this process (``mode == "in_process"``):
 
@@ -1141,11 +1333,13 @@ class _QNNContextBase:
           read back / convert the outputs.  ``out_wrap_us``: build the numpy outputs.  ``other_us``: the rest
           (engine check-out, locks, GIL hand-over).  ``native_call_us`` / ``engine_total_us``: the enclosing
           native call and the engine part of it.
-        - ``profile`` (only when the context was created with ``profiling="basic"`` / ``"detailed"`` or after
+        - ``profile`` (only for calls made with ``InferenceTimed()`` or ``Benchmark()`` on a context with
+          profiling on, i.e. created with ``profiling="basic"`` / ``"detailed"`` or after
           ``QNNConfig.Config(profiling_level=...)``, and only the events the backend reported): ``qnn``
           (execute, queue_wait, preprocess, device, postprocess) and ``htp`` (host_rpc, rpc, accel,
-          accel_excl_wait, accel_cycles), plus ``read_us``, the cost of reading the events. HTP profiling
-          costs time itself, so measure latency with profiling off and use it to explain a latency.
+          accel_excl_wait, accel_cycles), plus ``read_us``, the cost of reading the events. Plain
+          ``Inference()`` does not read them, because walking the events costs time on every call. HTP
+          profiling costs time itself, so measure latency with profiling off and use it to explain a latency.
 
         Other contexts report what they can measure: ``mode == "process"`` (QNNContextProc: ``wall_us`` and
         the native ``total_us``), ``"onnxruntime"`` (``wall_us``, ``input_prep_us``, ``session_run_us``),
@@ -1153,9 +1347,10 @@ class _QNNContextBase:
         """
         return self._timing_store().last()
 
-    def _native_inference(self, input, perf_profile, graph_index):
-        """Run one in-process QNN inference and record its timing snapshot (no race: the snapshot comes
-        back with the outputs of exactly this call)."""
+    def _native_inference(self, input, perf_profile, graph_index, read_profile=False):
+        """Run one in-process QNN inference: ``(outputs, timing snapshot of exactly this call)``; the snapshot
+        is also recorded for GetLastTimings(). No race: it comes back with the outputs of this call.
+        ``read_profile``: also read the QNN profile events (InferenceTimed() / Benchmark() only)."""
         self._ensure_live("Inference")
         rid = self._timings.begin()
         t0 = time.perf_counter_ns()
@@ -1165,7 +1360,8 @@ class _QNNContextBase:
             timed = getattr(self.m_context, "InferenceTimed", None)
             if timed is None:  # native module older than this Python layer: no breakdown
                 return self.m_context.Inference(_in, perf_profile, graph_index, self.input_data_type, self.output_data_type)
-            out, native_timings = timed(_in, perf_profile, graph_index, self.input_data_type, self.output_data_type)
+            out, native_timings = timed(_in, perf_profile, graph_index, self.input_data_type, self.output_data_type,
+                                        read_profile)
             native.update(native_timings)
             return out
 
@@ -1177,19 +1373,21 @@ class _QNNContextBase:
         if "total_us" in snap:
             snap["py_overhead_us"] = max(0, wall_us - snap["total_us"])
         self._timings.commit(snap)
-        return output
+        return output, snap
 
     def _wall_timed(self, fn):
-        """Run fn() and record only its wall time (contexts without a finer breakdown)."""
+        """Run fn() and record only its wall time (contexts without a finer breakdown): ``(outputs, snapshot)``."""
         rid = self._timings.begin()
         t0 = time.perf_counter_ns()
         output = fn()
-        self._timings.commit({"request_id": rid, "ok": True, "mode": "python_wall",
-                              "wall_us": _elapsed_us(t0, time.perf_counter_ns())})
-        return output
+        snap = {"request_id": rid, "ok": True, "mode": "python_wall",
+                "wall_us": _elapsed_us(t0, time.perf_counter_ns())}
+        self._timings.commit(snap)
+        return output, snap
 
-    def _benchmark(self, call, warmup, runs, gap_ms):
-        """Time ``call()`` (one complete inference) ``warmup + runs`` times and summarize the runs.
+    def _benchmark(self, timed_call, warmup, runs, gap_ms):
+        """Time ``timed_call()`` ``warmup + runs`` times and summarize the runs. ``timed_call()`` runs one
+        complete inference and returns ``(outputs, timing snapshot of exactly that call)``.
 
         The first call is reported on its own (``first_call``; ``cold`` is True when it is also the
         first inference of this context, i.e. it may include one-time costs); it counts as one of the
@@ -1197,6 +1395,11 @@ class _QNNContextBase:
         left out of ``steady_state``, which summarizes the ``runs`` calls after them per metric
         (n, mean, std, min, p50, p90, p99, max). ``gap_ms`` sleeps between calls, which shows what a
         paced workload (not a back-to-back loop) sees after the clocks and caches cool down.
+
+        Every sample is the snapshot that its own call returned (never ``GetLastTimings()``), so calls that
+        other threads make meanwhile cannot take its place. The numbers still only mean something when the
+        benchmark has the context, and the NPU, to itself: call it from one thread and do not use the same
+        context from other threads while it runs.
         """
         warmup, runs = int(warmup), int(runs)
         if warmup < 0:
@@ -1216,13 +1419,9 @@ class _QNNContextBase:
         failed = 0
         total = warmup + runs
         for i in range(total):
-            t0 = time.perf_counter_ns()
-            call()
-            wall_us = _elapsed_us(t0, time.perf_counter_ns())
-            snap = self.GetLastTimings() or {"ok": True, "mode": "python_wall", "wall_us": wall_us}
-            snap.setdefault("wall_us", wall_us)
+            _, snap = timed_call()
             if i == 0:
-                first = snap
+                first = copy.deepcopy(snap)
             if i < warmup:
                 warm_wall.append(snap["wall_us"])
             else:
@@ -1330,11 +1529,13 @@ class QNNContext(_QNNContextBase):
         """Load a QNN model from `model_path`
         Args:
             model_path (str): model path
-            profiling: QNN profiling level for this context only: ``"off"`` (default), ``"basic"`` or
-                ``"detailed"`` (or a :class:`ProfilingLevel` value). It adds the backend's own
-                timing events (``profile`` in :meth:`GetLastTimings`) at the cost of some latency.
-                ``None`` keeps the level set by ``QNNConfig.Config(profiling_level=...)``. Applies to QNN
-                models; ignored for .onnx / .tflite / .pte models.
+            profiling: QNN profiling level for this context only: ``"off"``, ``"basic"`` or
+                ``"detailed"`` (or a :class:`ProfilingLevel` value). It makes the backend collect its own
+                timing events (``profile`` of :meth:`InferenceTimed` / :meth:`Benchmark`) at the cost of
+                some latency. It is passed to the native context when the model is loaded; the
+                process-wide level of ``QNNConfig.Config(profiling_level=...)`` is not changed, so
+                contexts created by other threads at the same time are not affected. ``None`` (default):
+                the process-wide level. Applies to QNN models; ignored for .onnx / .tflite / .pte models.
             strict_npu: .onnx models only: never run on the CPU; fail with RuntimeError instead of
                 falling back (``None``: environment variable ``QAI_ORTQNN_STRICT_NPU``). QNN context
                 binaries always run on the configured QNN backend.
@@ -1406,10 +1607,10 @@ class QNNContext(_QNNContextBase):
 
         backend_lib_path, system_lib_path = self._resolve_lib_paths(backend_lib_path, system_lib_path)
 
-
-        with _profiling_scope(profiling):
-            self.m_context = appbuilder.QNNContext(model_name, model_path, backend_lib_path, system_lib_path,
-                                                  is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else [])
+        self.m_context = _new_qnn_context(
+            (model_name, model_path, backend_lib_path, system_lib_path,
+             is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else []),
+            profiling)
         _register_context(self)
 
     def _timing_store(self):
@@ -1449,11 +1650,11 @@ class QNNContext(_QNNContextBase):
                 ".pte models do not support QNN-only options: " + ", ".join(unsupported)
             )
 
-    #@timer
-    def Inference(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+    def _timed_inference(self, input, perf_profile, graphIndex, read_profile):
+        """One inference: ``(outputs, timing snapshot of exactly this call)``."""
         if self._is_onnx_model:
             self._ensure_live("Inference")
-            return self.m_context.Inference(input)
+            return self.m_context._run(input)
 
         if self._is_tflite_model:
             if perf_profile != PerfProfile.DEFAULT:
@@ -1475,7 +1676,22 @@ class QNNContext(_QNNContextBase):
                 graph_index=graphIndex,
             ))
 
-        return self._native_inference(input, perf_profile, graphIndex)
+        return self._native_inference(input, perf_profile, graphIndex, read_profile)
+
+    #@timer
+    def Inference(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        return self._timed_inference(input, perf_profile, graphIndex, read_profile=False)[0]
+
+    def InferenceTimed(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """``Inference()`` that also returns where the time of exactly this call went: ``(outputs, timings)``.
+
+        ``timings`` has the keys described in :meth:`GetLastTimings`. Unlike ``GetLastTimings()`` it cannot
+        belong to another thread's call, so use it when several threads share a context. On a context with
+        profiling on it also reads the QNN profile events of the call (``profile``); plain ``Inference()``
+        does not, because walking the events costs time on every call.
+        """
+        output, snap = self._timed_inference(input, perf_profile, graphIndex, read_profile=True)
+        return output, copy.deepcopy(snap)
 
     def GetLastTimings(self):
         if self._is_onnx_model:
@@ -1484,15 +1700,17 @@ class QNNContext(_QNNContextBase):
         return super().GetLastTimings()
 
     def Benchmark(self, input, warmup=10, runs=100, gap_ms=0.0, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
-        """Run ``Inference(input)`` ``warmup + runs`` times and return the timing statistics.
+        """Run the inference of ``input`` ``warmup + runs`` times and return the timing statistics.
 
         See :meth:`_QNNContextBase._benchmark` for the report layout: ``first_call`` (cold start when it is
         the first inference of this context), the discarded warm-up calls, and the ``steady_state``
         distribution of every metric of :meth:`GetLastTimings` (``wall_us`` is the end-to-end latency,
-        ``execute_us`` the graph execution). ``gap_ms`` pauses between calls. Use a context created
-        with ``profiling="basic"`` to also get the HTP RPC / accelerator times (this slows each call).
+        ``execute_us`` the graph execution). ``gap_ms`` pauses between calls. Each call is timed like
+        :meth:`InferenceTimed`, so a context created with ``profiling="basic"`` also gets the HTP RPC /
+        accelerator times (this slows each call). Call it from one thread, with the context to itself.
         """
-        return self._benchmark(lambda: self.Inference(input, perf_profile, graphIndex), warmup, runs, gap_ms)
+        return self._benchmark(lambda: self._timed_inference(input, perf_profile, graphIndex, read_profile=True),
+                               warmup, runs, gap_ms)
 
     def isOnnxModel(self):
         """True when the loaded model is a *.onnx file served by onnxruntime(-qnn)."""
@@ -1553,8 +1771,8 @@ class QNNContextProc(_QNNContextBase):
                                               is_async, input_data_type, output_data_type, deviceID, coreIdsStr)
         _register_context(self)
 
-    #@timer
-    def Inference(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+    def _timed_inference(self, shareMemory, input, perf_profile, graphIndex):
+        """One inference in the model's process: ``(outputs, timing snapshot of exactly this call)``."""
         self._ensure_live("Inference")
         total_input_bytes = sum(arr.nbytes for arr in input)
         if total_input_bytes > shareMemory.share_memory_size:
@@ -1562,24 +1780,41 @@ class QNNContextProc(_QNNContextBase):
 
         rid = self._timings.begin()
         t0 = time.perf_counter_ns()
-        output = self._inference_and_reshape(
-            input,
-            lambda _in: self.m_context.Inference(shareMemory.m_memory, _in, perf_profile, graphIndex,
-                                                 self.input_data_type, self.output_data_type)
-        )
+        native = {}
+
+        def infer(_in):
+            args = (shareMemory.m_memory, _in, perf_profile, graphIndex, self.input_data_type, self.output_data_type)
+            timed = getattr(self.m_context, "InferenceTimed", None)
+            if timed is None:  # native module older than this Python layer: wall time only
+                return self.m_context.Inference(*args)
+            out, native_timings = timed(*args)
+            native.update(native_timings)
+            return out
+
+        output = self._inference_and_reshape(input, infer)
         wall_us = _elapsed_us(t0, time.perf_counter_ns())
         snap = {"request_id": rid, "ok": bool(output), "mode": "process", "wall_us": wall_us}
-        native_last = getattr(self.m_context, "GetLastTimings", None)
-        native = native_last() if native_last is not None else None
-        if native and native.get("mode") == "process" and "total_us" in native:
+        if native.get("mode") == "process" and "total_us" in native:
             snap["total_us"] = native["total_us"]   # the whole call incl. the IPC round trip
             snap["py_overhead_us"] = max(0, wall_us - native["total_us"])
         self._timings.commit(snap)
-        return output
+        return output, snap
+
+    #@timer
+    def Inference(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        return self._timed_inference(shareMemory, input, perf_profile, graphIndex)[0]
+
+    def InferenceTimed(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """``Inference()`` that also returns the timing snapshot of exactly this call: ``(outputs, timings)``
+        (``wall_us``, and ``total_us`` including the IPC round trip)."""
+        output, snap = self._timed_inference(shareMemory, input, perf_profile, graphIndex)
+        return output, copy.deepcopy(snap)
 
     def Benchmark(self, shareMemory, input, warmup=10, runs=100, gap_ms=0.0, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
-        """Like :meth:`QNNContext.Benchmark`, for a model in a separate process (``wall_us`` includes the IPC)."""
-        return self._benchmark(lambda: self.Inference(shareMemory, input, perf_profile, graphIndex), warmup, runs, gap_ms)
+        """Like :meth:`QNNContext.Benchmark`, for a model in a separate process (``wall_us`` includes the IPC).
+        Call it from one thread, with the context to itself."""
+        return self._benchmark(lambda: self._timed_inference(shareMemory, input, perf_profile, graphIndex),
+                               warmup, runs, gap_ms)
 
     def InferenceAsync(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
         """Launch inference asynchronously on the Svc side.
@@ -1624,7 +1859,8 @@ class QNNLoraContext(_QNNContextBase):
             model_name: name of the model
             model_path (str): model path
             bin_files (str) : List of LoraAdapter class objects.
-            profiling: QNN profiling level for this context only, see :class:`QNNContext`.
+            profiling: QNN profiling level for this context only (``None``: the process-wide level), see
+                :class:`QNNContext`.
         """
         super().__init__()
         self.model_name = model_name
@@ -1641,18 +1877,25 @@ class QNNLoraContext(_QNNContextBase):
         self._validate_model_path()
         backend_lib_path, system_lib_path = self._resolve_lib_paths(backend_lib_path, system_lib_path)
 
-        with _profiling_scope(profiling):
-            self.m_context = appbuilder.QNNContext(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters,
-                                                  is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else [])
+        self.m_context = _new_qnn_context(
+            (model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters,
+             is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else []),
+            profiling)
         _register_context(self)
 
     #@timer
     def Inference(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
-        return self._native_inference(input, perf_profile, graphIndex)
+        return self._native_inference(input, perf_profile, graphIndex)[0]
+
+    def InferenceTimed(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """Like :meth:`QNNContext.InferenceTimed`: ``(outputs, timings)`` of exactly this call."""
+        output, snap = self._native_inference(input, perf_profile, graphIndex, read_profile=True)
+        return output, copy.deepcopy(snap)
 
     def Benchmark(self, input, warmup=10, runs=100, gap_ms=0.0, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
-        """Like :meth:`QNNContext.Benchmark`."""
-        return self._benchmark(lambda: self.Inference(input, perf_profile, graphIndex), warmup, runs, gap_ms)
+        """Like :meth:`QNNContext.Benchmark` (one calling thread, with the context to itself)."""
+        return self._benchmark(lambda: self._native_inference(input, perf_profile, graphIndex, read_profile=True),
+                               warmup, runs, gap_ms)
 
     def apply_binary_update(self, lora_adapters=None):
         self._ensure_live("apply_binary_update")

@@ -20,9 +20,10 @@
 /// Header only and platform independent (Windows / Linux / Android).
 /////////////////////////////////////////////////////////////////////////////
 
-/// Timing events reported by the QNN backend for the last graph execution. Only filled when QNN
-/// profiling is on (QNNConfig.Config(profiling_level=ProfilingLevel.BASIC / DETAILED)) and the
-/// backend reports the event. -1 means "not reported" (a real value is never negative).
+/// Timing events reported by the QNN backend for the last graph execution. Only filled when the model
+/// was loaded with QNN profiling on (level BASIC / DETAILED), the caller asked for the events
+/// (InferenceTimings::want_profile) and the backend reports the event. -1 means "not reported" (a
+/// real value is never negative).
 struct QnnProfileSample {
     bool    valid = false;               ///< the event tree was read after this execution
     int64_t execute_us = -1;             ///< QNN_PROFILE_EVENTTYPE_EXECUTE
@@ -39,7 +40,11 @@ struct QnnProfileSample {
 };
 
 struct InferenceTimings {
-    bool     engine_valid = false;   ///< engine_* fields below were filled (the call succeeded)
+    /// IN: also read the QNN profile events of this execution into 'profile'. Walking the event tree
+    /// costs time on every call (more at the DETAILED level), so it is only done on request. No effect
+    /// when the model was loaded with profiling off. Every other field is an OUT value.
+    bool     want_profile = false;
+    bool     engine_valid = false;   ///< the stage times below were filled (the call succeeded)
     uint64_t input_prep_us = 0;      ///< bind / copy / convert inputs, prepare output buffers
     uint64_t execute_us = 0;         ///< QnnGraph_execute() only
     uint64_t output_post_us = 0;     ///< after execute: read back, convert, copy outputs

@@ -35,7 +35,7 @@
    - 3.9 [PerfProfile - Performance Mode Management](#39-perfprofile---performance-mode-management)
    - 3.10 [Native Mode Explained (High Performance)](#310-native-mode-explained-high-performance)
    - 3.11 [Model Lifecycle & Process-Exit Cleanup](#311-model-lifecycle--process-exit-cleanup)
-   - 3.12 [Timing, Benchmark and Diagnostics](#312-timing-benchmark-and-diagnostics)
+   - 3.12 [Timing and Benchmark](#312-timing-and-benchmark)
 
 4. [C++ API Reference](#4-c-api-reference)
    
@@ -1496,51 +1496,70 @@ use `_shutdown_all_models()`.
 
 ---
 
-### 3.12 Timing, Benchmark and Diagnostics
+### 3.12 Timing and Benchmark
 
-**Where did the time go?** `QNNContext.GetLastTimings()` returns a snapshot (a `dict`, `None` before the first
-call) of the most recent `Inference()`. All durations are wall-clock microseconds. The snapshot has its own
-`request_id` and is never changed afterwards; with several threads on one context, "most recent" means the call that
-*started* last.
+**Where did the time go?** `QNNContext.InferenceTimed(inputs)` runs one inference and returns `(outputs, timings)`, where
+`timings` is a snapshot (a `dict`) of exactly that call. `GetLastTimings()` returns the snapshot of the most recent call
+(`None` before the first one); it is meant for code that calls the context from one thread: when several threads share a
+context, the most recent call may be another thread's, so use `InferenceTimed()` there. All durations are wall-clock
+microseconds; every snapshot has its own `request_id` and is never changed afterwards.
 
 ```python
 from qai_appbuilder import QNNContext
 
-ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: "off" (default) / "basic" / "detailed"
-outputs = ctx.Inference(inputs)
-t = ctx.GetLastTimings()
-# t["wall_us"]         whole Inference() call as the application sees it
+ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: None (process-wide level) / "off" / "basic" / "detailed"
+outputs, t = ctx.InferenceTimed(inputs)
+# t["wall_us"]         whole call as the application sees it
 # t["total_us"]        the part inside the native binding   (py_overhead_us = wall_us - total_us)
 # t["arg_prepare_us"]  validate / convert the numpy inputs
 # t["input_prep_us"]   bind or copy inputs, prepare output buffers
 # t["execute_us"]      QnnGraph_execute() only
 # t["output_post_us"]  read back / convert outputs;  t["out_wrap_us"]: build the numpy outputs
 # t["other_us"]        engine check-out, locks, GIL hand-over
-# t["profile"]         only with profiling on, only events the backend reported:
-#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles}}
+# t["profile"]         only from InferenceTimed() / Benchmark() with profiling on, only events the backend reported:
+#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles},
+#                       "read_us": cost of reading the events}
 ```
 
-* `profiling=` makes the QNN backend collect its own timing events. That costs some time, so measure latency
-  with profiling off and use a profiled run to explain a latency. `accel_cycles` is only reported at `"detailed"`.
-* `ctx.Benchmark(inputs, warmup=10, runs=100, gap_ms=0)` runs the inference repeatedly and returns
-  `first_call` (`cold` is true when it was the first inference of the context), the discarded warm-up times and the
-  `steady_state` distribution (n / mean / std / min / p50 / p90 / p99 / max) of every metric above. `gap_ms` pauses
-  between calls to show what a paced workload sees rather than a back-to-back loop.
-* `QNNContextProc` reports `wall_us` and `total_us` (including the IPC round trip); `.onnx` models report
-  `wall_us`, `input_prep_us` and `session_run_us`; `.tflite` / `.pte` models report `wall_us`.
+* `profiling=` makes the QNN backend collect its own timing events, for this context only: the level is passed to the
+  native context when the model is loaded, and the process-wide level of `QNNConfig.Config(profiling_level=...)` is not
+  changed, so contexts that other threads create at the same time are not affected. `profiling=None` (default) uses the
+  process-wide level as it is when the model is loaded, so set that before creating contexts. Profiling costs time:
+  measure latency with profiling off and use a profiled run to explain a latency. `accel_cycles` is only reported at
+  `"detailed"`.
+* Plain `Inference()` records the stage times (a few clock reads) but never reads the profile events; `InferenceTimed()`
+  and `Benchmark()` do. After its first read a context knows which events the backend reports and stops walking the
+  event tree once it has found them, which skips the per-node events of a `"detailed"` profile.
+* `ctx.Benchmark(inputs, warmup=10, runs=100, gap_ms=0)` runs the inference repeatedly and returns `first_call` (`cold`
+  is true when it was the first inference of the context), the discarded warm-up times and the `steady_state`
+  distribution (n / mean / std / min / p50 / p90 / p99 / max) of every metric above. `gap_ms` pauses between calls to
+  show what a paced workload sees rather than a back-to-back loop. Every sample is the snapshot its own call returned,
+  but the numbers only mean something when the benchmark has the context (and the NPU) to itself: call it from one
+  thread and do not use the same context from other threads while it runs.
+* `QNNContextProc` reports `wall_us` and `total_us` (including the IPC round trip; `InferenceTimed(share_memory, inputs)`);
+  `.onnx` models report `wall_us`, `input_prep_us` and `session_run_us`; `.tflite` / `.pte` models report `wall_us`.
 
 **ONNX models (`onnxruntime_qnn`).**
 
 | Setting | Effect |
 |---|---|
-| `QNNContext(..., strict_npu=True)` or `QAI_ORTQNN_STRICT_NPU=1` | Never run on the CPU: no NPU device, no QNN provider, a failed NPU session or a node that would need the CPU provider raises `RuntimeError` instead of falling back. |
-| `QAI_ORTQNN_CONTEXT_CACHE=auto` (default) / `always` / `never` | `auto`: load the model directly and use an EPContext cache only to retry after the known layout-transform failure. `always`: use the cache from the first attempt. `never`: no cache. The cache file name carries a key over the model file (path, size, mtime), the onnxruntime / onnxruntime_qnn versions, the provider options and the platform, so a changed model or option never loads a stale cache. |
-| `QAI_ORTQNN_CACHE_DIR` | Directory of the cache files (default: next to the model). |
+| `QNNContext(..., strict_npu=True)` or `QAI_ORTQNN_STRICT_NPU=1` | Never run on the CPU: no NPU device, no QNN provider, a failed NPU session or a node that would need the CPU provider raises `RuntimeError` instead of falling back. The environment variable is only a default: an explicit `use_cpu=True` (`OnnxRuntimeContext`) wins over it, while `strict_npu=True` together with `use_cpu=True` is rejected with `ValueError`. |
+| `QAI_ORTQNN_CONTEXT_CACHE=on` (default) / `auto` / `off` | `on`: the first run compiles the model into an EPContext cache and later runs load it, so a new process does not compile the model again. `auto`: load the model directly and use the cache only to retry after the known layout-transform failure. `off`: no cache. |
+| `QAI_ORTQNN_CACHE_DIR` | Root of the cache (default: the model's directory); the entries live in its `qai_ortqnn_cache/` subdirectory. |
 | `QAI_ORTQNN_INTRA_OP_THREADS`, `QAI_ORTQNN_INTER_OP_THREADS` | ONNX Runtime thread counts. Unset (default) keeps ONNX Runtime's own defaults. |
 
-**Environment check.** `python -m qai_appbuilder.doctor [--json] [--model PATH]` checks the platform, the installed package
-and its bundled QNN libraries, the optional ONNX Runtime QNN package and (Linux) the FastRPC device nodes, without loading a
-model. If the package itself cannot be imported, run the file directly: `python path/to/qai_appbuilder/doctor.py`.
+**EPContext cache.** Every entry is a directory `qai_ortqnn_cache/<model>_<key>/` with the context model, the context
+binary the QNN EP writes next to it, and `cache_meta.json`, which is written last and marks the entry complete. The key
+covers the model file (path, size, mtime), the onnxruntime / onnxruntime_qnn versions (taken from the installed
+distributions when a module has no `__version__`), the QNN EP and QNN backend library files (path, size, mtime), the
+provider options, the NPU device ONNX Runtime reports and the SoC, so a changed model, option, runtime or device never
+loads a stale cache. An incomplete entry, or one that fails to load (corrupt or no longer compatible), is deleted and
+compiled again once; a failed compilation leaves no entry behind; when the cache directory cannot be created, the model
+is compiled without a cache. After a new entry is written, the entries of the same model file that can never match
+again (an older version of the file, other onnxruntime / QNN libraries) are deleted; entries of other models or for
+other provider options are kept. Limitations: external weight files next to the model are not part of the key, and
+several processes that load the same model for the first time at the same moment are not coordinated. Cache files of
+earlier versions (`<model>_ctx.onnx` next to the model) are neither used nor deleted.
 
 ---
 
@@ -1700,9 +1719,15 @@ bool SetPerfProfileGlobal(const std::string& perf_profile);
 // Release global performance mode
 bool RelPerfProfileGlobal();
 
-// Set profiling level
+// Set the process-wide profiling level (models loaded afterwards without a level of their own)
 bool SetProfilingLevel(int32_t profiling_level);
 ```
+
+To give one model its own level without touching the process-wide one, load it with
+`LibAppBuilder::ModelInitializeWithProfiling(model_name, model_path, backend_lib_path, system_lib_path, lora_adapters, profiling_level, ...)`
+(the parameters of `ModelInitialize`; `lora_adapters` may be empty; `profiling_level` `-1` means the process-wide level).
+`ModelInferencePooled(..., InferenceTimings* timings)` reports the times of one call; set `timings->want_profile = true`
+to also read the QNN profile events of that call.
 
 **Profiling Levels**:
 
