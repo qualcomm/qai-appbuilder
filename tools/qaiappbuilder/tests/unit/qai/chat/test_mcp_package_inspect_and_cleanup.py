@@ -339,3 +339,64 @@ def test_the_manifest_records_which_server_each_wheel_was_installed_for(tmp_path
     env.mkdir()
     assert wi._write_manifest(env, [{"dist": "d", "version": "1", "path": "p", "server": "s"}])
     assert wi._read_manifest(env)[0]["server"] == "s"
+
+
+# ── remove: the unpacked package folder goes with the server ─────────────────
+
+
+def _unpacked(tmp_path: Path, name: str) -> tuple[Path, Path]:
+    pkg = tmp_path / "mcp_packages" / "_unpacked" / name
+    exe = pkg / "inner" / "windows_arm64" / "tool.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"x")
+    db = pkg / "inner" / "skills.sqlite3"
+    db.write_bytes(b"db")
+    return pkg, exe
+
+
+def test_remove_deletes_the_unpacked_folder_the_server_ran_from(tmp_path: Path) -> None:
+    pkg, exe = _unpacked(tmp_path, "sm-1")
+    zip_ = tmp_path / "original.zip"
+    zip_.write_bytes(b"zip")
+    db = exe.parent.parent / "skills.sqlite3"
+    reg = _Reg([McpServerConfig(name="sm", transport=McpTransport.STDIO, command=str(exe), args=("serve", "--database", f"sm={db}"))])
+    out = _run(McpManageToolHandler(registry=reg, data_dir=tmp_path), action="remove", name="sm")
+    assert "sm" not in reg.cfgs and not pkg.exists() and "deleted its unpacked folder" in out
+    assert zip_.exists() and (tmp_path / "mcp_packages" / "_unpacked").is_dir()
+
+
+def test_remove_keeps_a_folder_another_server_still_uses(tmp_path: Path) -> None:
+    pkg, exe = _unpacked(tmp_path, "shared-1")
+    reg = _Reg([
+        McpServerConfig(name="a", transport=McpTransport.STDIO, command=str(exe)),
+        McpServerConfig(name="b", transport=McpTransport.STDIO, command=str(exe)),
+    ])
+    out = _run(McpManageToolHandler(registry=reg, data_dir=tmp_path), action="remove", name="a")
+    assert pkg.exists() and "kept unpacked folder" in out
+
+
+def test_remove_never_deletes_outside_the_unpacked_folder(tmp_path: Path) -> None:
+    outside = tmp_path / "user" / "tool.exe"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"x")
+    (tmp_path / "mcp_packages" / "_unpacked").mkdir(parents=True)
+    reg = _Reg([McpServerConfig(name="o", transport=McpTransport.STDIO, command=str(outside))])
+    out = _run(McpManageToolHandler(registry=reg, data_dir=tmp_path), action="remove", name="o")
+    assert outside.exists() and out == "Removed MCP server 'o'."
+    # a path that only LOOKS like it is inside (.. escape) is not deleted either
+    sneaky = tmp_path / "mcp_packages" / "_unpacked" / ".." / ".." / "user" / "tool.exe"
+    reg = _Reg([McpServerConfig(name="s", transport=McpTransport.STDIO, command=str(sneaky))])
+    _run(McpManageToolHandler(registry=reg, data_dir=tmp_path), action="remove", name="s")
+    assert outside.exists()
+
+
+def test_a_failed_delete_is_reported_not_hidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pkg, exe = _unpacked(tmp_path, "locked-1")
+
+    def boom(_p: Path) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(wi, "_remove_tree", boom)
+    reg = _Reg([McpServerConfig(name="l", transport=McpTransport.STDIO, command=str(exe))])
+    out = _run(McpManageToolHandler(registry=reg, data_dir=tmp_path), action="remove", name="l")
+    assert "Removed MCP server 'l'" in out and "could NOT delete" in out and pkg.exists()

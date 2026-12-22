@@ -148,8 +148,9 @@ MCP_MANAGE_TOOL_SCHEMA: dict[str, Any] = {
                         "inspect_package: folder to unpack into. Optional: by default a "
                         "NEW folder under the app's data folder (mcp_packages/_unpacked) "
                         "is used. Nothing that already exists is overwritten: a dest "
-                        "that already has content gets a new sub-folder. The folder "
-                        "stays (a registered program runs from it)."
+                        "that already has content gets a new sub-folder. Leave it unset: "
+                        "the default folder is deleted again by 'remove' of the "
+                        "server that runs from it; a custom dest is never deleted."
                     ),
                 },
                 "wheel_path": {
@@ -327,6 +328,60 @@ def _as_str_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(str(v) for v in value)
     return ()
+
+
+
+def _package_dirs(values: list[str], root: Path) -> set[Path]:
+    """Top-level folders of ``root`` (``mcp_packages/_unpacked``) that any of ``values`` points into.
+
+    ``values`` are a server's command + args; an arg may be ``alias=<path>``.
+    """
+    import os
+
+    out: set[Path] = set()
+    try:
+        root_r = Path(os.path.realpath(root))
+    except OSError:
+        return out
+    for v in values:
+        for cand in (v, v.split("=", 1)[1] if "=" in v else ""):
+            if not cand or not os.path.isabs(cand):
+                continue
+            try:
+                rel = Path(os.path.realpath(cand)).relative_to(root_r)
+            except (ValueError, OSError):
+                continue
+            if rel.parts:
+                out.add(root_r / rel.parts[0])
+    return out
+
+
+def _cleanup_unpacked(mine: list[str], others: list[str], data_dir: Path) -> str:
+    """Delete the unpacked package folder(s) a removed server ran from; return a note for the reply.
+
+    Only folders directly under ``<data>/mcp_packages/_unpacked`` are ever deleted (that is where
+    ``inspect_package`` unpacks by default); never one another server still points into.
+    """
+    root = Path(data_dir) / "mcp_packages" / "_unpacked"
+    dirs = _package_dirs(mine, root)
+    if not dirs:
+        return ""
+    keep = _package_dirs(others, root)
+    notes: list[str] = []
+    from qai.chat.adapters.mcp_wheel_installer import _remove_tree
+
+    for d in sorted(dirs):
+        if d in keep:
+            notes.append(f"kept unpacked folder {d} (another server still uses it)")
+            continue
+        if not d.exists():
+            continue
+        try:
+            _remove_tree(d)
+            notes.append(f"deleted its unpacked folder {d}")
+        except OSError as exc:
+            notes.append(f"could NOT delete unpacked folder {d}: {exc} (delete it by hand)")
+    return (" Files: " + "; ".join(notes) + ".") if notes else ""
 
 
 class McpManageToolHandler:
@@ -594,17 +649,23 @@ class McpManageToolHandler:
         if action == "remove":
             # note the launch command BEFORE removing: it tells whether the server lives in a wheel environment
             command = ""
+            mine: list[str] = []
+            others: list[str] = []
             try:
                 for st_ in await reg.list_servers():
-                    if st_.config.name == name:
-                        command = st_.config.command or ""
-                        break
+                    cfg = st_.config
+                    if cfg.name == name:
+                        command = cfg.command or ""
+                        mine = [command, *cfg.args]
+                    else:
+                        others += [cfg.command or "", *cfg.args]
             except Exception:  # noqa: BLE001 -- the removal itself must still happen
                 command = ""
             removed = await reg.remove_server(name)
             if not removed:
                 return f"No MCP server named '{name}' is registered."
             msg = f"Removed MCP server '{name}'."
+            msg += _cleanup_unpacked(mine, others, self._data_dir)
             if command:
                 from qai.chat.adapters.mcp_wheel_installer import uninstall_wheel_for_server
 
