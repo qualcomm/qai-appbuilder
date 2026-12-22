@@ -80,12 +80,12 @@ front, then do the rest without asking again.**
    from the files and tell the user what you chose. Ask again only when the master switch is OFF
    (step 7), the package holds several different products and nothing says which one, a path is
    blocked (`[FileGuard]`), or an error you cannot fix yourself.
-2. **Unpack it where it can stay**, e.g. `<working directory>/mcp/<name>` — not a temp folder.
-   `mcp_manage(action="inspect_package", path=..., dest="<working directory>/mcp/<name>")` does the
-   unpacking of every nested layer for you, always into a NEW folder (nothing that exists is
-   overwritten; it prints where), and lists what is inside; prefer it to unpacking by hand. Give a
-   short `dest` like that one: these packages nest deep folders, and some programs fail to start from a
-   path near Windows' 260-character limit. Register the program from the folder it reports.
+2. **Unpack it with `mcp_manage(action="inspect_package", path=...)` and do NOT pass `dest`.** It unpacks
+   every nested layer into a NEW folder under the app's own data folder (`mcp_packages/_unpacked`),
+   overwrites nothing, prints where, and lists what is inside; prefer it to unpacking by hand. That folder
+   is the app's own working copy: `mcp_manage remove` deletes it together with the server, so never unpack
+   into the user's folders or the working directory. If you must unpack by hand, use a new folder under
+   `mcp_packages/_unpacked` too. Register the program from the folder it reports.
    The registration points at the program where it sits, and these packages keep data files (a
    database, `manifest.json`) next to it, so keep their layout unchanged. Archives are often
    nested (a zip inside a zip, or a `.tar`): keep unpacking until you can see the README /
@@ -128,9 +128,8 @@ README, often inside a zip that is inside another zip. **Finding `SKILL.md` file
 only a skill package".** If the bundle contains a `.whl`, it contains an MCP server, and the request to
 install the MCP is answered by the wheel flow above:
 
-1. **Start with `mcp_manage(action="inspect_package", path="<the .zip / .tar>", dest="<working
-   directory>/mcp/<name>")`** (`dest` is optional; without it a new folder under the app's data folder
-   is used, which gives long paths). It unpacks every layer (nested archives too) and lists the `.whl` files (with their
+1. **Start with `mcp_manage(action="inspect_package", path="<the .zip / .tar>")`** (no `dest`: it unpacks
+   into a new folder under the app's data folder, which `remove` cleans up later). It unpacks every layer (nested archives too) and lists the `.whl` files (with their
    console scripts), `.exe` programs, `manifest.json`, README / QUICKSTART files, databases and
    `SKILL.md` documents, with absolute paths, plus a verdict. It installs nothing. Decide what kind of
    package it is from that list, **not** from the first `SKILL.md` you happen to see. (Without the
