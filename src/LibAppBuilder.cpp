@@ -1163,7 +1163,8 @@ bool ModelInferenceEx(std::string model_name, std::string proc_name, std::string
                       std::vector<uint8_t*>& inputBuffers, std::vector<size_t>& inputSize,
                       std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
                       std::string& perfProfile, size_t graphIndex, size_t share_memory_size=0,
-                      bool pooledOutputs=false) {
+                      bool pooledOutputs=false, InferenceTimings* timings=nullptr) {
+    const auto callStart = qai_timing::Clock::now();
     auto operation = RuntimeOperationGuard::acquire();
     if (!operation) {
         QNN_ERR("ModelInferenceEx: runtime is shutting down.\n");
@@ -1204,9 +1205,13 @@ bool ModelInferenceEx(std::string model_name, std::string proc_name, std::string
     const size_t outputsBefore      = outputBuffers.size();
     const size_t sizesBefore        = shareMemoryOutputs ? 0 : outputSize.size();  // the marker is consumed
 
-    if (qnn_app::StatusCode::SUCCESS != app->executeGraphsBuffers(inputBuffers, outputBuffers, outputSize, perfProfile, graphIndex, share_memory_size, pooledOutputs)) {
+    if (qnn_app::StatusCode::SUCCESS != app->executeGraphsBuffers(inputBuffers, outputBuffers, outputSize, perfProfile, graphIndex, share_memory_size, pooledOutputs, timings)) {
         app->reportError("Inference failure");
         result = false;
+    }
+
+    if (timings) {
+        timings->call_total_us = qai_timing::elapsedUs(callStart, qai_timing::Clock::now());
     }
 
     if (!putQnnApp(model_name, std::move(app))) {
@@ -1317,6 +1322,13 @@ bool LibAppBuilder::ModelInferencePooled(std::string model_name, std::vector<uin
                                          std::string& perfProfile, size_t graphIndex){
     std::vector<size_t> inputSize;
     return ModelInferenceEx(model_name, "", "", inputBuffers, inputSize, outputBuffers, outputSize, perfProfile, graphIndex, 0, true);
+}
+
+bool LibAppBuilder::ModelInferencePooled(std::string model_name, std::vector<uint8_t*>& inputBuffers,
+                                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
+                                         std::string& perfProfile, size_t graphIndex, InferenceTimings* timings){
+    std::vector<size_t> inputSize;
+    return ModelInferenceEx(model_name, "", "", inputBuffers, inputSize, outputBuffers, outputSize, perfProfile, graphIndex, 0, true, timings);
 }
 
 std::string LibAppBuilder::ModelInferenceAsync(std::string model_name, std::string proc_name,

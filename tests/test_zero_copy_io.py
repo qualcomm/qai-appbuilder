@@ -325,6 +325,13 @@ def test_engine_dynamic_output_shapes(native_engine_test: Path, zero_copy: bool)
     _run_native(native_engine_test, "dynamic-output", zero_copy)
 
 
+@pytest.mark.parametrize("zero_copy", [True, False], ids=["zero_copy", "copy"])
+def test_engine_inference_timings(native_engine_test: Path, zero_copy: bool) -> None:
+    """The per-call InferenceTimings add up, a failed call reports none, and the QNN profile events are
+    found at every level of the event tree (first and shallowest of a type wins; NODE events are skipped)."""
+    _run_native(native_engine_test, "timings", zero_copy)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--child", action="store_true", required=True)

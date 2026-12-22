@@ -132,14 +132,106 @@ QNNContext::~QNNContext() {
 }
 
 
+void QNNContext::recordTimings(const TimingRecord& rec) {
+    std::lock_guard<std::mutex> lock(m_timings_mutex);
+    // Calls can finish out of order: keep the one that started last.
+    if (!m_has_timings || rec.request_id > m_last_timings.request_id) {
+        m_last_timings = rec;
+        m_has_timings = true;
+    }
+}
+
+py::dict QNNContext::timingsToDict(const TimingRecord& rec) {
+    const PyInferenceTimings& t = rec.t;
+    const InferenceTimings& n = t.native;
+    py::dict d;
+    d["request_id"] = rec.request_id;
+    d["ok"] = t.ok;
+    d["mode"] = t.in_process ? "in_process" : "process";
+    d["total_us"] = t.total_us;
+    if (!t.in_process) {
+        // Process-isolated call: only the wall time of the whole call is measured on this side.
+        return d;
+    }
+    d["arg_prepare_us"] = t.arg_prepare_us;
+    d["native_call_us"] = t.native_call_us;
+    d["out_wrap_us"] = t.out_wrap_us;
+    if (n.engine_valid) {
+        d["input_prep_us"] = n.input_prep_us;
+        d["execute_us"] = n.execute_us;
+        d["output_post_us"] = n.output_post_us;
+        d["engine_total_us"] = n.engine_total_us;
+        // Everything not attributed above: engine check-out, locks, GIL hand-over, profile read-out.
+        const uint64_t known = t.arg_prepare_us + n.input_prep_us + n.execute_us + n.output_post_us + t.out_wrap_us;
+        d["other_us"] = t.total_us > known ? t.total_us - known : 0;
+    }
+    if (n.profile.valid) {
+        auto put = [](py::dict& dst, const char* key, int64_t v) {
+            if (v >= 0) dst[key] = v;  // -1: the backend did not report this event
+        };
+        py::dict qnn;
+        put(qnn, "execute_us", n.profile.execute_us);
+        put(qnn, "queue_wait_us", n.profile.queue_wait_us);
+        put(qnn, "preprocess_us", n.profile.preprocess_us);
+        put(qnn, "device_us", n.profile.device_us);
+        put(qnn, "postprocess_us", n.profile.postprocess_us);
+        py::dict htp;
+        put(htp, "host_rpc_us", n.profile.htp_host_rpc_us);
+        put(htp, "rpc_us", n.profile.htp_rpc_us);
+        put(htp, "accel_us", n.profile.htp_accel_us);
+        put(htp, "accel_excl_wait_us", n.profile.htp_accel_excl_wait_us);
+        put(htp, "accel_cycles", n.profile.htp_accel_cycles);
+        py::dict profile;
+        profile["qnn"] = qnn;
+        profile["htp"] = htp;
+        profile["read_us"] = n.profile.read_us;
+        d["profile"] = profile;
+    }
+    return d;
+}
+
+py::object QNNContext::GetLastTimings() {
+    TimingRecord rec;
+    {
+        std::lock_guard<std::mutex> lock(m_timings_mutex);
+        if (!m_has_timings) return py::none();
+        rec = m_last_timings;
+    }
+    return timingsToDict(rec);
+}
+
+py::tuple QNNContext::InferenceTimed(const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
+    if (!m_proc_name.empty()) {
+        throw std::runtime_error("InferenceTimed is only available for in-process contexts; use Inference(share_memory, ...) and GetLastTimings() for process-isolated ones");
+    }
+    TimingRecord rec;
+    rec.request_id = nextRequestId();
+    std::vector<py::array> out = inference_impl(m_model_name, input, perf_profile, graphIndex, input_data_type, output_data_type, &rec.t);
+    recordTimings(rec);
+    return py::make_tuple(py::cast(std::move(out)), timingsToDict(rec));
+}
+
 std::vector<py::array>
 QNNContext::Inference(const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
-    return inference(m_model_name, input, perf_profile, graphIndex, input_data_type, output_data_type);
+    // The timing record costs a few clock reads and one small struct copy, so it is always kept.
+    TimingRecord rec;
+    rec.request_id = nextRequestId();
+    std::vector<py::array> out = inference_impl(m_model_name, input, perf_profile, graphIndex, input_data_type, output_data_type, &rec.t);
+    recordTimings(rec);
+    return out;
 }
 
 std::vector<py::array>
 QNNContext::Inference(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile, size_t graphIndex, const std::string& input_data_type, const std::string& output_data_type) {
-    return inference_P(m_model_name, m_proc_name, share_memory.m_share_memory_name, input, perf_profile, graphIndex, input_data_type, output_data_type);
+    TimingRecord rec;
+    rec.request_id = nextRequestId();
+    rec.t.in_process = false;
+    const auto t0 = qai_timing::Clock::now();
+    std::vector<py::array> out = inference_P(m_model_name, m_proc_name, share_memory.m_share_memory_name, input, perf_profile, graphIndex, input_data_type, output_data_type);
+    rec.t.total_us = qai_timing::elapsedUs(t0, qai_timing::Clock::now());
+    rec.t.ok = !out.empty();
+    recordTimings(rec);
+    return out;
 }
 
 std::string
@@ -392,7 +484,13 @@ PYBIND11_MODULE(appbuilder, m) {
         .def("getInputName", py::overload_cast<const std::string&>(&QNNContext::getInputName))
         .def("getOutputName", py::overload_cast<const std::string&>(&QNNContext::getOutputName))
         .def("getGraphName", py::overload_cast<const std::string&>(&QNNContext::getGraphName))
-        .def("getProfilingEvent", py::overload_cast<uint32_t>(&QNNContext::getProfilingEvent));
+        .def("getProfilingEvent", py::overload_cast<uint32_t>(&QNNContext::getProfilingEvent))
+        .def("InferenceTimed", &QNNContext::InferenceTimed,
+             py::arg("input"), py::arg("perf_profile") = "default", py::arg("graphIndex") = 0,
+             py::arg("input_data_type") = "float", py::arg("output_data_type") = "float",
+             "Inference() that also returns (outputs, timings) for exactly this call.")
+        .def("GetLastTimings", &QNNContext::GetLastTimings,
+             "Timing snapshot (dict) of the most recently finished Inference(), or None.");
 
     py::class_<LoraAdapter>(m, "LoraAdapter")
         .def(py::init<const std::string &, const std::vector<std::string> &>());

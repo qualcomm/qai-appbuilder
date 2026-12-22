@@ -13,6 +13,7 @@
 #include <vector>
 #include <chrono>
 #include "Lora.hpp"
+#include "InferenceTimings.hpp"
 
 /////////////////////////////////////////////////////////////////////////////
 /// Sync log time with 'QAIAppSvc.exe' processes. For AppBuilder library internal use.
@@ -116,6 +117,12 @@ public:
     bool ModelInferencePooled(std::string model_name, std::vector<uint8_t*>& inputBuffers,
                               std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
                               std::string& perfProfile, size_t graphIndex = 0);
+    // Same as above, and also reports where the time of this call went (see InferenceTimings.hpp).
+    // 'timings' is an OUT parameter owned by the caller (may be nullptr); it describes exactly this
+    // call, so concurrent callers never see each other's numbers.
+    bool ModelInferencePooled(std::string model_name, std::vector<uint8_t*>& inputBuffers,
+                              std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
+                              std::string& perfProfile, size_t graphIndex, InferenceTimings* timings);
     bool ModelInference(std::string model_name, std::string proc_name, std::string share_memory_name,
                         std::vector<uint8_t*>& inputBuffers, std::vector<size_t>& inputSize,
                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,

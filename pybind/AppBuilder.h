@@ -23,6 +23,7 @@
 #include <memory>
 #include <cstring>
 #include <stdexcept>
+#include <atomic>
 
 #include "LibAppBuilder.hpp"
 #include "Lora.hpp"
@@ -486,9 +487,23 @@ int destroy_P(std::string model_name, std::string proc_name) {
     return g_LibAppBuilder.ModelDestroy(model_name, proc_name);
 }
 
-std::vector<py::array> inference(std::string model_name, const std::vector<py::array>& input,
-                                 std::string perf_profile, size_t graphIndex = 0,
-                                 const std::string& input_data_type="float", const std::string& output_data_type="float") {
+// Where the time of one in-process Python inference() call went. A plain value that is filled by
+// the call it describes (see InferenceTimings.hpp for the engine part).
+struct PyInferenceTimings {
+    bool     ok = false;             // the inference succeeded
+    bool     in_process = true;      // false: process-isolated (Svc) call, only total_us is measured
+    uint64_t total_us = 0;           // whole binding call: validation .. numpy outputs
+    uint64_t arg_prepare_us = 0;      // validate + convert the numpy inputs
+    uint64_t native_call_us = 0;     // the native call, incl. GIL release/re-acquire and engine check-out
+    uint64_t out_wrap_us = 0;         // build the numpy outputs
+    InferenceTimings native;         // engine detail, valid when native.engine_valid
+};
+
+std::vector<py::array> inference_impl(std::string model_name, const std::vector<py::array>& input,
+                                      std::string perf_profile, size_t graphIndex,
+                                      const std::string& input_data_type, const std::string& output_data_type,
+                                      PyInferenceTimings* pyTimings) {
+    const auto tTotal0 = qai_timing::Clock::now();
     std::vector<uint8_t*> inputBuffers;
     std::vector<uint8_t*> outputBuffers;
     std::vector<size_t> outputSize;
@@ -548,13 +563,22 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
     } pooledGuard{outputBuffers};
 
     bool inference_ok;
+    const auto tCall0 = qai_timing::Clock::now();
     {
         py::gil_scoped_release release;
         // Output buffers come from the output buffer pool; they are handed back to it by the
         // capsule deleter below once NumPy drops the array (see QNN_OutputPoolAlloc()).
-        inference_ok = g_LibAppBuilder.ModelInferencePooled(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex);
+        inference_ok = g_LibAppBuilder.ModelInferencePooled(model_name, inputBuffers, outputBuffers, outputSize, perf_profile, graphIndex,
+                                                            pyTimings ? &pyTimings->native : nullptr);
+    }
+    const auto tCall1 = qai_timing::Clock::now();
+    if (pyTimings) {
+        pyTimings->ok = inference_ok;
+        pyTimings->arg_prepare_us = qai_timing::elapsedUs(tTotal0, tCall0);
+        pyTimings->native_call_us = qai_timing::elapsedUs(tCall0, tCall1);
     }
     if (!inference_ok) {
+        if (pyTimings) pyTimings->total_us = qai_timing::elapsedUs(tTotal0, qai_timing::Clock::now());
         return {};  // pooledGuard releases anything a failed call may have left behind
     }
 
@@ -613,7 +637,18 @@ std::vector<py::array> inference(std::string model_name, const std::vector<py::a
     }
     //print_time("convert Data To ArrayV");
 
+    if (pyTimings) {
+        const auto tEnd = qai_timing::Clock::now();
+        pyTimings->out_wrap_us = qai_timing::elapsedUs(tCall1, tEnd);
+        pyTimings->total_us = qai_timing::elapsedUs(tTotal0, tEnd);
+    }
     return output;
+}
+
+std::vector<py::array> inference(std::string model_name, const std::vector<py::array>& input,
+                                 std::string perf_profile, size_t graphIndex = 0,
+                                 const std::string& input_data_type="float", const std::string& output_data_type="float") {
+    return inference_impl(model_name, input, perf_profile, graphIndex, input_data_type, output_data_type, nullptr);
 }
 
 std::vector<py::array> inference_P(std::string model_name, std::string proc_name, std::string share_memory_name,
@@ -923,6 +958,15 @@ public:
     std::vector<py::array> Inference(const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
     std::vector<py::array> Inference(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
 
+    // Same as Inference(input, ...), and also returns the timing snapshot of exactly this call as a
+    // dict. Unlike GetLastTimings() it cannot be overwritten by another thread's call.
+    py::tuple InferenceTimed(const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
+
+    // Snapshot (dict) of the most recently finished Inference() of this context, or None if there is
+    // none yet. Each call gets a request_id from a per-context counter, so a snapshot is immutable
+    // and can be matched to its call. With concurrent callers use InferenceTimed() instead.
+    py::object GetLastTimings();
+
     // Async cross-process inference: returns a request_id string immediately.
     std::string InferenceAsync(const ShareMemory& share_memory, const std::vector<py::array>& input, const std::string& perf_profile = "default", size_t graphIndex = 0, const std::string& input_data_type="float", const std::string& output_data_type="float");
 
@@ -957,6 +1001,21 @@ public:
         std::string graphName;
     } ModelInfo_t;
     ~QNNContext();
+
+private:
+    // Timing record of one call plus its id; stored by value so readers never see a half-written one.
+    struct TimingRecord {
+        uint64_t request_id = 0;
+        PyInferenceTimings t;
+    };
+    uint64_t nextRequestId() { return m_next_request_id.fetch_add(1, std::memory_order_relaxed) + 1; }
+    void recordTimings(const TimingRecord& rec);
+    static py::dict timingsToDict(const TimingRecord& rec);
+
+    std::atomic<uint64_t> m_next_request_id{0};
+    std::mutex m_timings_mutex;
+    TimingRecord m_last_timings;       // guarded by m_timings_mutex
+    bool m_has_timings = false;        // guarded by m_timings_mutex
 };
 
 #endif

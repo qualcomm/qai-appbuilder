@@ -781,6 +781,7 @@ def _build_release_zip(arch: str):
     # Headers
     _copy_if_exists(root / "src" / "LibAppBuilder.hpp", include_path / "LibAppBuilder.hpp")
     _copy_if_exists(root / "src" / "Lora.hpp", include_path / "Lora.hpp")
+    _copy_if_exists(root / "src" / "InferenceTimings.hpp", include_path / "InferenceTimings.hpp")
 
     _zip_dir(tmp_path, pkg_zip)
 

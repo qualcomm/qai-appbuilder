@@ -154,7 +154,6 @@ def Init():
 
     # Config AppBuilder environment.
     QNNConfig.Config(Runtime.HTP, LogLevel.WARN, ProfilingLevel.BASIC)
-
     # Instance for Decoder
     decoder = Decoder("whisper_decoder", decoder_model_path, input_data_type=DataType.NATIVE, output_data_type=DataType.NATIVE)
 
@@ -193,17 +192,46 @@ def Inference(audio_path):
     print("Transcription:", result)
 
 
+def _format_timings(label, t, full=False):
+    if not t:
+        return []
+    prof = t.get("profile") or {}
+    htp = prof.get("htp") or {}
+    qnn = prof.get("qnn") or {}
+    lines = [
+        f"[Timings] {label} (#{t.get('request_id')}): "
+        f"wall={t.get('wall_us')}us total={t.get('total_us')}us py_overhead={t.get('py_overhead_us')}us | "
+        f"arg_prep={t.get('arg_prepare_us')}us in_prep={t.get('input_prep_us')}us "
+        f"execute={t.get('execute_us')}us out_post={t.get('output_post_us')}us "
+        f"out_wrap={t.get('out_wrap_us')}us other={t.get('other_us')}us | "
+        f"qnn_exec={qnn.get('execute_us')}us "
+        f"htp(host_rpc={htp.get('host_rpc_us')}us rpc={htp.get('rpc_us')}us "
+        f"accel={htp.get('accel_us')}us accel_excl_wait={htp.get('accel_excl_wait_us')}us)"
+    ]
+    if full:
+        lines.append(f"[Timings] {label} raw: {t}")
+    return lines
+
+
+def _print_timings(label, ctx, full=False):
+    if not hasattr(ctx, "GetLastTimings"):
+        return
+    for line in _format_timings(label, ctx.GetLastTimings(), full=full):
+        print(line)
+
+
 def transcribe_single_chunk(audio: np.ndarray):
     # Preprocess: compute log mel spectrogram using shared utility
     mel_input = log_mel_spectrogram(
         mel_filter, audio, MAX_AUDIO_SAMPLES, N_FFT, HOP_LENGTH
     )
 
-    time_start = time.time()
     print("mel_input", mel_input.dtype)
+    time_start = time.time()
     k_cache_cross, v_cache_cross = encoder.Inference(mel_input)
     time_end = time.time()
     print("time consumes for encoder {:.2f}(ms)".format((time_end - time_start) * 1000))
+    _print_timings("encoder", encoder, full=True)
 
     print("Decoder Inference k_cache_cross type", type(k_cache_cross), "shape ", k_cache_cross.shape, "type ", k_cache_cross.dtype)
     print("Decoder Inference v_cache_cross type", type(v_cache_cross), "shape ", v_cache_cross.shape, "type ", v_cache_cross.dtype)
@@ -219,6 +247,9 @@ def transcribe_single_chunk(audio: np.ndarray):
     # decoded_tokens tracks all tokens including prefix for apply_timestamp_rules.
     decoded_tokens = [TOKEN_SOT]
     sample_len = whisper_base_en.mean_decode_len  # mean # of tokens to sample
+    has_timings = hasattr(decoder, "GetLastTimings")
+    prefix_timings = []
+    decode_records = []
 
     logits = np.zeros((1, 1, 51864,)).astype(np.float32)
     k_cache_self = np.zeros((6, 8, 64, 224,)).astype(np.float16)
@@ -232,6 +263,8 @@ def transcribe_single_chunk(audio: np.ndarray):
         logits, k_cache_self, v_cache_self = decoder.Inference(
             x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self
         )
+        if has_timings:
+            prefix_timings.append((pi, decoder.GetLastTimings()))
         decoded_tokens.append(prefix_tok)
 
     sum_logprobs = 0
@@ -240,14 +273,19 @@ def transcribe_single_chunk(audio: np.ndarray):
         # index continues after prefix tokens
         index = np.array([[len(prefix_tokens) + i]], dtype=np.int32)
         x = np.array([[decoded_tokens[-1]]], dtype=np.int32)
+        step_dtypes = (x.dtype, index.dtype, k_cache_cross.dtype, v_cache_cross.dtype, k_cache_self.dtype, v_cache_self.dtype)
 
         time_start = time.time()
-        print(x.dtype, index.dtype, k_cache_cross.dtype, v_cache_cross.dtype, k_cache_self.dtype, v_cache_self.dtype)
         logits, k_cache_self, v_cache_self = decoder.Inference(
             x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self
         )
         time_end = time.time()
-        print("time consumes for decoder {:.2f}(ms)".format((time_end - time_start) * 1000))
+        decode_records.append((
+            i,
+            step_dtypes,
+            (time_end - time_start) * 1000,
+            decoder.GetLastTimings() if has_timings else None,
+        ))
 
         # logit has shape (51864,)
         logits = logits[0, -1]  # consider only the last token
@@ -276,6 +314,15 @@ def transcribe_single_chunk(audio: np.ndarray):
 
         sum_logprobs += logprobs[next_token]
         decoded_tokens.append(int(next_token))
+
+    for pi, t in prefix_timings:
+        for line in _format_timings(f"decoder prefix[{pi}]", t, full=(pi == 0)):
+            print(line)
+    for i, step_dtypes, elapsed_ms, t in decode_records:
+        print(*step_dtypes)
+        print("time consumes for decoder {:.2f}(ms)".format(elapsed_ms))
+        for line in _format_timings(f"decoder step[{i}]", t):
+            print(line)
 
     tokenizer = get_whisper_tokenizer(
         multilingual=False, language="en", task="transcribe"

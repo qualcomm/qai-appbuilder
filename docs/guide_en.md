@@ -35,6 +35,7 @@
    - 3.9 [PerfProfile - Performance Mode Management](#39-perfprofile---performance-mode-management)
    - 3.10 [Native Mode Explained (High Performance)](#310-native-mode-explained-high-performance)
    - 3.11 [Model Lifecycle & Process-Exit Cleanup](#311-model-lifecycle--process-exit-cleanup)
+   - 3.12 [Timing, Benchmark and Diagnostics](#312-timing-benchmark-and-diagnostics)
 
 4. [C++ API Reference](#4-c-api-reference)
    
@@ -1492,6 +1493,54 @@ If you only need to release the Python objects you already have references to (a
 keep using `qai_appbuilder` afterward), use `release_all()`. If you want to guarantee every
 native engine is gone and you are finished with `qai_appbuilder` for the rest of the process,
 use `_shutdown_all_models()`.
+
+---
+
+### 3.12 Timing, Benchmark and Diagnostics
+
+**Where did the time go?** `QNNContext.GetLastTimings()` returns a snapshot (a `dict`, `None` before the first
+call) of the most recent `Inference()`. All durations are wall-clock microseconds. The snapshot has its own
+`request_id` and is never changed afterwards; with several threads on one context, "most recent" means the call that
+*started* last.
+
+```python
+from qai_appbuilder import QNNContext
+
+ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: "off" (default) / "basic" / "detailed"
+outputs = ctx.Inference(inputs)
+t = ctx.GetLastTimings()
+# t["wall_us"]         whole Inference() call as the application sees it
+# t["total_us"]        the part inside the native binding   (py_overhead_us = wall_us - total_us)
+# t["arg_prepare_us"]  validate / convert the numpy inputs
+# t["input_prep_us"]   bind or copy inputs, prepare output buffers
+# t["execute_us"]      QnnGraph_execute() only
+# t["output_post_us"]  read back / convert outputs;  t["out_wrap_us"]: build the numpy outputs
+# t["other_us"]        engine check-out, locks, GIL hand-over
+# t["profile"]         only with profiling on, only events the backend reported:
+#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles}}
+```
+
+* `profiling=` makes the QNN backend collect its own timing events. That costs some time, so measure latency
+  with profiling off and use a profiled run to explain a latency. `accel_cycles` is only reported at `"detailed"`.
+* `ctx.Benchmark(inputs, warmup=10, runs=100, gap_ms=0)` runs the inference repeatedly and returns
+  `first_call` (`cold` is true when it was the first inference of the context), the discarded warm-up times and the
+  `steady_state` distribution (n / mean / std / min / p50 / p90 / p99 / max) of every metric above. `gap_ms` pauses
+  between calls to show what a paced workload sees rather than a back-to-back loop.
+* `QNNContextProc` reports `wall_us` and `total_us` (including the IPC round trip); `.onnx` models report
+  `wall_us`, `input_prep_us` and `session_run_us`; `.tflite` / `.pte` models report `wall_us`.
+
+**ONNX models (`onnxruntime_qnn`).**
+
+| Setting | Effect |
+|---|---|
+| `QNNContext(..., strict_npu=True)` or `QAI_ORTQNN_STRICT_NPU=1` | Never run on the CPU: no NPU device, no QNN provider, a failed NPU session or a node that would need the CPU provider raises `RuntimeError` instead of falling back. |
+| `QAI_ORTQNN_CONTEXT_CACHE=auto` (default) / `always` / `never` | `auto`: load the model directly and use an EPContext cache only to retry after the known layout-transform failure. `always`: use the cache from the first attempt. `never`: no cache. The cache file name carries a key over the model file (path, size, mtime), the onnxruntime / onnxruntime_qnn versions, the provider options and the platform, so a changed model or option never loads a stale cache. |
+| `QAI_ORTQNN_CACHE_DIR` | Directory of the cache files (default: next to the model). |
+| `QAI_ORTQNN_INTRA_OP_THREADS`, `QAI_ORTQNN_INTER_OP_THREADS` | ONNX Runtime thread counts. Unset (default) keeps ONNX Runtime's own defaults. |
+
+**Environment check.** `python -m qai_appbuilder.doctor [--json] [--model PATH]` checks the platform, the installed package
+and its bundled QNN libraries, the optional ONNX Runtime QNN package and (Linux) the FastRPC device nodes, without loading a
+model. If the package itself cannot be imported, run the file directly: `python path/to/qai_appbuilder/doctor.py`.
 
 ---
 

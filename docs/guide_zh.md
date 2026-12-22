@@ -35,6 +35,7 @@
    - 3.9 [PerfProfile - 性能模式管理](#39-perfprofile---性能模式管理)
    - 3.10 [Native 模式详解（高性能）](#310-native-模式详解高性能)
    - 3.11 [模型生命周期与进程退出清理](#311-模型生命周期与进程退出清理)
+   - 3.12 [耗时分解、Benchmark 与环境诊断](#312-耗时分解benchmark-与环境诊断)
 
 4. [C++ API 详解](#4-c-api-详解)
    
@@ -1488,6 +1489,50 @@ _shutdown_all_models()   # 立即销毁所有剩余的 QNN engine
 如果你只需要释放当前手上还持有引用的 Python 对象（之后还打算继续使用
 `qai_appbuilder`），用 `release_all()`。如果你要确保所有原生 engine 都被销毁、并且之后
 这个进程不再使用 `qai_appbuilder`，用 `_shutdown_all_models()`。
+
+---
+
+### 3.12 耗时分解、Benchmark 与环境诊断
+
+**时间花在哪里？** `QNNContext.GetLastTimings()` 返回最近一次 `Inference()` 的快照（`dict`；首次调用前为 `None`），所有时长均为
+墙钟时间，单位微秒。每个快照带有独立的 `request_id`，生成后不再被修改；多个线程共用同一个 context 时，"最近一次"指最后*开始*的那次调用。
+
+```python
+from qai_appbuilder import QNNContext
+
+ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: "off"（默认）/ "basic" / "detailed"
+outputs = ctx.Inference(inputs)
+t = ctx.GetLastTimings()
+# t["wall_us"]         应用看到的整个 Inference() 调用耗时（端到端）
+# t["total_us"]        其中原生绑定层内的耗时（py_overhead_us = wall_us - total_us，即 Python 封装层）
+# t["arg_prepare_us"]  校验/转换 numpy 输入
+# t["input_prep_us"]   绑定或拷贝输入、准备输出缓冲区
+# t["execute_us"]      仅 QnnGraph_execute()
+# t["output_post_us"]  读回/转换输出；t["out_wrap_us"]：构造 numpy 输出
+# t["other_us"]        engine 取用、锁、GIL 交接等其余部分
+# t["profile"]         仅在开启 profiling 时出现，且只包含后端实际上报的事件：
+#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles}}
+```
+
+* `profiling=` 让 QNN 后端收集自己的计时事件，本身会带来一定开销：测量延迟时请关闭 profiling，用开启 profiling 的运行来解释延迟的构成。
+  `accel_cycles` 仅在 `"detailed"` 级别上报。
+* `ctx.Benchmark(inputs, warmup=10, runs=100, gap_ms=0)` 重复推理并返回 `first_call`（该 context 的首次推理时 `cold` 为真）、被丢弃的
+  预热耗时，以及上述每项指标的 `steady_state` 分布（n / mean / std / min / p50 / p90 / p99 / max）。`gap_ms` 在调用之间暂停，
+  用来观察有节奏的负载（而不是连续循环）的表现。
+* `QNNContextProc` 报告 `wall_us` 与 `total_us`（含 IPC 往返）；`.onnx` 模型报告 `wall_us`、`input_prep_us`、`session_run_us`；
+  `.tflite` / `.pte` 模型报告 `wall_us`。
+
+**ONNX 模型（`onnxruntime_qnn`）。**
+
+| 设置 | 作用 |
+|---|---|
+| `QNNContext(..., strict_npu=True)` 或 `QAI_ORTQNN_STRICT_NPU=1` | 绝不退回 CPU：没有 NPU 设备、没有 QNN provider、NPU 会话创建失败、或有节点需要 CPU provider 时，抛出 `RuntimeError`，而不是静默回退。 |
+| `QAI_ORTQNN_CONTEXT_CACHE=auto`（默认）/ `always` / `never` | `auto`：先直接加载模型，仅在出现已知的 layout-transform 失败时，才用 EPContext 缓存重试；`always`：第一次就使用缓存；`never`：不使用缓存。缓存文件名包含对模型文件（路径、大小、修改时间）、onnxruntime / onnxruntime_qnn 版本、provider 选项和平台计算出的 key，模型或选项变化后不会误加载过期缓存。 |
+| `QAI_ORTQNN_CACHE_DIR` | 缓存文件目录（默认在模型文件旁）。 |
+| `QAI_ORTQNN_INTRA_OP_THREADS`、`QAI_ORTQNN_INTER_OP_THREADS` | ONNX Runtime 线程数。不设置（默认）则沿用 ONNX Runtime 自身默认值。 |
+
+**环境检查。** `python -m qai_appbuilder.doctor [--json] [--model PATH]` 会检查平台、已安装的包及其自带的 QNN 库、可选的 ONNX Runtime QNN 包，
+以及（Linux）FastRPC 设备节点，不会加载任何模型。若包本身无法 import，可直接运行文件：`python path/to/qai_appbuilder/doctor.py`。
 
 ---
 
