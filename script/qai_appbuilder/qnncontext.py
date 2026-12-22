@@ -575,15 +575,64 @@ class OnnxRuntimeContext:
             return None
         return meta if isinstance(meta, dict) else None
 
-    def _cache_entry_complete(self, entry) -> bool:
-        meta = self._read_cache_meta(entry["meta"])
-        return bool(meta) and meta.get("format") == self._CACHE_FORMAT and meta.get("key") == entry["key"] \
-            and os.path.isfile(entry["ctx"])
+    def _cache_entry_state(self, entry):
+        """``(state, reason)`` of the cache entry on disk. Only an entry that is provably unusable is "damaged".
+
+        - ``"absent"``: no entry directory.
+        - ``"incomplete"``: a directory without ``cache_meta.json``: it was never committed (the process that wrote
+          it died, or is still compiling), so nothing in it can be trusted.
+        - ``"damaged"``: ``cache_meta.json`` is not valid JSON or does not describe this entry, the context model is
+          missing, or a file that the metadata lists is missing or shorter than recorded (truncated).
+        - ``"unreadable"``: ``cache_meta.json`` cannot be read right now (permissions, a lock): nothing is known.
+        - ``"ok"``: committed, and every recorded file is there in full. It may still fail to load.
+        """
+        if not os.path.isdir(entry["dir"]):
+            return "absent", ""
+        try:
+            with open(entry["meta"], "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except FileNotFoundError:
+            return "incomplete", "it was never committed (cache_meta.json is missing)"
+        except ValueError as e:
+            return "damaged", f"cache_meta.json is not valid JSON ({e})"
+        except OSError as e:
+            return "unreadable", f"cache_meta.json cannot be read ({e})"
+        if not isinstance(meta, dict) or meta.get("format") != self._CACHE_FORMAT or meta.get("key") != entry["key"]:
+            return "damaged", "cache_meta.json does not describe this entry"
+        files = meta.get("files")
+        if isinstance(files, dict):
+            for name, size in files.items():
+                try:
+                    actual = os.path.getsize(os.path.join(entry["dir"], str(name)))
+                except OSError:
+                    return "damaged", f"{name} is missing"
+                if not isinstance(size, int) or actual < size:
+                    return "damaged", f"{name} is truncated ({actual} of {size} bytes)"
+        if not os.path.isfile(entry["ctx"]):
+            return "damaged", "the context model is missing"
+        return "ok", ""
+
+    @staticmethod
+    def _entry_files(entry) -> dict:
+        """{path relative to the entry directory: size} of everything the entry holds (except its metadata)."""
+        files = {}
+        for root, _dirs, names in os.walk(entry["dir"]):
+            for name in names:
+                path = os.path.join(root, name)
+                if path == entry["meta"] or name.endswith(".tmp"):
+                    continue
+                try:
+                    files[os.path.relpath(path, entry["dir"]).replace(os.sep, "/")] = os.path.getsize(path)
+                except OSError:
+                    continue
+        return files
 
     def _commit_cache_entry(self, entry) -> None:
-        """Write cache_meta.json, atomically and last: only from now on the entry counts as complete."""
+        """Write cache_meta.json, atomically and last: only from now on the entry counts as complete. It lists the
+        files of the entry with their sizes, which is how a missing or truncated file is recognized later."""
         meta = {"format": self._CACHE_FORMAT, "key": entry["key"], "model_path": entry["model_path"],
-                "model": entry["model"], "runtime": entry["runtime"], "created": int(time.time())}
+                "model": entry["model"], "runtime": entry["runtime"], "files": self._entry_files(entry),
+                "created": int(time.time())}
         tmp = f"{entry['meta']}.{os.getpid()}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -600,10 +649,34 @@ class OnnxRuntimeContext:
         if os.path.isdir(entry["dir"]):
             shutil.rmtree(entry["dir"], ignore_errors=True)
 
+    @staticmethod
+    def _set_aside_cache_entry(entry):
+        """Rename the entry directory (``<dir>.suspect``) so that a new entry can be compiled while the old one is
+        still intact. Returns the new path, or None when it cannot be renamed (e.g. a file is still open)."""
+        aside = entry["dir"] + ".suspect"
+        try:
+            if os.path.isdir(aside):
+                shutil.rmtree(aside)        # left over from an earlier run
+            os.rename(entry["dir"], aside)
+        except OSError:
+            return None
+        return aside
+
+    @staticmethod
+    def _restore_cache_entry(entry, aside) -> None:
+        """Put a set-aside entry back: it was not proven bad, so it stays what it was."""
+        try:
+            os.rename(aside, entry["dir"])
+        except OSError as e:
+            print(f"[OnnxRuntimeContext] Warning: could not restore the context cache {entry['dir']} ({e}); "
+                  f"it is kept at {aside}.")
+
     def _remove_stale_cache_entries(self, entry) -> None:
-        """Delete the other entries of this model file that cannot be used any more: those compiled from an older
-        version of the file or with other onnxruntime / onnxruntime_qnn / QNN libraries. Entries of other models,
-        entries for other provider options or devices, and directories without our metadata are kept."""
+        """Delete the other entries of this model file whose model file is not the current one any more (an older
+        version of it): they can never be used again. Everything else is kept, because it can still be valid for
+        someone: entries of other models, entries for other provider options or devices, entries compiled with
+        other onnxruntime / onnxruntime_qnn / QNN libraries (another Python environment may use the same model
+        directory), and directories without our metadata."""
         parent = os.path.dirname(entry["dir"])
         try:
             names = os.listdir(parent)
@@ -616,8 +689,8 @@ class OnnxRuntimeContext:
             meta = self._read_cache_meta(os.path.join(path, self._CACHE_META_NAME))
             if not meta or meta.get("model_path") != entry["model_path"]:
                 continue
-            if meta.get("model") != entry["model"] or meta.get("runtime") != entry["runtime"]:
-                print(f"[OnnxRuntimeContext] Removing stale context cache: {path}")
+            if meta.get("model") != entry["model"]:
+                print(f"[OnnxRuntimeContext] Removing context cache of an older version of the model: {path}")
                 shutil.rmtree(path, ignore_errors=True)
 
     def _qnn_session_options(self, ort, device):
@@ -636,24 +709,49 @@ class OnnxRuntimeContext:
         return so
 
     def _cached_qnn_session(self, ort, ortq, device, backend_path):
-        """QNN session through the EPContext cache: load the complete cache entry, or compile the model into a
-        new one. An entry that is incomplete (e.g. the process died while writing it) or that fails to load
-        (corrupt, or not compatible any more) is deleted and compiled again, once."""
+        """QNN session through the EPContext cache: load the committed cache entry, or compile the model into a
+        new one.
+
+        A cache entry is deleted only when it is known to be bad:
+
+        - it is incomplete (never committed) or damaged (invalid or foreign metadata, a missing or truncated
+          file): it is deleted and compiled again;
+        - its files look intact but it fails to load: the failure may have nothing to do with the cache (NPU busy,
+          out of memory, ...), so the entry is only set aside, and the model is compiled into a new entry. If that
+          works, the old entry was the problem and is deleted; if it does not, the old entry is put back;
+        - its metadata cannot be read, or it cannot be set aside: the entry is not touched and the model is
+          compiled without a cache this time.
+        """
         entry = self._context_cache_entry(ort, ortq, device, backend_path)
         print(f"[OnnxRuntimeContext]ctx_path: {entry['ctx']}")
-        if self._cache_entry_complete(entry):
+        state, why = self._cache_entry_state(entry)
+        aside = None
+        if state == "ok":
             try:
                 print(f"[OnnxRuntimeContext]Loading cached context from: {entry['ctx']}")
                 return ort.InferenceSession(entry["ctx"], self._qnn_session_options(ort, device))
             except Exception as e:
-                print(f"[OnnxRuntimeContext] Warning: the cached context could not be loaded ({e}); "
-                      "deleting it and compiling the model again.")
-        self._remove_cache_entry(entry)
+                aside = self._set_aside_cache_entry(entry)
+                if aside is None:
+                    print(f"[OnnxRuntimeContext] Warning: the cached context could not be loaded ({e}) and cannot be "
+                          "set aside; leaving it as it is and compiling the model without a cache.")
+                    return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
+                print(f"[OnnxRuntimeContext] Warning: the cached context could not be loaded ({e}). Its files look "
+                      "intact, so it is only deleted if the model compiles into a new cache.")
+        elif state == "unreadable":
+            print(f"[OnnxRuntimeContext] Warning: {why}; leaving the context cache as it is and compiling the "
+                  "model without a cache.")
+            return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
+        elif state != "absent":     # incomplete / damaged: provably not usable
+            print(f"[OnnxRuntimeContext] Deleting the unusable context cache {entry['dir']}: {why}")
+            self._remove_cache_entry(entry)
         try:
             os.makedirs(entry["dir"], exist_ok=True)
         except OSError as e:
             print(f"[OnnxRuntimeContext] Warning: cannot create the context cache directory {entry['dir']} ({e}); "
                   "compiling the model without a cache.")
+            if aside:
+                self._restore_cache_entry(entry, aside)
             return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
         so = self._qnn_session_options(ort, device)
         so.add_session_config_entry("ep.context_enable", "1")
@@ -663,7 +761,13 @@ class OnnxRuntimeContext:
             sess = ort.InferenceSession(self.model_path, so)
         except Exception:
             self._remove_cache_entry(entry)    # never leave a half-written entry behind
+            if aside:
+                self._restore_cache_entry(entry, aside)
             raise
+        if aside:
+            # The model compiles, so the earlier failure was caused by that cache entry: now it is proven bad.
+            print(f"[OnnxRuntimeContext] The model compiles without the old context cache; deleting it ({aside}).")
+            shutil.rmtree(aside, ignore_errors=True)
         if os.path.isfile(entry["ctx"]):
             self._commit_cache_entry(entry)
             self._remove_stale_cache_entries(entry)

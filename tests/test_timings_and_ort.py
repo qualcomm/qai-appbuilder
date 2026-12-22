@@ -483,16 +483,100 @@ def test_ort_cache_off_and_unknown_values(tmp_path, ort_env, monkeypatch) -> Non
     assert _generated(ort)[0] is not None
 
 
-def test_ort_corrupt_cache_is_rebuilt(tmp_path, ort_env) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort_env(FakeOrt())
+def _first_run(tmp_path, ort_env, name="m.onnx"):
+    """Compile a cache entry; returns (model path, entry directory)."""
+    model = _model_file(tmp_path, name)
+    ort = ort_env(FakeOrt())
     OnnxRuntimeContext("m", model, False)
-    ort = ort_env(FakeOrt([RuntimeError("cannot load the context binary")]))
+    return model, _entry_dir(ort)
+
+
+def test_ort_cache_that_fails_to_load_is_replaced_once_the_model_compiles(tmp_path, ort_env) -> None:
+    model, entry = _first_run(tmp_path, ort_env)
+    (entry / "m_qnn.bin").write_bytes(b"not provably bad")           # an entry whose files look intact ...
+    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
+    meta["files"]["m_qnn.bin"] = 16
+    (entry / "cache_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    ort = ort_env(FakeOrt([RuntimeError("cannot load the context binary")]))        # ... but does not load
     assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
     loaded, rebuilt = ort.sessions
     assert loaded[0].endswith("m_ctx.onnx") and rebuilt[0] == model
     assert rebuilt[1].entries["ep.context_file_path"] == loaded[0]
-    assert (Path(loaded[0]).parent / "cache_meta.json").is_file()
+    assert (entry / "cache_meta.json").is_file() and not (entry / "m_qnn.bin").exists()   # a new entry, from scratch
+    assert _entries(tmp_path) == [entry.name]                         # the set-aside copy was deleted
+
+
+def test_ort_cache_that_fails_to_load_is_kept_when_the_model_does_not_compile_either(tmp_path, ort_env) -> None:
+    model, entry = _first_run(tmp_path, ort_env)
+    (entry / "extra.bin").write_bytes(b"1234")
+    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
+    meta["files"]["extra.bin"] = 4
+    (entry / "cache_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    ort = ort_env(FakeOrt([RuntimeError("NPU is busy"), RuntimeError("NPU is busy")]))
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "cpu"      # nothing worked: the CPU fallback
+    assert [s[0] for s in ort.sessions[:2]] == [str(entry / "m_ctx.onnx"), model]
+    assert _entries(tmp_path) == [entry.name]                                    # not deleted, not renamed
+    assert (entry / "extra.bin").read_bytes() == b"1234" and (entry / "m_ctx.onnx").is_file()
+    assert (entry / "cache_meta.json").is_file()
+
+
+def test_ort_cache_that_cannot_be_set_aside_is_left_alone(tmp_path, ort_env, monkeypatch) -> None:
+    model, entry = _first_run(tmp_path, ort_env)
+    ort = ort_env(FakeOrt([RuntimeError("cannot load")]))
+    monkeypatch.setattr(qnncontext.os, "rename", lambda *a, **k: (_ for _ in ()).throw(PermissionError("in use")))
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
+    loaded, plain = ort.sessions
+    assert loaded[0].endswith("m_ctx.onnx") and plain[0] == model and "ep.context_enable" not in plain[1].entries
+    assert _entries(tmp_path) == [entry.name] and (entry / "cache_meta.json").is_file()
+
+
+def test_ort_cache_with_unreadable_metadata_is_not_touched(tmp_path, ort_env, monkeypatch) -> None:
+    model, entry = _first_run(tmp_path, ort_env)
+    real_open = open
+
+    def guarded_open(path, *args, **kwargs):
+        if str(path).endswith("cache_meta.json"):
+            raise PermissionError("locked")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(qnncontext, "open", guarded_open, raising=False)
+    ort = ort_env(FakeOrt())
+    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
+    assert [s[0] for s in ort.sessions] == [model] and "ep.context_enable" not in ort.sessions[0][1].entries
+    monkeypatch.delattr(qnncontext, "open")
+    assert _entries(tmp_path) == [entry.name] and (entry / "m_ctx.onnx").is_file()
+
+
+@pytest.mark.parametrize("damage", ["truncated", "missing", "bad_json", "foreign_meta"])
+def test_ort_damaged_cache_is_deleted_without_loading_it(tmp_path, ort_env, damage) -> None:
+    model, entry = _first_run(tmp_path, ort_env)
+    (entry / "m_qnn.bin").write_bytes(b"0123456789")
+    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
+    meta["files"]["m_qnn.bin"] = 10
+    (entry / "cache_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    if damage == "truncated":
+        (entry / "m_qnn.bin").write_bytes(b"0123")
+    elif damage == "missing":
+        (entry / "m_ctx.onnx").unlink()
+    elif damage == "bad_json":
+        (entry / "cache_meta.json").write_text("{not json", encoding="utf-8")
+    else:
+        (entry / "cache_meta.json").write_text(json.dumps(dict(meta, key="another")), encoding="utf-8")
+    (entry / "leftover.bin").write_bytes(b"x")
+    ort = ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False)
+    assert ort.sessions[0][0] == model and _generated(ort)[0] is not None     # compiled, the entry was never loaded
+    assert not (entry / "leftover.bin").exists() and (entry / "cache_meta.json").is_file()
+    assert _entries(tmp_path) == [entry.name]
+
+
+def test_ort_cache_file_that_grew_is_not_a_reason_to_delete(tmp_path, ort_env) -> None:
+    model, entry = _first_run(tmp_path, ort_env)
+    with open(entry / "m_ctx.onnx", "ab") as fh:          # only "shorter than recorded" means truncated
+        fh.write(b" and more")
+    ort = ort_env(FakeOrt())
+    OnnxRuntimeContext("m", model, False)
+    assert [s[0] for s in ort.sessions] == [str(entry / "m_ctx.onnx")]
 
 
 def test_ort_incomplete_cache_is_not_loaded(tmp_path, ort_env) -> None:
@@ -557,14 +641,14 @@ def test_ort_cache_key_follows_model_runtime_device_and_soc(tmp_path, ort_env, m
     assert len(keys) == 6
 
 
-def test_ort_stale_entries_of_the_same_model_are_removed(tmp_path, ort_env, monkeypatch) -> None:
+def test_ort_only_entries_of_an_older_model_version_are_removed(tmp_path, ort_env, monkeypatch) -> None:
     cache = tmp_path / "cache"
     monkeypatch.setenv("QAI_ORTQNN_CACHE_DIR", str(cache))
     model = _model_file(tmp_path / "a", "m.onnx", b"v1")
     other = _model_file(tmp_path / "b", "m.onnx", b"other model, same name")
 
-    def entry(path):
-        ort = ort_env(FakeOrt())
+    def entry(path, **ortq_kwargs):
+        ort = ort_env(FakeOrt(), ortq=_fake_ortq(**ortq_kwargs))
         OnnxRuntimeContext("m", path, False)
         return _entry_dir(ort).name
 
@@ -572,12 +656,15 @@ def test_ort_stale_entries_of_the_same_model_are_removed(tmp_path, ort_env, monk
     monkeypatch.setenv("QAI_ORTQNN_ENABLE_HTP_FP16", "0")
     v1_no_fp16 = entry(model)                            # other options: kept, they can still be used
     monkeypatch.delenv("QAI_ORTQNN_ENABLE_HTP_FP16")
+    v1_other_runtime = entry(model, version="3.0")       # another Python environment on the same model: kept
     theirs = entry(other)
     (cache / "qai_ortqnn_cache" / "m_notours").mkdir()   # no metadata: not ours to delete
-    assert _entries(cache) == sorted([v1, v1_no_fp16, theirs, "m_notours"])
+    assert len({v1, v1_no_fp16, v1_other_runtime}) == 3
+    assert _entries(cache) == sorted([v1, v1_no_fp16, v1_other_runtime, theirs, "m_notours"])
+    assert entry(model) == v1 and entry(model, version="3.0") == v1_other_runtime   # both environments keep theirs
     Path(model).write_bytes(b"version two")
     v2 = entry(model)
-    assert _entries(cache) == sorted([v2, theirs, "m_notours"])   # the v1 entries can never match again
+    assert _entries(cache) == sorted([v2, theirs, "m_notours"])   # an older version of the model can never match again
 
 
 def test_ort_falls_back_to_the_cpu_by_default(tmp_path, ort_env) -> None:
