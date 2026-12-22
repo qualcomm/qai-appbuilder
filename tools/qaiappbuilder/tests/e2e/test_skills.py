@@ -56,7 +56,9 @@ pytestmark = pytest.mark.e2e
 
 DEFAULT_OFF = {"code-assist", "ppt-gen"}
 # The two first-party product skills default to ON for both cloud and local turns (DEFAULT_SKILL_MODES).
-DEFAULT_BOTH = {"model-builder", "model-hub"}
+# ``case-create`` is shipped by the built-in qualcomm-case-manager extension, whose extension.json
+# declares ``skills.default_modes = {"case-create": "both"}`` (checked below, not just assumed).
+DEFAULT_BOTH = {"model-builder", "model-hub", "case-create"}
 # Skills that must always ship; guards against a skill being deleted by mistake (the full list is discovered from disk below).
 CORE_SKILLS = {"app-builder", "model-builder", "model-hub", "weather"}
 # ``source``: "" for the app's own skills, "extension:<name>" for a user-extension skill.
@@ -64,9 +66,30 @@ SKILL_KEYS = {"skill_id", "name", "description", "icon", "tags", "use_for", "ski
 SKILL_DIRS = (REPO_ROOT / "skills", REPO_ROOT / "factory" / "chat_features")
 
 
+def _extension_skill_dirs() -> dict[Path, dict[str, str]]:
+    """Skill folders shipped by the built-in extensions (``factory/extensions/*/extension.json`` -> ``skills.dir``).
+
+    Maps each folder to the ``skills.default_modes`` that extension declares, so the expectations follow the
+    manifests instead of hard-coding a skill list.
+    """
+    out: dict[Path, dict[str, str]] = {}
+    for manifest in sorted((REPO_ROOT / "factory" / "extensions").glob("*/extension.json")):
+        skills = json.loads(manifest.read_text(encoding="utf-8")).get("skills") or {}
+        if skills.get("dir"):
+            out[manifest.parent / skills["dir"]] = dict(skills.get("default_modes") or {})
+    return out
+
+
+EXTENSION_SKILL_DIRS = _extension_skill_dirs()
+# Where the app's skills may come from: the two repo folders plus built-in extensions' own skill folders.
+ALL_SKILL_DIRS = (*SKILL_DIRS, *EXTENSION_SKILL_DIRS)
+assert EXTENSION_SKILL_DIRS.get(REPO_ROOT / "factory" / "extensions" / "qualcomm-case-manager" / "skills", {}).get("case-create") == "both"
+
+
 def _discover_builtin() -> list[str]:
-    """Every ``<dir>/<name>/SKILL.md`` one level under the two skill folders, sorted by id (so new skills need no test change)."""
-    return sorted(p.name for d in SKILL_DIRS if d.exists() for p in d.iterdir() if p.is_dir() and (p / "SKILL.md").exists())
+    """Every ``<dir>/<name>/SKILL.md`` one level under the skill folders (the two repo folders and the built-in
+    extensions' folders), sorted by id (so new skills need no test change)."""
+    return sorted(p.name for d in ALL_SKILL_DIRS if d.exists() for p in d.iterdir() if p.is_dir() and (p / "SKILL.md").exists())
 
 
 BUILTIN = _discover_builtin()
@@ -156,8 +179,11 @@ def test_user_skills_and_builtin_packs_come_from_the_two_folders(sk: tuple) -> N
     _ob, cl = sk
     for sid, s in _skills(cl).items():
         parent = Path(s["skill_path"]).parent.parent
-        assert parent in (REPO_ROOT / "skills", REPO_ROOT / "factory" / "chat_features"), sid
+        assert parent in ALL_SKILL_DIRS, sid
     assert {Path(s["skill_path"]).parent.parent.name for s in _skills(cl).values()} == {"skills", "chat_features"}
+    ext = {sid for sid, s in _skills(cl).items() if Path(s["skill_path"]).parent.parent in EXTENSION_SKILL_DIRS}
+    assert ext == {p.name for d in EXTENSION_SKILL_DIRS for p in d.iterdir() if p.is_dir() and (p / "SKILL.md").exists()}
+    assert all(_skills(cl)[sid]["source"].startswith("extension:") for sid in ext)
     user = {sid for sid, s in _skills(cl).items() if Path(s["skill_path"]).parent.parent == REPO_ROOT / "skills"}
     assert user == {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir() and (p / "SKILL.md").exists()}
 

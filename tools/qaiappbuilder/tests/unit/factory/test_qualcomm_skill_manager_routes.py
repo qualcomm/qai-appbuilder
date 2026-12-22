@@ -210,7 +210,9 @@ def test_install_automatically_reloads_and_registers_dynamic_mcp(env) -> None:
     assert readme.status_code == 200 and readme.json()["readme"].startswith("# demo-board-mcp")
     assert env.pip.calls == []  # the wheel itself is unpacked directly
     assert not env.config_path.exists()  # contributed config is not persisted as user-owned
-    assert extension_skill_roots(env.container) == []
+    # Other built-in extensions (e.g. qualcomm-case-manager ships its own
+    # ``case-create`` skill) contribute roots; this extension must add none.
+    assert [r for r in extension_skill_roots(env.container) if r.source == f"extension:{NAME}"] == []
     assert _status(env)["skills"] == []  # wheel skills are discovered through MCP, not a scan
     assert not any((env.data_dir / "staging").iterdir())
 

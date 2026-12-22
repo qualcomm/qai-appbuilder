@@ -15,8 +15,12 @@ const source = readFileSync(
   "utf8",
 );
 // A standalone route-A module has no imports; execute it with the host API.
+// `import.meta` is a syntax error inside `new Function`, so the module's own
+// URL (used to locate its sibling `qraft-docs.json`) is substituted by a literal.
 const activate = new Function(
-  `${source.replace("export function activate", "function activate")}; return activate;`,
+  `${source
+    .replace("export function activate", "function activate")
+    .replaceAll("import.meta.url", JSON.stringify("http://localhost/ext/web/index.js"))}; return activate;`,
 )();
 
 function panel(preview: Record<string, unknown> = {}) {

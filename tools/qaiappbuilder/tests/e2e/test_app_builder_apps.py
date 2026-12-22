@@ -364,21 +364,29 @@ def test_logs_of_a_stopped_or_unknown_app_are_empty_not_an_error(apps: tuple, ne
         assert r.status_code == 200 and r.json() == {"app_id": name, "status": "stopped", "output": "", "truncated": False}
 
 
-def test_stop_reports_stopped_and_clears_the_manager_but_not_the_server(apps: tuple, new_app: Callable) -> None:
-    """KNOWN GAP (current behaviour, pinned) - APP-ISS-01: ``DELETE /run`` answers 200 ``stopped`` and the manager forgets the process,
-    but the uvicorn worker (the reloader's child) is still alive and still answers. The harness kills it afterwards."""
+def _port_answers(port: int) -> bool:
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def test_stop_reports_stopped_clears_the_manager_and_kills_the_whole_process_tree(apps: tuple, new_app: Callable) -> None:
+    """APP-ISS-01 is FIXED (9909b110 / 3b1c7077: the whole subtree is killed, not only the parent): ``DELETE /run`` answers 200
+    ``stopped``, the manager forgets the process and the uvicorn worker (the reloader's child) is gone too."""
     ob, cl, _root = apps
     new_app("e2e-stop")
     run = cl.post(f"{AB}/apps/e2e-stop/run", json={}).json()
     before = _procs_under(ob.data_dir)
+    assert before and _port_answers(run["port"]), "the app (and its worker) really were running before the stop"
     r = cl.delete(f"{AB}/apps/e2e-stop/run")
     assert r.status_code == 200 and r.json() == {"app_id": "e2e-stop", "status": "stopped", "port": None, "url": None, "pid": None, "process_id": None, "manual_command": None}
     assert cl.get(f"{AB}/apps/e2e-stop/logs").json()["status"] == "stopped"
     time.sleep(2.5)
     survivors = {p for p in before if psutil.pid_exists(p)}
-    assert survivors, "the server processes outlived the stop"
-    assert run["pid"] not in survivors, "the shell the manager launched is gone"
-    assert httpx.get(f"http://127.0.0.1:{run['port']}/health", timeout=3).status_code == 200
+    assert not survivors, f"the server processes outlived the stop: {survivors}"
+    assert not _procs_under(ob.data_dir), "nothing is left holding the data folder"
+    assert not _port_answers(run["port"]), "the server no longer answers"
 
 
 def test_stopping_an_app_that_is_not_running_is_a_409(apps: tuple, new_app: Callable) -> None:
@@ -498,29 +506,27 @@ def test_a_broken_app_folder_can_still_be_deleted(apps: tuple, new_app: Callable
     assert cl.delete(f"{AB}/apps/e2e-del-noyaml").status_code == 204 and not d2.exists()
 
 
-def test_delete_after_a_stop_fails_while_the_server_survives_and_works_once_it_is_gone(apps: tuple, new_app: Callable) -> None:
-    """KNOWN GAP (current behaviour, pinned) - APP-ISS-01: the stop leaves the server alive, so the folder is locked and the delete is a
-    503 ``WinError 32`` after about five seconds of retries. Once the survivors are killed the same delete succeeds."""
+def test_delete_after_a_stop_succeeds_because_nothing_holds_the_folder(apps: tuple, new_app: Callable) -> None:
+    """APP-ISS-01 is FIXED: the stop kills the worker too, so the folder is not locked and the delete is a plain 204."""
     ob, cl, _root = apps
     d = new_app("e2e-del-run")
-    cl.post(f"{AB}/apps/e2e-del-run/run", json={})
+    run = cl.post(f"{AB}/apps/e2e-del-run/run", json={}).json()
+    assert _procs_under(ob.data_dir), "the app was really running"
     cl.delete(f"{AB}/apps/e2e-del-run/run")
     time.sleep(2.0)
-    assert _procs_under(ob.data_dir), "survivors hold the folder"
-    t0 = time.monotonic()
-    r = cl.delete(f"{AB}/apps/e2e-del-run")
-    assert r.status_code == 503 and r.json()["code"] == "app_builder.delete_failed" and "WinError 32" in r.json()["message"]
-    assert time.monotonic() - t0 < 30 and d.exists(), "a few retries, then it gives up"
-    _kill(_procs_under(ob.data_dir))
-    time.sleep(1.0)
+    assert not _procs_under(ob.data_dir), "no survivors hold the folder"
+    assert not _port_answers(run["port"])
     assert cl.delete(f"{AB}/apps/e2e-del-run").status_code == 204 and not d.exists()
 
 
-def test_deleting_a_running_app_does_not_stop_it_either(apps: tuple, new_app: Callable) -> None:
+def test_deleting_a_running_app_stops_it_and_removes_the_folder(apps: tuple, new_app: Callable) -> None:
     ob, cl, _root = apps
     d = new_app("e2e-del-live")
     run = cl.post(f"{AB}/apps/e2e-del-live/run", json={}).json()
+    assert _port_answers(run["port"]), "the app was really running"
     r = cl.delete(f"{AB}/apps/e2e-del-live")
-    assert r.status_code == 503 and d.exists()
-    assert cl.get(f"{AB}/apps/e2e-del-live/logs").json()["status"] == "stopped", "the manager already dropped it"
-    assert httpx.get(f"http://127.0.0.1:{run['port']}/health", timeout=3).status_code == 200, "and the server is still up"
+    assert r.status_code == 204 and not d.exists()
+    assert cl.get(f"{AB}/apps/e2e-del-live/logs").json()["status"] == "stopped", "the manager dropped it"
+    time.sleep(1.0)
+    assert not _port_answers(run["port"]), "and the server is down"
+    assert not _procs_under(ob.data_dir)

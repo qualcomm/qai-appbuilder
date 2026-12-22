@@ -96,7 +96,10 @@ def test_upload_rejects_external_data_symlink_escape_before_external_load_or_cli
     onnx.save_model(helper.make_model(graph), model_path)
     outside_data = tmp_path / "outside.bin"
     outside_data.write_bytes(b"weights")
-    (data_root / "weights.bin").symlink_to(outside_data)
+    try:
+        (data_root / "weights.bin").symlink_to(outside_data)
+    except OSError as exc:  # Windows without Developer Mode / admin (WinError 1314)
+        pytest.skip(f"cannot create symlinks here: {exc}")
 
     real_load = onnx.load
     calls = {"metadata": 0, "external": 0, "runner": 0}

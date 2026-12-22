@@ -55,7 +55,9 @@ NOPE = "C:\\e2e-nope\\never-run.exe"
 GATE_OFF = "mcp disabled (chat_mcp_enabled=false)"
 # ``max_result_chars`` was appended (additive; per-server cap on one tool result shown to the model).
 STATUS_KEYS = {"name", "transport", "command", "args", "env", "cwd", "url", "headers", "timeout_s", "max_result_chars", "connected",
-               "tool_count", "tool_names", "resource_count", "prompt_count", "enabled", "error"}
+               "tool_count", "tool_names", "resource_count", "prompt_count", "enabled", "error",
+               # added by the user-extension framework (4ff1c9f0): who owns the server, and whether it is editable
+               "source", "read_only"}
 
 
 def _cred_targets() -> frozenset[str]:
@@ -129,6 +131,7 @@ def test_adding_a_stdio_server_returns_its_status_row(mcp: tuple, servers: Calla
     assert (row["connected"], row["tool_count"], row["tool_names"], row["enabled"], row["error"]) == (False, 0, [], True, GATE_OFF)
     assert (row["url"], row["headers"], row["resource_count"], row["prompt_count"]) == (None, {}, 0, 0)
     assert row["max_result_chars"] is None  # unset by default -> the normal per-model result budget applies
+    assert (row["source"], row["read_only"]) == ("", False)  # added by the user, so editable
 
 
 def test_max_result_chars_is_stored_kept_across_a_resave_and_clearable(mcp: tuple, servers: Callable) -> None:

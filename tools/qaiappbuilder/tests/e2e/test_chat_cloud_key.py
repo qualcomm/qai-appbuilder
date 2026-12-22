@@ -116,6 +116,10 @@ def test_a_5xx_is_retried_with_progress_frames_then_reported(cloud_key: httpx.Cl
 
 # --------------------------------------------------------------------------
 # sampling parameters reach a cloud model
+#
+# Product decision (183887a0): temperature / top_p are NEVER sent to a cloud model
+# (CLOUD_UNSENT_SAMPLING_KEYS), whatever the query, tool_params or family default
+# says; the service's own defaults apply. max_tokens is still forwarded.
 # --------------------------------------------------------------------------
 
 
@@ -123,25 +127,25 @@ def _sampling(req) -> dict:
     return {k: req.body.get(k) for k in ("temperature", "top_p", "max_tokens")}
 
 
-def test_with_no_override_the_cloud_request_carries_the_default_temperature_only(cloud_key: httpx.Client, llm: StandInLLM) -> None:
+def test_with_no_override_the_cloud_request_carries_no_sampling_parameters(cloud_key: httpx.Client, llm: StandInLLM) -> None:
     llm.clear()
     run_turn(cloud_key, _conv(cloud_key), "t-s0", "[echo] hi")
-    assert _sampling(llm.chat_requests()[0]) == {"temperature": 0.7, "top_p": None, "max_tokens": None}
+    assert _sampling(llm.chat_requests()[0]) == {"temperature": None, "top_p": None, "max_tokens": None}
 
 
-def test_the_sampling_query_parameters_are_forwarded_to_a_cloud_model(cloud_key: httpx.Client, llm: StandInLLM) -> None:
+def test_temperature_and_top_p_query_parameters_are_not_forwarded_to_a_cloud_model_but_max_tokens_is(cloud_key: httpx.Client, llm: StandInLLM) -> None:
     llm.clear()
     run_turn(cloud_key, _conv(cloud_key), "t-s1", "[echo] hi", temperature=0.3, top_p=0.8, max_tokens=77)
-    assert _sampling(llm.chat_requests()[0]) == {"temperature": 0.3, "top_p": 0.8, "max_tokens": 77}
+    assert _sampling(llm.chat_requests()[0]) == {"temperature": None, "top_p": None, "max_tokens": 77}
 
 
-def test_tool_params_may_carry_sampling_too_and_the_explicit_query_wins(cloud_key: httpx.Client, llm: StandInLLM) -> None:
+def test_tool_params_and_query_sampling_are_both_dropped_for_a_cloud_model(cloud_key: httpx.Client, llm: StandInLLM) -> None:
     llm.clear()
     run_turn(cloud_key, _conv(cloud_key), "t-s2", "[echo] hi", tool_params=json.dumps({"temperature": 0.4, "top_p": 0.5}))
-    assert _sampling(llm.chat_requests()[0]) == {"temperature": 0.4, "top_p": 0.5, "max_tokens": None}
+    assert _sampling(llm.chat_requests()[0]) == {"temperature": None, "top_p": None, "max_tokens": None}
     llm.clear()
     run_turn(cloud_key, _conv(cloud_key), "t-s3", "[echo] hi", tool_params=json.dumps({"temperature": 0.4}), temperature=0.9)
-    assert _sampling(llm.chat_requests()[0])["temperature"] == 0.9
+    assert _sampling(llm.chat_requests()[0])["temperature"] is None
 
 
 def test_max_tokens_zero_means_no_limit_and_is_not_sent(cloud_key: httpx.Client, llm: StandInLLM) -> None:
@@ -153,4 +157,4 @@ def test_max_tokens_zero_means_no_limit_and_is_not_sent(cloud_key: httpx.Client,
 def test_a_malformed_tool_params_is_ignored_not_fatal(cloud_key: httpx.Client, llm: StandInLLM) -> None:
     llm.clear()
     t = run_turn(cloud_key, _conv(cloud_key), "t-s5", "[echo] hi", tool_params="{not json")
-    assert t.text == "ECHO: hi" and _sampling(llm.chat_requests()[0])["temperature"] == 0.7
+    assert t.text == "ECHO: hi" and _sampling(llm.chat_requests()[0])["temperature"] is None

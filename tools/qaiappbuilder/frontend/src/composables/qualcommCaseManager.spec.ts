@@ -135,7 +135,7 @@ describe("qualcomm-case-manager panel", () => {
     expect(saved?.[1]?.body.fields.CustomerProjectId).toBe("P1");
   });
 
-  it("explains the tracking number on hover and marks it required", async () => {
+  it("explains the tracking number on hover and marks it optional", async () => {
     const { panels } = load();
     const w = mount(panels.submit);
     await flushPromises();
@@ -143,11 +143,13 @@ describe("qualcomm-case-manager panel", () => {
     await flushPromises();
     const hint = w.get('[data-testid="case-hint-CustomerTrackingNumber"]');
     expect(hint.attributes("aria-label")).toContain("issue-tracking system");
-    expect(w.text()).toContain("Customer tracking number *");
+    expect(w.text()).toContain("Customer tracking number");
+    expect(w.text()).not.toContain("Customer tracking number *");
   });
 
   describe("the customer tracking number", () => {
-    // 8 Dec 2026, 14:05:09.007 local time (the milliseconds are zero-padded)
+    // The number is optional and never made up on the client: a new draft starts empty
+    // (placeholder "None"), and an empty value is sent as "None" by the server.
     const NOW = new Date(2026, 11, 8, 14, 5, 9, 7);
     const field = (w: any) => w.get('[data-testid="case-f-CustomerTrackingNumber"]').element as HTMLInputElement;
 
@@ -163,9 +165,10 @@ describe("qualcomm-case-manager panel", () => {
     }
     afterEach(() => vi.useRealTimers());
 
-    it("a new case draft starts with <user name>_<yyyymmddhhmmssfff>", async () => {
+    it("a new case draft starts empty, with a None placeholder", async () => {
       const { w } = await openNew();
-      expect(field(w).value).toBe("svc-account_20261208140509007");
+      expect(field(w).value).toBe("");
+      expect(field(w).placeholder).toBe("None");
     });
 
     // The explanation sits behind the small (i) next to the label, not as a block of text under it.
@@ -174,8 +177,8 @@ describe("qualcomm-case-manager panel", () => {
       const hint = w.get('[data-testid="case-hint-CustomerTrackingNumber"]').attributes("aria-label") ?? "";
       expect(hint).toContain("issue-tracking system");
       expect(hint).toContain("follow the Qualcomm case");
-      expect(hint).toContain("user name_yyyymmddhhmmssfff");
-      expect(hint).toContain("replace it");
+      expect(hint).toContain("Optional: leave it empty and None is sent");
+      expect(hint).toContain("enter it");
       expect(w.find('[data-testid="case-tracking-note"]').exists()).toBe(false);
       expect(w.text()).not.toContain("issue-tracking system"); // only on hover, never printed
     });
@@ -184,7 +187,7 @@ describe("qualcomm-case-manager panel", () => {
       const { w } = await openNew({ locale: "zh-CN" });
       const hint = w.get('[data-testid="case-hint-CustomerTrackingNumber"]').attributes("aria-label") ?? "";
       expect(hint).toBe(
-        "客户跟踪号是客户内部问题跟踪系统里的编号，可以用来跟踪高通的 case。默认自动填入“用户名_年月日时分秒毫秒”；如果你有真实的内部编号，请改成真实值。",
+        "客户跟踪号是客户内部问题跟踪系统里的编号，可以用来跟踪高通的 case。选填；没有就留空，发送时自动填 None。如果你有真实的内部编号，请填真实值。",
       );
     });
 
@@ -200,6 +203,11 @@ describe("qualcomm-case-manager panel", () => {
       expect(field(w).value).toBe("");
     });
 
+    it("stays empty even when an account is saved", async () => {
+      const { w } = await openNew({ username: "svc-account" });
+      expect(field(w).value).toBe("");
+    });
+
     it("a draft that already has a number keeps it", async () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(NOW);
@@ -212,7 +220,7 @@ describe("qualcomm-case-manager panel", () => {
       expect(field(w).value).toBe("JIRA-42");
     });
 
-    it("a draft made into a new template gets a fresh number, not the old case's", async () => {
+    it("a draft made into a new template does not inherit the old case's number", async () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(NOW);
       const full = {
@@ -228,7 +236,7 @@ describe("qualcomm-case-manager panel", () => {
       await flushPromises();
       await w.get('[data-testid="case-template"]').trigger("click");
       await flushPromises();
-      expect(field(w).value).toBe("svc-account_20261208140509007");
+      expect(field(w).value).toBe("");
     });
 
     it("an update-an-existing-case draft has no tracking number field at all", async () => {
