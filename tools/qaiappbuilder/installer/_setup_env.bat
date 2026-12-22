@@ -25,6 +25,7 @@ REM "Cannot find an overload for ExtractToDirectory". Unset, 5.1 rebuilds its ow
 set "PSModulePath="
 REM Run state set by :uv_retry; never inherited from the caller's environment.
 set "UR_BUILD_FAILED="
+set "UR_ACCESS_DENIED="
 REM This script lives in <root>\installer\ ; the project root is its parent directory.
 for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI\"
 cd /d "%ROOT_DIR%"
@@ -229,6 +230,32 @@ set "PATH=%ROOT_DIR%data\bin\uv;%PATH%"
 "%UV_EXE%" --version
 if errorlevel 1 goto :fail_uv
 call :tick "2b uv (download+unpack, or reuse)"
+
+REM uv writes a cache (<cache>\.lock) and the managed Pythons into per-user shared folders (%LOCALAPPDATA%\uv,
+REM %APPDATA%\uv). When one is not writable (created by another account / an elevated run, locked down by policy)
+REM uv fails with "Could not acquire lock ... (os error 5)". Try a temp file there first; on failure switch to private
+REM folders under data\uv (this install is per user, so a private cache is the more robust choice).
+set "_UVC="
+for /f "usebackq delims=" %%D in (`"%UV_EXE%" cache dir 2^>nul`) do if not defined _UVC set "_UVC=%%D"
+if defined _UVC (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup\check_dir_writable.ps1" -Path "%_UVC%"
+    if errorlevel 1 (
+        set "UV_CACHE_DIR=%ROOT_DIR%data\uv\cache"
+        echo [WARN] uv cache folder "%_UVC%" is not writable ^(Access denied / os error 5^).
+        echo [WARN] using a private uv cache instead: %ROOT_DIR%data\uv\cache
+    )
+)
+set "_UVP="
+for /f "usebackq delims=" %%D in (`"%UV_EXE%" python dir 2^>nul`) do if not defined _UVP set "_UVP=%%D"
+if defined _UVP (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup\check_dir_writable.ps1" -Path "%_UVP%"
+    if errorlevel 1 (
+        set "UV_PYTHON_INSTALL_DIR=%ROOT_DIR%data\uv\python"
+        echo [WARN] uv Python folder "%_UVP%" is not writable ^(Access denied / os error 5^).
+        echo [WARN] installing Python into a private folder instead: %ROOT_DIR%data\uv\python
+    )
+)
+call :tick "2c uv cache / python folder check"
 
 REM ===========================================================================
 REM  Step 3: Python 3.13 + venv
@@ -443,14 +470,17 @@ echo [ERROR] Could not obtain uv. If github.com is blocked try:  _setup_env.bat 
 goto :fail
 :fail_python
 echo [ERROR] uv could not install %PY_SPEC% ^(see the uv message above^).
+call :hint_access
 echo [ERROR] If it is a download error: check the network, then try --mirror cn / --mirror official, or --proxy http://host:port
 goto :fail
 :fail_venv
 echo [ERROR] Could not create the Python virtual environment ^(see the uv message above^).
+call :hint_access
 echo [ERROR] If it is a download error ^(HTTP 403 / 404 / timeout^): check the network, then try --mirror cn / --mirror official, or --proxy http://host:port
 echo [ERROR] Re-running _setup_env.bat is safe: it only fetches what is missing.
 goto :fail
 :fail_install
+call :hint_access
 if defined UR_BUILD_FAILED (
     echo [ERROR] dependency install failed: a package has no prebuilt wheel for this platform. Report it with the log.
     goto :fail
@@ -463,6 +493,17 @@ goto :fail
 :fail_builder
 echo [ERROR] model-builder environment ^(--builder^) failed - see the lines above. Re-run is safe ^(downloads resume^).
 goto :fail
+:hint_access
+REM Printed when the uv error text of the last :uv_retry looked like a permission / lock problem (not a network one).
+if not "%UR_ACCESS_DENIED%"=="1" exit /b 0
+echo [ERROR] uv reported "Access denied" / "os error 5" / "Could not acquire lock": a folder uv needs is not writable.
+echo [ERROR]   This is a permission problem, not a network one - another mirror or proxy will not help. Check:
+echo [ERROR]   1. %%LOCALAPPDATA%%\uv\cache and %%APPDATA%%\uv\python: owned by this user? Created by an admin / another
+echo [ERROR]      account? Delete or rename the folder, or take ownership ^(icacls "folder" /grant %%USERNAME%%:F /T^).
+echo [ERROR]   2. Security software / Controlled Folder Access blocking writes: allow cmd.exe, powershell.exe and uv.exe.
+echo [ERROR]   3. Or point uv to a writable place and re-run:  set UV_CACHE_DIR=D:\uv\cache ^& set UV_PYTHON_INSTALL_DIR=D:\uv\python
+echo [ERROR]   Setup normally switches to data\uv\ by itself ^(step 2c^) when the default folders are not writable. Re-running is safe.
+exit /b 0
 :fail
 call :tick "(failed step, time until error)"
 call :timing_summary "FAILED"
@@ -554,7 +595,10 @@ call :fmt %_MAXD%
 echo  slowest: %_FMT%  %_MAXL%
 :ts_nomax
 if not exist "data\logs" mkdir "data\logs"
->>"data\logs\setup_env_timing.log" echo === %DATE% %TIME%  arch=%HOST_ARCH%  profile=%QAI_NET_PROFILE%  result=%~1  total_cs=%_TOTAL_CS%
+REM %DATE% is localized (Chinese Windows: non-ASCII text that the OEM code page turns into ????): use an ISO stamp.
+set "_STAMP=%DATE% %TIME%"
+for /f "usebackq delims=" %%T in (`powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'" 2^>nul`) do set "_STAMP=%%T"
+>>"data\logs\setup_env_timing.log" echo === %_STAMP%  arch=%HOST_ARCH%  profile=%QAI_NET_PROFILE%  result=%~1  total_cs=%_TOTAL_CS%
 >>"data\logs\setup_env_timing.log" type "%TIMING_FILE%"
 exit /b 0
 
@@ -648,6 +692,12 @@ if not errorlevel 1 (
     echo [ERROR] %_UR_LABEL%: a package had to be compiled from source ^(no prebuilt wheel for this platform^).
     echo [ERROR]   This is a packaging problem, not a network one: retrying or another mirror will not help.
     set "UR_BUILD_FAILED=1"
+    goto :uv_retry_nonnet
+)
+findstr /i /c:"os error 5" /c:"Access is denied" /c:"Could not acquire lock" /c:"Permission denied" /c:"os error 13" "%_UR_ERR%" >nul 2>&1
+if not errorlevel 1 (
+    echo [ERROR] %_UR_LABEL%: access denied / lock problem on a uv folder - a permission error, not a network one: not retrying.
+    set "UR_ACCESS_DENIED=1"
     goto :uv_retry_nonnet
 )
 findstr /i /c:"403 Forbidden" /c:"404 Not Found" /c:"status client error" /c:"status server error" /c:"timed out" /c:"tcp connect error" /c:"error sending request" /c:"dns error" /c:"connection reset" /c:"connection closed" /c:"Failed to fetch" /c:"Failed to download" /c:"certificate" "%_UR_ERR%" >nul 2>&1

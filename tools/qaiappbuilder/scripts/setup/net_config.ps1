@@ -114,6 +114,13 @@ function Write-Log([string]$Text) {
     if (-not $script:LogOk) { return }
     try { [IO.File]::AppendAllText($LogFile, $Text + "`r`n", (New-Object Text.UTF8Encoding($false))) } catch { }
 }
+# Console text only: setup output is redirected to a file by cmd, which writes it through the OEM code page, so every
+# localized (e.g. Chinese) character became a literal '?' ("WebException: ????") and the diagnosis was lost.
+# Non-ASCII characters are escaped as \uXXXX instead (the UTF-8 log file keeps the original text).
+function ConvertTo-AsciiSafe([string]$s) {
+    if (-not $s) { return $s }
+    [regex]::Replace($s, '[^\x00-\x7F]', { param($m) '\u{0:X4}' -f [int][char]$m.Value })
+}
 function Hide-Secret([string]$s) { if ($s) { $s -replace '://[^/@\s]+@', '://***@' } else { $s } }
 
 # ---- proxy resolution ------------------------------------------------------
@@ -467,7 +474,7 @@ if ($ProbeAll) {
         $o = $res["$($it[0])|official"]; $c = $res["$($it[0])|cn"]
         $fmt = { param($x) if (-not $x) { '-' } elseif ($x.ok) { $s = "OK $($x.ms) ms"; if ($x.mirror) { $s += " via $($x.mirror)" }; $s } else { $t = "FAIL ($($x.note)"; if ($x.tries -gt 1) { $t += " x$($x.tries)" }; $t + ')' } }
         Write-Host ('  {0,-36} {1,-26} {2}' -f $it[1], (& $fmt $o), (& $fmt $c))
-        foreach ($p in @(@('official', $o), @('cn', $c))) { if ($p[1] -and -not $p[1].ok -and $p[1].detail) { Write-Host ('      {0} {1}: {2}' -f $it[0], $p[0], $p[1].detail) } }
+        foreach ($p in @(@('official', $o), @('cn', $c))) { if ($p[1] -and -not $p[1].ok -and $p[1].detail) { Write-Host ('      {0} {1}: {2}' -f $it[0], $p[0], (ConvertTo-AsciiSafe $p[1].detail)) } }
         $outItems += [ordered]@{ id = $it[0]; name = $it[1]; need = $it[2]; official = $o; cn = $c }
     }
 
@@ -526,7 +533,7 @@ function Show-Probes($list) {
     foreach ($e in $list) {
         $x = $r[$e[0]]; $results[$e[0]] = $x
         Write-Host ("  {0} {1,-40} {2,6} ms  {3}" -f $(if ($x.ok) { '[ OK ]' } else { '[FAIL]' }), $e[0], $x.ms, $x.note)
-        if (-not $x.ok -and $x.detail) { Write-Host ('         ' + $x.detail) }
+        if (-not $x.ok -and $x.detail) { Write-Host ('         ' + (ConvertTo-AsciiSafe $x.detail)) }
     }
 }
 
@@ -560,7 +567,11 @@ if (-not $NoProbe) {
 # PyPI is clearly slower: > 300 ms AND more than 2x the mirror's latency. Same rule as the GUI's
 # Get-NetRecommend (setup GUI, removed), so the command line and the window pick the same profile.
 # Latency here is the HEAD round trip, not download bandwidth.
-function Select-AutoProfile([bool]$OfficialOk, $OfficialMs, $CnOk, $CnMs) {
+# $GithubOk: github.com serves files. The official profile downloads Python itself (python-build-standalone) from
+# GitHub, so an unreachable github.com makes 'official' unusable even when PyPI answers: prefer the cn mirror then
+# (Python from npmmirror, GitHub assets through a proxy).
+function Select-AutoProfile([bool]$OfficialOk, $OfficialMs, $CnOk, $CnMs, [bool]$GithubOk = $true) {
+    if ($OfficialOk -and -not $GithubOk -and $CnOk) { return @{ profile = 'cn'; why = 'github.com is unreachable (Python is downloaded from GitHub in the official profile) but the cn mirror is reachable' } }
     if ($OfficialOk) {
         if ($CnOk -and $OfficialMs -gt 300 -and $OfficialMs -gt 2 * $CnMs) { return @{ profile = 'cn'; why = "official PyPI is slow ($OfficialMs ms) vs the cn mirror ($CnMs ms)" } }
         return @{ profile = 'official'; why = 'official sources reachable' }
@@ -602,7 +613,9 @@ if ($Mirror -eq 'auto') {
         $offMs = 0; $cnMs = 0
         if ($results.ContainsKey('pypi.org (PyPI)')) { $offMs = [long]$results['pypi.org (PyPI)'].ms }
         if ($cnR) { $cnMs = [long]$cnR.ms }
-        $pick = Select-AutoProfile $pypiOk $offMs ([bool]($cnR -and $cnR.ok)) $cnMs
+        $ghR = if ($results.ContainsKey('github.com (uv/releases)')) { $results['github.com (uv/releases)'] } else { $null }
+        $ghOk = if ($ghR) { [bool]$ghR.ok } else { $true }
+        $pick = Select-AutoProfile $pypiOk $offMs ([bool]($cnR -and $cnR.ok)) $cnMs $ghOk
         # Both reachable and latency alone did not pick cn: decide by measured download speed (one after the
         # other, so the two do not share the link). cn only when clearly faster (> 1.5x), official otherwise.
         if ($pypiOk -and $cnR -and $cnR.ok -and $pick.profile -eq 'official' -and $results.ContainsKey('pypi.org (PyPI)')) {
@@ -620,7 +633,7 @@ if ($Mirror -eq 'auto') {
         # Always record the numbers behind the decision, so the log shows why the other profile was not picked.
         $offTxt = if (-not $results.ContainsKey('pypi.org (PyPI)')) { 'not probed' } elseif ($pypiOk) { "$offMs ms" } else { 'unreachable' }
         $cnTxt  = if (-not $cnR) { 'not probed' } elseif ($cnR.ok) { "$cnMs ms" } else { 'unreachable' }
-        $detail = "official: $offTxt, cn mirror: $cnTxt; cn is chosen when official is unreachable, > 300 ms and > 2x slower, or downloads > 1.5x slower"
+        $detail = "official: $offTxt, cn mirror: $cnTxt; github.com: $(if (-not $ghR) { 'not probed' } elseif ($ghR.ok) { 'ok' } else { 'unreachable' }); cn is chosen when official or github.com is unreachable, official is > 300 ms and > 2x slower, or downloads > 1.5x slower"
         Write-Host "[NET] auto: $($pick.why) -> $profile"
         Write-Host "[NET]   ($detail)"
         Write-Log "AUTO: $profile - $($pick.why) [$detail]"
