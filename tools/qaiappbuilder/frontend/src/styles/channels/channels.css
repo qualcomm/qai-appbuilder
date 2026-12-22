@@ -463,6 +463,38 @@ ol.channel-info-notice {
   user-select: none;
 }
 .conv-group-header:not(:first-child) { margin-top: var(--space-1); }
+/* A time bucket whose header folds / unfolds the group (sidebar "Recent Chats"). */
+.conv-group-header--foldable {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color var(--transition);
+}
+.conv-group-header--foldable:hover { color: var(--text-secondary); }
+.conv-group-header--foldable:focus-visible {
+  outline: 1px solid var(--accent, var(--border));
+  outline-offset: -1px;
+  border-radius: var(--radius-sm);
+}
+.conv-group-chevron {
+  display: inline-block;
+  width: 10px;
+  transition: transform var(--transition);
+}
+.conv-group-chevron.is-open { transform: rotate(90deg); }
+.conv-group-title { flex: 1; min-width: 0; }
+.conv-group-count {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  opacity: 0.75;
+  text-transform: none;
+}
 .conv-more-btn {
   display: block;
   width: calc(100% - 24px);

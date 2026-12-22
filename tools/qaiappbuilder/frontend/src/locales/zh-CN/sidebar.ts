@@ -17,11 +17,13 @@
 // =============================================================================
 
 const sidebar = {
+  collapseGroup: "折叠此分组",
   collapseSidebar: "折叠侧栏",
   convMoreActions: "更多操作",
   darkTheme: "切换到亮色主题",
   deleteConversation: "删除",
   earlier: "更早",
+  expandGroup: "展开此分组",
   expandSidebar: "展开侧栏",
   favoriteConversation: "收藏",
   forkConversation: "分叉",

@@ -17,11 +17,13 @@
 // =============================================================================
 
 const sidebar = {
+  collapseGroup: "Fold this group",
   collapseSidebar: "Collapse sidebar",
   convMoreActions: "More actions",
   darkTheme: "Switch to light theme",
   deleteConversation: "Delete",
   earlier: "Earlier",
+  expandGroup: "Show this group",
   expandSidebar: "Expand sidebar",
   favoriteConversation: "Favorite",
   forkConversation: "Fork",

@@ -12,6 +12,9 @@
  *   • today / yesterday / thisWeek (7d) / thisMonth (30d) / earlier
  *   • each bucket caps at 5 items by default with an "expanded" flag the
  *     UI flips when the user clicks "{n} more" / "Collapse".
+ *   • optionally (`collapsible`), a whole bucket can be folded to just its
+ *     header; by default only "today" is open. The user's own open / fold
+ *     choices are remembered in localStorage. Off for other callers.
  *
  * The composable is purely state + computed: no `watch`, no lifecycle
  * hooks, no module-level mutables. Safe to call inside any setup
@@ -36,6 +39,39 @@ export interface HistoryGroup {
   items: ConversationSummary[];
   total: number;
   expanded: boolean;
+  /** The whole group is folded to its header (`items` is empty). Always false unless `collapsible` is on. */
+  collapsed: boolean;
+  /** The header can be clicked to fold / unfold the group (false for "pinned", and for callers without `collapsible`). */
+  foldable: boolean;
+}
+
+/** localStorage key for the user's own fold / unfold choices (`{ [groupKey]: collapsed }`). */
+export const GROUP_FOLD_STORAGE_KEY = "qai.sidebar.historyGroups.v1";
+
+/** Groups that are open until the user folds them. Every other time bucket starts folded. */
+const OPEN_BY_DEFAULT: ReadonlySet<HistoryGroupKey> = new Set<HistoryGroupKey>(["today"]);
+
+function loadFoldChoices(): Record<string, boolean> {
+  try {
+    const raw = globalThis.localStorage?.getItem(GROUP_FOLD_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "boolean") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveFoldChoices(choices: Record<string, boolean>): void {
+  try {
+    globalThis.localStorage?.setItem(GROUP_FOLD_STORAGE_KEY, JSON.stringify(choices));
+  } catch {
+    // Storage full / blocked: the choice still applies for this session.
+  }
 }
 
 // The pinned group is rendered ABOVE the time buckets and is intentionally
@@ -83,6 +119,8 @@ function groupKeyFor(iso: string): HistoryGroupKey {
 export interface UseConversationGroupingReturn {
   groupedConversations: ComputedRef<HistoryGroup[]>;
   toggleGroupExpanded: (key: HistoryGroupKey, value: boolean) => void;
+  /** Fold (`true`) or unfold (`false`) a whole group; remembered. No-op unless `collapsible` is on. */
+  setGroupCollapsed: (key: HistoryGroupKey, collapsed: boolean) => void;
 }
 
 export function useConversationGrouping(
@@ -103,12 +141,29 @@ export function useConversationGrouping(
      * for any other caller).
      */
     freeze?: Ref<boolean>;
+    /**
+     * Let the user fold a whole time bucket down to its header. Only "today"
+     * starts open; the rest start folded until the user opens them (and the
+     * choice is remembered). "pinned" is never folded. Optional: when omitted
+     * every group is always shown, as before.
+     */
+    collapsible?: boolean;
   } = {},
 ): UseConversationGroupingReturn {
   const { t } = useI18n();
 
   // Per-group expand flag (V1 useChat.js:288). Keys are HistoryGroupKey.
   const convGroupExpanded = ref<Record<string, boolean>>({});
+
+  // Per-group fold flag chosen by the user (true = folded). A group without an
+  // entry follows the default (only "today" is open).
+  const collapsible = options.collapsible === true;
+  const foldChoices = ref<Record<string, boolean>>(collapsible ? loadFoldChoices() : {});
+
+  function isCollapsed(key: HistoryGroupKey): boolean {
+    if (!collapsible || key === "pinned") return false;
+    return foldChoices.value[key] ?? !OPEN_BY_DEFAULT.has(key);
+  }
 
   // Last live result, captured on every live recompute. While `freeze` is
   // true the computed returns this frozen snapshot instead of re-sorting.
@@ -145,6 +200,8 @@ export function useConversationGrouping(
         items: pinnedItems,
         total: pinnedItems.length,
         expanded: true,
+        collapsed: false,
+        foldable: false,
       });
     }
     for (const key of CONV_GROUP_ORDER) {
@@ -154,13 +211,16 @@ export function useConversationGrouping(
         .slice()
         .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
       const expanded = convGroupExpanded.value[key] === true;
+      const collapsed = isCollapsed(key);
       groups.push({
         key,
         // i18n key mirrors V1 SidebarPanel.js:112 (`time.<bucket>`).
         label: t(`time.${key}`),
-        items: expanded ? all : all.slice(0, CONV_GROUP_CAP),
+        items: collapsed ? [] : expanded ? all : all.slice(0, CONV_GROUP_CAP),
         total: all.length,
         expanded,
+        collapsed,
+        foldable: collapsible,
       });
     }
     return groups;
@@ -183,8 +243,15 @@ export function useConversationGrouping(
     convGroupExpanded.value = { ...convGroupExpanded.value, [key]: value };
   }
 
+  function setGroupCollapsed(key: HistoryGroupKey, collapsed: boolean): void {
+    if (!collapsible || key === "pinned") return;
+    foldChoices.value = { ...foldChoices.value, [key]: collapsed };
+    saveFoldChoices(foldChoices.value);
+  }
+
   return {
     groupedConversations,
     toggleGroupExpanded,
+    setGroupCollapsed,
   };
 }

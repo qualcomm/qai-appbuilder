@@ -237,10 +237,12 @@ const convDialogOpen = computed(
 // type, constants, computed and toggle stay in one cohesive file.
 // `freeze: convDialogOpen` keeps the list ordering stable while a dialog is
 // open (bug1).
-const { groupedConversations, toggleGroupExpanded } = useConversationGrouping(
-  conversations,
-  { freeze: convDialogOpen },
-);
+// `collapsible`: each time bucket folds to its header; only "today" starts open.
+const { groupedConversations, toggleGroupExpanded, setGroupCollapsed } =
+  useConversationGrouping(conversations, {
+    freeze: convDialogOpen,
+    collapsible: true,
+  });
 
 /** Rounds for a conversation — prefer backend round_count (user turns),
  *  fall back to message_count when absent. (V1 SidebarPanel uses
@@ -1114,7 +1116,28 @@ const { fontSizePopoverOpen, fontSizeWrapEl, toggleFontSizePopover } =
             :key="group.key"
           >
             <!-- V1 line 112 — per-bucket header (TODAY / YESTERDAY / …). -->
-            <div class="conv-group-header">
+            <button
+              v-if="group.foldable"
+              type="button"
+              class="conv-group-header conv-group-header--foldable"
+              :aria-expanded="!group.collapsed"
+              :title="group.collapsed ? t('sidebar.expandGroup') : t('sidebar.collapseGroup')"
+              data-testid="conv-group-toggle"
+              :data-group="group.key"
+              @click="setGroupCollapsed(group.key, !group.collapsed)"
+            >
+              <span
+                class="conv-group-chevron"
+                :class="{ 'is-open': !group.collapsed }"
+                aria-hidden="true"
+              >▸</span>
+              <span class="conv-group-title">{{ group.label }}</span>
+              <span class="conv-group-count">{{ group.total }}</span>
+            </button>
+            <div
+              v-else
+              class="conv-group-header"
+            >
               {{ group.label }}
             </div>
             <template
@@ -1394,7 +1417,7 @@ const { fontSizePopoverOpen, fontSizeWrapEl, toggleFontSizePopover } =
             </template>
             <!-- V1 line 159-172 — per-bucket cap toggle. -->
             <button
-              v-if="group.total > CONV_GROUP_CAP && !group.expanded"
+              v-if="!group.collapsed && group.total > CONV_GROUP_CAP && !group.expanded"
               type="button"
               class="conv-more-btn"
               @click="toggleGroupExpanded(group.key, true)"
@@ -1402,7 +1425,7 @@ const { fontSizePopoverOpen, fontSizeWrapEl, toggleFontSizePopover } =
               {{ t('sidebar.moreItems', { n: group.total - CONV_GROUP_CAP }) }}
             </button>
             <button
-              v-if="group.expanded"
+              v-if="!group.collapsed && group.expanded"
               type="button"
               class="conv-more-btn"
               @click="toggleGroupExpanded(group.key, false)"
