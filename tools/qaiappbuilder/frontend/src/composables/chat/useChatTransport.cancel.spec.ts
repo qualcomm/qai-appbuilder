@@ -35,9 +35,6 @@ vi.mock("./useChatWebSocket", () => ({ useChatWebSocket: vi.fn() }));
 vi.mock("./useActiveChatRunAttach", () => ({ attachActiveChatRun: vi.fn() }));
 vi.mock("@/stores/conversations", () => ({ useConversationsStore: () => ({}) }));
 vi.mock("@/stores/ui", () => ({ useUiStore: () => ({ locale: "en" }) }));
-vi.mock("@/composables/useForgeConfig", () => ({
-  gomasterMode: { value: "external" },
-}));
 vi.mock("@/composables/useExtensionModes", () => ({
   activeExtensionsFor: () => [],
 }));

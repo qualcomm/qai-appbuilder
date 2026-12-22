@@ -26,7 +26,6 @@ from .aria2c_rpc_download_engine import (
 )
 from .file_system_blob_store import FileSystemBlobStore
 from .http_provider_probe import HttpProviderProbe
-from .http_qgenie_quota import HttpQGenieQuota
 from .http_release_manifest_fetcher import HttpReleaseManifestFetcher
 
 __all__ = [
@@ -36,7 +35,6 @@ __all__ = [
     "DaemonSpawnerLike",
     "FileSystemBlobStore",
     "HttpProviderProbe",
-    "HttpQGenieQuota",
     "HttpReleaseManifestFetcher",
     "ProcessRunnerLike",
     "RpcClientLike",

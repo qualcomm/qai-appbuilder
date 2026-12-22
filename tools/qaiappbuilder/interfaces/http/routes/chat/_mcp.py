@@ -67,9 +67,8 @@ def _relaxed_ssl_context(*, verify: bool):
 
     * ``verify=True``  → default context: ``check_hostname=True`` +
       ``verify_mode=CERT_REQUIRED`` (strict RFC 8446 / hostname check).
-    * ``verify=False`` → hostname check off + ``CERT_NONE`` — kept for the
-      internal edition's enterprise MITM TLS gateway (``Settings.ssl_verify``
-      defaults to ``False`` on ``edition=internal``).
+    * ``verify=False`` → hostname check off + ``CERT_NONE`` — kept for
+      enterprise MITM TLS gateways (user sets ``Settings.ssl_verify=False``).
 
     Consolidates the four OAuth-flow call-sites in this module that previously
     hard-coded ``CERT_NONE`` regardless of edition, so external / strict-mode
@@ -911,9 +910,8 @@ def build_router(*, container: "Container") -> APIRouter:
     # Route every outbound OAuth HTTP call through the unified
     # Settings.ssl_verify toggle (same pattern as _chat_di.py / _channels_di.py
     # etc.). Reading the provider live at call time means a runtime SSL toggle
-    # hot-applies to the NEXT OAuth flow without a restart. On the internal
-    # edition (default ssl_verify=False) TLS is still relaxed for the corporate
-    # MITM gateway; on external (default ssl_verify=True) certs are verified.
+    # hot-applies to the NEXT OAuth flow without a restart (default
+    # ssl_verify=True verifies certs; False relaxes TLS for MITM gateways).
     from apps.api._global_proxy import build_ssl_verify_provider
 
     _ssl_verify_provider = build_ssl_verify_provider(container)
@@ -1450,22 +1448,6 @@ def build_router(*, container: "Container") -> APIRouter:
 
     # ── Registry source OAuth routes ─────────────────────────────────────────
 
-    # Internal-edition preset source URLs are loaded lazily from
-    # internal_config.toml so that no internal domain literals appear in
-    # external artifacts (edition dual-form pattern §7).
-    def _preset_source_urls() -> dict[str, str]:
-        try:
-            from qai.platform.edition.loader import get_mcp_hub_urls
-            h = get_mcp_hub_urls()
-            out: dict[str, str] = {}
-            if h.get("qgenie_mcphub_url"):
-                out["custom:qgenie-mcphub"] = h["qgenie_mcphub_url"]
-            if h.get("ceflow_mcphub_url"):
-                out["custom:ceflow-mcphub"] = h["ceflow_mcphub_url"]
-            return out
-        except Exception:
-            return {}
-
     @router.post(
         "/catalog/sources/{source_id}/oauth/start",
         response_model=McpOAuthStartResponse,
@@ -1517,15 +1499,14 @@ def build_router(*, container: "Container") -> APIRouter:
                 logger.debug("chat.mcp.source_oauth_fast_path_error source=%s: %s", source_id, _fast_exc)
 
             # Resolve the source URL synchronously (no network, just config lookup).
-            source_url = _preset_source_urls().get(source_id, "")
-            if not source_url:
-                registry = _registry()
-                sources_fn = getattr(registry, "list_registry_sources", None)
-                if callable(sources_fn):
-                    for src in sources_fn():
-                        if src.get("id") == source_id:
-                            source_url = src.get("url", "")
-                            break
+            source_url = ""
+            registry = _registry()
+            sources_fn = getattr(registry, "list_registry_sources", None)
+            if callable(sources_fn):
+                for src in sources_fn():
+                    if src.get("id") == source_id:
+                        source_url = src.get("url", "")
+                        break
             if not source_url:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,

@@ -177,8 +177,8 @@ class FeishuWebSocketTransport(InboundTransportPort):
                 ``None`` no network policy is applied.
             ssl_verify: Verify TLS certificates for the best-effort
                 ``/bot/v3/info`` bot-identity lookup. Threaded from the
-                unified ``Settings.ssl_verify`` switch (edition-derived
-                default); False relaxes TLS for enterprise MITM gateways.
+                unified ``Settings.ssl_verify`` switch (default
+                True); False relaxes TLS for enterprise MITM gateways.
         """
         self._client_factory = client_factory
         self._id_factory = id_factory
@@ -1013,7 +1013,7 @@ def _resolve_bot_identity_sync(
         #
         # TLS verification for this identity lookup follows the unified
         # ``ssl_verify`` switch (threaded from Settings.ssl_verify). When it is
-        # False (internal edition / enterprise MITM gateway) the lookup succeeds
+        # False (enterprise MITM gateway) the lookup succeeds
         # against a self-signed corporate cert even if the sdk_network
         # ``requests`` patch is not active at call time (e.g. install-ordering
         # with another channel); urllib3's insecure warning is suppressed only

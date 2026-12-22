@@ -49,7 +49,6 @@ import { useChatControlChannel } from "./useChatControlChannel";
 import { attachActiveChatRun } from "./useActiveChatRunAttach";
 import { useConversationsStore } from "@/stores/conversations";
 import { useUiStore } from "@/stores/ui";
-import { gomasterMode } from "@/composables/useForgeConfig";
 import { activeExtensionsFor } from "@/composables/useExtensionModes";
 
 export type TransportKind = "ws" | "sse";
@@ -244,20 +243,6 @@ export function useChatTransport(
   const store = useChatTabsStore();
   const conversationsStore = useConversationsStore();
   const uiStore = useUiStore();
-
-  // GoMaster chat routing is only valid when the backend wired the conversational
-  // ("agent"/"both") link. In "external" mode GoMaster is a one-click optimize
-  // task (opened from the mode's panel), NOT a chat — so a chat send must NOT be
-  // routed to ``query::gomaster`` (that hint is unbound in external mode and
-  // would lock the turn on a failing route). When external, a send in gomaster
-  // mode falls through to the user's normally-selected model.
-  //
-  // `gomasterMode` is the MODULE-LEVEL, i18n-free reactive read from
-  // `useForgeConfig.ts` (NOT the full `useForgeConfig()` composable). Importing
-  // the composable here would call `useI18n()` at instantiation, which throws
-  // outside a Vue `setup` context (tests / some runtime call sites).
-  const gomasterChatEnabled = (): boolean =>
-    gomasterMode.value === "agent" || gomasterMode.value === "both";
 
   // Default to WebSocket (root-cause fix for the "6th concurrent session
   // hangs" bug — see `send()`). `forceTransport` (tests / explicit opt-out)
@@ -1011,20 +996,12 @@ export function useChatTransport(
       // V1 `selectedModelId` parity — forward the tab's selected model so
       // the backend provider-routing stream routes to the owning provider.
       // `qai-default` is the unselected placeholder; omit it.
-      // Pro mode override: when the「Pro / 增强」mode is active, force the
-      // ``query::mb_pro`` model hint so the backend ProviderRoutingLLMStream
-      // routes the turn to the MB Pro session adapter (decision §2.6 — the
-      // mode sets the hint, the user-selected dropdown model is irrelevant).
       const modelId =
-        tab?.activeMode === "pro"
-          ? "query::mb_pro"
-          : tab?.activeMode === "gomaster" && gomasterChatEnabled()
-            ? "query::gomaster"
-            : typeof tab?.modelId === "string" &&
-                tab.modelId !== "" &&
-                tab.modelId !== "qai-default"
-              ? tab.modelId
-              : null;
+        typeof tab?.modelId === "string" &&
+        tab.modelId !== "" &&
+        tab.modelId !== "qai-default"
+          ? tab.modelId
+          : null;
       // SSE-parity advanced fields (mirrors `sendSseInternal`): sub-agent
       // take-over id + per-tab "allow question" switch + sampling overrides.
       // The WS data plane now accepts these (see `_ws.py`), so a WS turn is
@@ -1376,18 +1353,7 @@ export function useChatTransport(
     // `qai-default` is the unselected placeholder — omit it so the backend
     // keeps its default behaviour.
     const modelId = tabSnapshot?.modelId;
-    if (tabSnapshot?.activeMode === "pro") {
-      // Pro mode override (decision §2.6): force the ``query::mb_pro`` hint so
-      // the backend routes the turn to the MB Pro session adapter regardless
-      // of the user-selected dropdown model.
-      qs.push(`model_id=${encodeURIComponent("query::mb_pro")}`);
-    } else if (tabSnapshot?.activeMode === "gomaster" && gomasterChatEnabled()) {
-      // GoMaster CHAT override (agent/both mode only): force ``query::gomaster``
-      // so the backend routes the turn to the GomasterSessionAdapter. In
-      // "external" mode GoMaster is a one-click optimize task, not a chat, so we
-      // do NOT set this hint — a send falls through to the user's normal model.
-      qs.push(`model_id=${encodeURIComponent("query::gomaster")}`);
-    } else if (
+    if (
       typeof modelId === "string" &&
       modelId !== "" &&
       modelId !== "qai-default"

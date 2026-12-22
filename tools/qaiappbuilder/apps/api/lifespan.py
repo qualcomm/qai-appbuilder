@@ -41,7 +41,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from fastapi import FastAPI
 
     from qai.app_builder.infrastructure import StickyWorkerHost
-    from qai.platform.scheduling import BackgroundTaskManager
 
 _log = get_logger(__name__)
 
@@ -313,14 +312,8 @@ def make_lifespan(
         #    single ``route-1`` pseudo-model. Edition-independent; only the
         #    ``factory/`` seed picked it up, so an existing user who merely
         #    ``git pull``s keeps three defunct models in ``data/db/qai.db``.
-        #  * host — the INTERNAL deployment moved off its original address
-        #    while the external broker kept it. ``factory/`` necessarily seeds
-        #    the external address (it ships to external), so on the internal
-        #    edition this migrator is also what applies the override — on
-        #    upgrades and fresh installs alike. The intranet address is not
-        #    named here or anywhere else that ships: the migrator reads it from
-        #    the edition-excluded ``internal_config.toml`` behind an
-        #    ``is_internal`` gate, and on external the host steps no-op.
+        #  * host — installs still pointing at the legacy broker address are
+        #    carried over to the current external broker.
         #
         # Stale state from the host move also covers ``data/user_config.toml``
         # and the old-pool JWT persisted in the SecretStore, against which chat
@@ -701,76 +694,6 @@ def make_lifespan(
         # OcService adapter live-reads cli_path/port from the same config
         # doc (RE-OC-1) so no values need to be threaded here.
         _spawn_oc_service_auto_start(container)
-
-        # S-E — anonymous usage reporter (internal edition only;
-        # edition-dual-form-design.md §5). The four-layer internal-asset
-        # defence's runtime-gate layer lives here: the reporter is registered
-        # ONLY when ``container.settings.is_internal`` (the external edition
-        # never schedules nor sends a report). Endpoints + fields come from
-        # ``container.settings.usage`` (config), so no internal-network domain
-        # literal is embedded in the wiring. Registration + scheduling are
-        # entirely fire-and-forget and non-raising, so a failure here can never
-        # abort startup.
-        usage_task_manager: "BackgroundTaskManager | None" = None
-        # Edition gate FIRST: ``qai.platform.usage`` is an internal-only module
-        # that is physically excluded from the external artifact (manifest.toml
-        # [exclude]). Importing it on the external edition would raise
-        # ImportError (caught below, but it logs a spurious warning on every
-        # external boot). Short-circuit before the import so the external
-        # edition never touches the module — the runtime-gate layer of the
-        # four-layer internal-asset defence.
-        if container.settings.is_internal:
-            try:
-                from qai.platform.scheduling import BackgroundTaskManager
-                from qai.platform.usage import register_usage_reporter
-                from qai.platform.usage.registration import USAGE_TASK_NAME
-
-                from apps.api._global_proxy import build_ssl_verify_provider
-
-                # Login-name source, gated on the Okta login switch (read LIVE
-                # so a runtime toggle applies to the next report): when the gate
-                # is ON, report the last logged-in user name; when OFF (or no
-                # one has logged in yet), return "" so the use case falls back
-                # to the OS login name. Imported from the interfaces layer here
-                # in the apps composition root (the one layer allowed to bridge
-                # platform ← interfaces), keeping qai.platform import-clean.
-                from interfaces.http.middleware.auth import (
-                    last_login_name,
-                    register_login_callback,
-                )
-
-                _auth_settings = container.settings.auth
-
-                def _usage_username() -> str:
-                    if not bool(getattr(_auth_settings, "enabled", False)):
-                        return ""
-                    return last_login_name()
-
-                _usage_mgr = BackgroundTaskManager()
-                if register_usage_reporter(
-                    _usage_mgr,
-                    usage_settings=container.settings.usage,
-                    is_internal=container.settings.is_internal,
-                    ssl_verify=container.settings.ssl_verify,
-                    # Live provider so a runtime SSL toggle hot-applies to the
-                    # usage reporter's HTTPS legs (read at post time).
-                    ssl_verify_provider=build_ssl_verify_provider(container),
-                    # Login-name source (None-equivalent "" → OS-name fallback).
-                    username_provider=_usage_username,
-                ):
-                    await _usage_mgr.start()
-                    usage_task_manager = _usage_mgr
-                    # When the login gate is ON, push a fresh report the moment
-                    # a user logs in (name transition) instead of waiting for
-                    # the next 12h tick — so the first post-login report carries
-                    # the logged-in name promptly. Fire-and-forget + best effort.
-                    if bool(getattr(_auth_settings, "enabled", False)):
-                        register_login_callback(
-                            lambda _name: _usage_mgr.trigger_now(USAGE_TASK_NAME)
-                        )
-                    _log.info("lifespan.usage_reporter_started")
-            except Exception:  # noqa: BLE001 — usage reporting must never abort startup
-                _log.warning("lifespan.usage_reporter_start_failed", exc_info=True)
 
         # Tool-result store GC — periodic sweep of ``data/tool_results/``
         # (V1 ``tool_result_storage.cleanup_old_results`` parity). The store
@@ -1453,18 +1376,6 @@ def make_lifespan(
             # Background-process trees were terminated first, before the
             # slower service shutdowns, so their listener ports are released
             # while Uvicorn still has its graceful-shutdown budget.
-            # S-E — stop the usage reporter scheduler (best-effort, bounded)
-            # so its 24h-interval background task is cancelled instead of
-            # outliving the API process. Only present under the internal
-            # edition (otherwise ``usage_task_manager`` stays None).
-            if usage_task_manager is not None:
-                try:
-                    await usage_task_manager.shutdown(timeout=5.0)
-                    _log.info("lifespan.usage_reporter_stopped")
-                except Exception:  # noqa: BLE001
-                    _log.warning(
-                        "lifespan.usage_reporter_stop_failed", exc_info=True
-                    )
             # Tool-result store GC — cancel the periodic sweep so its
             # background task is not orphaned on shutdown (best-effort).
             if tool_result_gc_task is not None:

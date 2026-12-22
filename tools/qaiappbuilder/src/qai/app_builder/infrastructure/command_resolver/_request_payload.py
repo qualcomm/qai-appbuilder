@@ -55,7 +55,7 @@ def build_runner_request_payload(
       ``<repo>/factory/chat_features/app-builder/models/<pack>/`` (where the
       runner's ``weights/`` and ``assets/`` siblings live).
     * ``inputs``: opaque mapping forwarded verbatim. Each runner reads
-      its own keys (``inputs.image`` for ppocrv4, ``inputs.audio`` for
+      its own keys (``inputs.image`` for real-esrgan-x4plus, ``inputs.audio`` for
       whisper-base / zipformer-zh, ``inputs.text`` for melotts-zh).
     * Optional ``params`` and ``variant`` ride alongside.
     * Optional ``runId`` lets runners write per-run output artifacts instead

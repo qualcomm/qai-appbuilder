@@ -27,7 +27,6 @@
  * (1345-1408), agent_summary (1402-1408).
  */
 import type { ChatStreamFrame } from "@/types/streaming";
-import { IS_INTERNAL } from "@/edition";
 import { queuePanelForToolResult } from "@/composables/extensionToolPanels";
 import type {
   ChatMessage,
@@ -169,42 +168,6 @@ const _SUB_AGENT_ERROR_KINDS: Record<SubAgentErrorKind, true> = {
   budget: true,
   interrupted: true,
 };
-
-/**
- * Does a sub-agent's error message describe an EXHAUSTED QGenie allowance?
- *
- * Only the daily / weekly / cost limits count. `RequestsPerMinute` and
- * `TokensPerMinute` are rolling windows that recover on their own within a
- * minute — surfacing a "switch your quota class" prompt for those would nag
- * about a condition that fixes itself, and switching would not even help.
- *
- * Matched on the upstream's own `limit_type` vocabulary (the spec's
- * `RateLimitErrorType` enum, carried inside its `RateLimitExceeded` 429 body),
- * which reaches us embedded in the sub-agent's error string because the tool
- * layer stringifies the upstream body. A plain substring test is deliberate:
- * the message has passed through error formatting and is not reliably JSON by
- * the time it lands here, so parsing would be more fragile, not less.
- *
- * Conservative by construction — an unrecognised message yields `false`, which
- * simply defers the quota check to the terminal END frame (the pre-existing
- * path) rather than raising a prompt on an unrelated failure.
- */
-const _EXHAUSTION_LIMIT_TYPES = [
-  "ModelTokensPerDay",
-  "CloudTokensPerDay",
-  "OnPremTokensPerDay",
-  "ModelTokensPerWeek",
-  "CloudTokensPerWeek",
-  "OnPremTokensPerWeek",
-  "CostPerDay",
-  "CostPerMonth",
-  "CostPerMonthOverflow",
-  "CostVpSharedPool",
-] as const;
-
-export function looksLikeQuotaExhaustion(message: string): boolean {
-  return _EXHAUSTION_LIMIT_TYPES.some((kind) => message.includes(kind));
-}
 
 /** Narrow an untrusted `subagent_done.error_kind` payload value to the union.
  *  An unrecognised kind (a backend newer than this client) returns `undefined`
@@ -363,27 +326,17 @@ function senderFields(
  *
  *  Without this, round messages created by the streaming frame handlers
  *  (handleReasoning / handleChunk / handleToolCall) carry no `modelId`, so
- *  during streaming the per-message sender label + avatar fall back to
- *  `stripPrefix(tab.modelId)` + the default star icon (e.g. a CEBot turn shows
- *  "cebot" + star mid-stream, only flipping to "CEBot" + branded icon after
- *  commit — and for messages that aren't the last/trailing one, never flipping
- *  at all). Stamping the modelId when the round message is BORN makes the
- *  query-service brand (query::cebot / query::mb_pro) apply consistently in
- *  both the live stream and the committed message.
+ *  during streaming the per-message sender label falls back to the tab model.
  *
  *  Priority MUST match the commit-time stamp (`messageCommit.ts` turnStampFields):
- *  discussion speaker's own model > Pro (query::mb_pro) > tab.modelId. Speaker
- *  first so a multi-Agent discussion bubble keeps each speaker's real model
- *  (never clobbered by query::mb_pro). Returns `{}` when nothing resolves so
- *  the message shape is unchanged for legacy/unknown turns. */
+ *  discussion speaker's own model > tab.modelId. Returns `{}` when nothing
+ *  resolves so the message shape is unchanged for legacy/unknown turns. */
 function roundModelFields(
   tab: ChatTab,
 ): Partial<Pick<ChatMessage, "modelId" | "modelProvider">> {
   const mid = tab.streamingSenderModelId
     ? tab.streamingSenderModelId
-    : tab.activeMode === "pro"
-      ? "query::mb_pro"
-      : tab.modelId;
+    : tab.modelId;
   return {
     ...(mid ? { modelId: mid } : {}),
     ...(tab.modelProvider ? { modelProvider: tab.modelProvider } : {}),
@@ -1772,34 +1725,6 @@ const handleEnd: FrameHandler = (_tab, frame, ctx) => {
       ...(decision !== undefined ? { budgetDecision: decision } : {}),
     });
   }
-  // QGenie dual-bucket quota: a turn just finished, which is the one moment
-  // its daily counters can have moved. Raise a monotonic signal so a setup
-  // context (the sidebar gauge) can refresh the snapshot and, if the active
-  // allowance is nearly spent, offer to switch to the other one.
-  //
-  // Signalled rather than fetched here for the same reason as
-  // `budget_exceeded` above: this store has no i18n / dialog instance, and a
-  // quota read is an ~860 ms network call that must not sit in a frame
-  // handler. `Date.now()` keeps it strictly increasing so consecutive turns
-  // each trigger the watcher.
-  //
-  // `IS_INTERNAL` first: the QGenie provider ships only with the internal
-  // edition, so an external build has nothing to check and the whole branch
-  // folds away at build time.
-  //
-  // Then gated OFF the SUPPLEMENTARY end frames, which a single turn also
-  // emits: `reason: "snapshot"` follows the real terminator
-  // (streaming.py:6201) and `budget_exceeded` is handled above. Signalling on
-  // those too would make one turn trigger two or three forced quota reads —
-  // three upstream calls each, against a ~60 s budget — throttling the very
-  // endpoint this feature depends on.
-  if (
-    IS_INTERNAL &&
-    payload.reason !== "snapshot" &&
-    payload.reason !== "budget_exceeded"
-  ) {
-    ctx.patchTab({ qgenieQuotaCheckSignal: Date.now() });
-  }
 };
 
 const handleCompactionProgress: FrameHandler = (_tab, frame, ctx) => {
@@ -2584,19 +2509,6 @@ const handleSubagentError: FrameHandler = (tab, frame, ctx) => {
   // has no `subagent_id`.
   if (errSubagentId !== undefined) {
     ctx.updateSubAgentIndexStatus(errSubagentId, "error");
-  }
-  // A sub-agent that died on an exhausted quota must not wait for the parent
-  // turn to finish before the user is told. Left to the terminal END frame
-  // alone, the parent would first burn another round reasoning about (or
-  // retrying past) a `[sub-agent error: …]` string it cannot act on — and the
-  // red block shows only the raw upstream text, with no hint that a quota
-  // class can be switched.
-  //
-  // Sub-agents share the parent's routing (and, unless a profile pins another
-  // model, its model), so the exhausted bucket is the one the gauge is already
-  // showing; signalling here just brings the same check forward.
-  if (IS_INTERNAL && looksLikeQuotaExhaustion(message)) {
-    ctx.patchTab({ qgenieQuotaCheckSignal: Date.now() });
   }
 };
 

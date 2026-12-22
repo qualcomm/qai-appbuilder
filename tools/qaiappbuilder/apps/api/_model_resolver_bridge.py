@@ -119,15 +119,6 @@ def _resolve_service_jwt() -> str | None:
 
     Guarded so a CLI / test container that never mounts the HTTP auth surface
     degrades to "no credential" instead of an ImportError on the chat path.
-
-    FUTURE (edition cutover — see :class:`QaiServiceSettings` docstring): the
-    token pool is meant for external developers only. When that switch is
-    thrown, THIS is the one place to gate — return ``None`` early when
-    ``settings.is_internal``. No JWT ⇒ the pool's models resolve no credential
-    ⇒ they drop out of chat and the sidebar gauge hides itself, so a single
-    branch retires the capability coherently front to back. It is deliberately
-    NOT gated today: a dev source tree always self-reports ``internal``, so
-    gating now would make the feature untestable where it is built.
     """
     try:
         from interfaces.http.auth.qai_service_token import get_service_jwt

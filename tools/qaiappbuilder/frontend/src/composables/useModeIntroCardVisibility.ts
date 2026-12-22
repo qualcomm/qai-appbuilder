@@ -6,7 +6,7 @@
 /**
  * useModeIntroCardVisibility — 3-tier visibility gate for `ModeIntroCard`.
  *
- * Fix background: switching into App Builder / GoMaster / Model Builder mode
+ * Fix background: switching into App Builder / Model Builder mode
  * on a tab that already has messages (`activeMessages.length > 0`) hid the
  * empty-state welcome forever, so users lost the discoverability of the
  * mode's key resources + actions (Plan §7, decision 5 — C+D combo). This
@@ -36,7 +36,7 @@
  */
 import { computed, ref, type ComputedRef } from "vue";
 
-export type IntroMode = "app-builder" | "gomaster" | "model-build" | "model-hub" | "pro" | "code";
+export type IntroMode = "app-builder" | "model-build" | "model-hub" | "code";
 
 /** Storage key for the given mode (single source of truth). */
 function storageKey(mode: IntroMode): string {

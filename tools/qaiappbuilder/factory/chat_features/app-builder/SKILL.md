@@ -34,7 +34,7 @@ host run API. Method:
    The runner's `_resolve_weights()` / `_resolve_model_dir()` holds the canonical `.bin` weight-locating logic (handles dev-time env-var anchors AND packaged-zip ancestor-walk). Your generated `backend/inference.py` **must not reinvent this** — copy the 4-tier `_resolve_dir()` template from `${APP_ROOT}/factory/chat_features/app-builder/app-authoring.md` §4 verbatim (correctly handles built-in packs, user-imported packs, and packaged zips).
 2. **Determine `app_id`.** Lowercase letters/digits/dash/underscore only, must
    start with an alphanumeric, length 2–64, derived from the user request + the
-   primary model (e.g. `melotts-tts-demo`, `ppocrv4-ocr-reader`). If a directory
+   primary model (e.g. `melotts-tts-demo`, `whisper-transcriber`). If a directory
    `${APP_ROOT}/data/app_builder/<app_id>/` already exists, **MODIFY the existing
    app in place** — do not create `-copy` / `-new` duplicates unless the user
    explicitly asks for a new app.
@@ -76,7 +76,7 @@ host run API. Method:
 - The selected Model Pack ID(s) are passed via `tool_params.selected_model_id`
   (singular, legacy) and/or `tool_params.selected_model_ids` (plural — what the
   frontend actually passes for multi-select). Values look like `realesrgan-x4`,
-  `ppocrv4`, `whisper-base`, `zipformer-zh`, `melotts-zh`.
+  `whisper-base`, `zipformer-zh`, `melotts-zh`.
 - If a selected Pack ships its own `SKILL.md` and `manifest.skill.enabled=true`,
   its content is **appended** after this file and injected; that per-Pack SKILL
   helps you understand the model's output semantics, parameter boundaries, and

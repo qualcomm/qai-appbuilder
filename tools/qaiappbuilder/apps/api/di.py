@@ -91,12 +91,6 @@ from ._computer_di import (
     wire_computer_tool_into_chat,
 )
 from ._dependency_approval_di import DependencyApprovalServices, build_dependency_approval_services
-from ._gomaster_external_optimize_bridge import (
-    build_gomaster_external_optimize_controller,
-)
-from ._gomaster_service_bridge import build_gomaster_service_controller
-from ._gomaster_session_bridge import build_gomaster_session_controller
-from ._mb_pro_session_bridge import build_mb_pro_session_controller
 from ._model_builder_di import (
     ModelBuilderServices,
     build_model_builder_services,
@@ -197,28 +191,6 @@ class Container:
     # routes never import ``qai.model_builder``.
     model_builder: ModelBuilderServices = field(init=False)
     auto_export_bridge: AppBuilderModelBuilderBridge = field(init=False)
-    # MB Pro (Model Builder Pro) session-lifecycle controller, or ``None`` on
-    # external editions. Typed ``object | None`` (not the concrete
-    # ``MbProSessionController``) so the container declaration carries no
-    # import of the internal-only ``_mb_pro_session_bridge`` type at the field
-    # level; the routes consume it by duck-typing. Built in
-    # ``_wire_cross_context``.
-    mb_pro_session: object | None = field(init=False, default=None)
-    # GoMaster online-integration session-lifecycle controller, or ``None`` on
-    # external editions. Same ``object | None`` duck-typed treatment as
-    # ``mb_pro_session`` (no field-level import of the internal-only
-    # ``_gomaster_session_bridge`` type). Built in ``_wire_cross_context``.
-    gomaster_session: object | None = field(init=False, default=None)
-    # GoMaster online-integration REST/stream capability-proxy adapter, or
-    # ``None`` on external editions. Same duck-typed ``object | None`` treatment
-    # (no field-level import of the internal-only adapter type). Backs the
-    # ``/api/gomaster/*`` proxy routes. Built in ``_wire_cross_context``.
-    gomaster_service: object | None = field(init=False, default=None)
-    # GoMaster External Auto-Optimize job adapter (the ``external`` link), or
-    # ``None`` when gomaster_mode excludes "external" / on external editions.
-    # Backs the ``/api/gomaster/optimize/*`` proxy routes. Built in
-    # ``_wire_cross_context``.
-    gomaster_external_optimize: object | None = field(init=False, default=None)
     # Tail-appended (batch A — QAIRT runtime hand-off): optional path
     # to ``qairt_env.json``. When set, the App Builder DI uses
     # :class:`qai.app_builder.infrastructure.command_resolver.QairtEnvJsonResolver`
@@ -433,10 +405,9 @@ class Container:
         )
         # web_search: wire the conditional web_search tool into chat now that
         # ai_coding (file_guard) is wired. The bridge builds the pluggable
-        # SearchProviderRegistry — the multi-engine ``web`` provider on BOTH
-        # editions, plus CEBot only when ``settings.is_internal`` — so the tool
-        # is available under both editions (the registry is empty, hence the
-        # tool absent, only in an extreme construction failure). Done after the
+        # SearchProviderRegistry with the multi-engine ``web`` provider, so the
+        # tool is always available (the registry is empty, hence the tool
+        # absent, only in an extreme construction failure). Done after the
         # ai_coding wire so it can share the same FileGuardPort for signature
         # parity. The bridge lives in apps/api so chat never imports
         # qai.platform.web_search (context-isolation / no platform→chat
@@ -529,39 +500,6 @@ class Container:
         """
         self.model_builder = build_model_builder_services(self)
         self.auto_export_bridge = build_auto_export_bridge(container=self)
-        # MB Pro (Model Builder Pro) session-lifecycle controller — composed at
-        # the apps root from edition config + the chat-infrastructure
-        # per-conversation SessionManager registry, injected onto the container
-        # so the ``interfaces.http.routes.mb_pro_session`` routes drive connect /
-        # disconnect / version without importing infrastructure
-        # (interfaces-stays-thin). ``None`` on external editions (is_internal
-        # gate inside the bridge); the routes then short-circuit to 404.
-        self.mb_pro_session = build_mb_pro_session_controller(container=self)
-        # GoMaster online-integration session-lifecycle controller — composed
-        # the same way as ``mb_pro_session`` (edition config + the chat-infra
-        # per-tab GoMaster session registry), injected so the
-        # ``interfaces.http.routes.gomaster_session`` routes drive connect /
-        # disconnect / state / native-url without importing infrastructure.
-        # ``None`` on external editions (is_internal gate inside the bridge);
-        # the routes then short-circuit to 404 (and never disclose the intranet
-        # native-url).
-        self.gomaster_session = build_gomaster_session_controller(container=self)
-        # GoMaster online-integration REST/stream capability-proxy adapter —
-        # composed at the apps root from edition config + the model_builder
-        # infrastructure adapter, injected so the ``interfaces.http.routes.
-        # gomaster`` proxy routes relay auto-optimize / qnn-run-stream / graph /
-        # benchmark / artifacts without importing infrastructure. ``None`` on
-        # external editions (is_internal gate inside the bridge); the routes
-        # then short-circuit to 404.
-        self.gomaster_service = build_gomaster_service_controller(container=self)
-        # GoMaster External Auto-Optimize job adapter — the ``external`` link
-        # (config gomaster_mode in external/both). Injected so the
-        # ``interfaces.http.routes.gomaster_optimize`` proxy routes relay
-        # upload/poll/download/cancel. ``None`` when mode excludes external or
-        # on external editions (is_internal gate) → routes 404.
-        self.gomaster_external_optimize = build_gomaster_external_optimize_controller(
-            container=self
-        )
         # QAIRT SDK hot-switch — the transactional switch service. Built
         # LAST in this phase (after ``app_builder`` in Phase 2) so it can
         # read the ``sticky_worker_lifecycle`` adapter app_builder wired.

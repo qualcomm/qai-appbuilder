@@ -837,7 +837,7 @@ REM auto-aggregated every Pack's requirements.txt into the ARM64 venv. V2
 REM ships pre-built models, so the Pack-specific deps (openai-whisper /
 REM scipy / jieba / pypinyin / cn2an / g2p_en / pillow / more-itertools /
 REM tqdm / regex) must be installed here for whisper-base / melotts-zh /
-REM ppocrv4 inference to work out of the box.
+REM zipformer-zh inference to work out of the box.
 REM
 REM Runs AFTER Step 4b2's dependency install so the unified ``qai`` CLI
 REM dispatcher (and its ``install-pack-deps`` subcommand) is importable from
@@ -944,15 +944,12 @@ REM mechanism for "blank -> complete data/" — idempotent, stage-based, with
 REM dry-run/verify modes. Setup MUST drive it (do NOT hand-roll SQL or seed
 REM logic here).
 REM
-REM Stages run (4 of 5 — compile_factory is skipped):
+REM Stages run (3 of 4 — compile_factory is skipped):
 REM   data_dir         create data/db/qai.db + schema migrations + dirs
 REM   seed_defaults    INSERT factory/db_staging/*.jsonl into kv_user_prefs +
 REM                    model_catalog_entry (cloud-gateway provider, default
 REM                    selected model, toolbar prefs, etc.)
 REM   secret_bootstrap register SecretStore namespaces (empty placeholders)
-REM   edition_secrets  internal-only: provision factory cloud-provider API
-REM                    keys (e.g. cloud LLM service) into the SecretStore. No-op
-REM                    on external editions (gated by Settings.is_internal).
 REM
 REM compile_factory is SKIPPED because user-machine release packages do NOT
 REM ship factory/_source/; the pre-built factory/db_staging/*.jsonl seeds
@@ -965,8 +962,7 @@ REM dep closure check at Step 4 hits the [SKIP] branch and jumps straight
 REM here) STILL runs the install pipeline. The pipeline itself is fully
 REM idempotent — every stage short-circuits on already-applied state
 REM (kv_user_prefs uses INSERT OR IGNORE; secret_bootstrap.exists() guards
-REM the write so user-set credentials are NEVER clobbered back to "";
-REM edition_secrets refuses to overwrite a non-empty user value) — so a
+REM the write so user-set credentials are NEVER clobbered back to "") — so a
 REM second pass costs only stat-level checks (~1-2s).
 REM
 REM Failure handling: a seed failure must NOT block Setup. By this point

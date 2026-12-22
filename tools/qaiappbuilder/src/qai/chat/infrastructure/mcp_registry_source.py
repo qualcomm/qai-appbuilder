@@ -879,7 +879,7 @@ def _try_parse_generic_list_format(
             continue
         seen_ids.add(entry_id)
         url = item.get("url") or item.get("endpoint") or ""
-        # Resolve transport: check config.transport for ceflow-style objects.
+        # Resolve transport: check config.transport for config-object style entries.
         cfg = item.get("config")
         raw_transport = ""
         headers_schema: tuple[str, ...] = ()
@@ -927,7 +927,7 @@ def _try_parse_generic_list_format(
             )
         else:
             # No HTTP URL — try stdio config from the registry item.
-            # ceflow-style entries carry config.stdioCommand + config.stdioArgs.
+            # config-object style entries carry config.stdioCommand + config.stdioArgs.
             stdio_command = ""
             stdio_args: tuple[str, ...] = ()
             package_url = str(item.get("packageUrl") or "")
@@ -969,42 +969,12 @@ def _normalise_custom_url(url: str) -> str:
 
     Currently handled:
     - ``https://smithery.ai/...``  →  ``https://registry.smithery.ai/servers``
-    - Internal QGenie MCPHub URLs  →  QGenie API endpoint (internal edition only;
-      URLs resolved from ``qai.platform.edition.loader.get_mcp_hub_urls`` so
-      that no internal domain literals appear in external artifacts)
-    - Internal CEFlow URLs         →  CEFlow API endpoint (same loader pattern)
     """
     import re as _re
-    import urllib.parse as _up
 
     url = url.strip()
     if _re.search(r"://(?:www\.)?smithery\.ai(?:/|$)", url, _re.IGNORECASE):
         return "https://registry.smithery.ai/servers"
-
-    # Internal hubs: resolve host from loader so literals stay edition-excluded.
-    try:
-        from qai.platform.edition.loader import get_mcp_hub_urls as _hub_urls
-        _h = _hub_urls()
-    except ImportError:
-        _h: dict[str, str] = {}
-    _qgenie_browse = _h.get("qgenie_mcphub_url") or ""
-    _ceflow_browse = _h.get("ceflow_mcphub_url") or ""
-    _ceflow_api = _h.get("ceflow_normalised_url") or ""
-
-    if _qgenie_browse:
-        _qhost = _up.urlparse(_qgenie_browse).netloc
-        if _qhost and _up.urlparse(url).netloc.lower() == _qhost.lower():
-            return _re.sub(
-                r"/workspace/mcp-connections/library.*$",
-                "/api/registry/library/servers",
-                _qgenie_browse,
-            )
-
-    if _ceflow_browse or _ceflow_api:
-        _chost = _up.urlparse(_ceflow_browse or _ceflow_api).netloc
-        if _chost and _up.urlparse(url).netloc.lower() == _chost.lower():
-            return _ceflow_api or url
-
     return url
 
 

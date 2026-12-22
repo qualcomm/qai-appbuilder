@@ -30,7 +30,7 @@
  * `POST /api/images/upload` and a markdown image link is appended
  * to the outgoing prompt.
  */
-import { ref, computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
+import { ref, computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   useChatTabsStore,
@@ -90,16 +90,6 @@ import ModeFrameTranslate from "./toolbar-modes/ModeFrameTranslate.vue";
 import ModeFramePpt from "./toolbar-modes/ModeFramePpt.vue";
 import ModeFrameSsh from "./toolbar-modes/ModeFrameSsh.vue";
 import ModeFrameAiHubDevice from "./toolbar-modes/ModeFrameAiHubDevice.vue";
-// Internal-only sub-toolbars (MB Pro / GoMaster). Referenced lazily and ONLY
-// on the internal edition so the external open-source build tree-shakes the
-// dynamic import() away — the modules are physically absent from that bundle
-// and the source files can be removed without a broken static import.
-const ModeFramePro = IS_INTERNAL
-  ? defineAsyncComponent(() => import("@/components/chat/toolbar-modes/ModeFramePro.vue"))
-  : null;
-const ModeFrameGomaster = IS_INTERNAL
-  ? defineAsyncComponent(() => import("@/components/chat/toolbar-modes/ModeFrameGomaster.vue"))
-  : null;
 import ComposerModeButtons from "./composer/ComposerModeButtons.vue";
 import ComposerExtensionMenu from "./composer/ComposerExtensionMenu.vue";
 import { clearExtensionMode } from "@/composables/useExtensionModes";
@@ -114,7 +104,6 @@ import {
   discussionColorToken,
   type DiscussionParticipant,
 } from "@/stores/_chatTabsTypes";
-import { IS_INTERNAL } from "@/edition";
 
 const { t } = useI18n();
 const store = useChatTabsStore();
@@ -1331,8 +1320,6 @@ function setToolModeFromKey(modeStr: string): void {
     code: true,
     translate: true,
     ppt: true,
-    pro: true,
-    gomaster: true,
     "aihub-device": true,
   };
   if (known[modeStr] === true) {
@@ -2081,16 +2068,6 @@ const {
             :length="pptLength"
             @exit="exitMode"
             @update:length="updatePptLength"
-          />
-          <component
-            :is="ModeFramePro"
-            v-else-if="ModeFramePro && effectiveMode === 'pro'"
-            @exit="exitMode"
-          />
-          <component
-            :is="ModeFrameGomaster"
-            v-else-if="ModeFrameGomaster && effectiveMode === 'gomaster'"
-            @exit="exitMode"
           />
           <ModeFrameAiHubDevice
             v-else-if="effectiveMode === 'aihub-device'"

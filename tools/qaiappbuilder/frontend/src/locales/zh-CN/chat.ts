@@ -370,8 +370,6 @@ const chat = {
   modelDropdownDblClickExpand: "双击展开",
   modelDropdownDblClickCollapse: "双击收起",
   modelDropdownGroupCloud: "云端模型",
-  modelDropdownGroupQueryServices: "查询服务",
-  modelDropdownQueryServiceBadge: "查询",
   modelDropdownLocalOfflineTitle: "本机 — 服务未启动",
   modelDropdownLocalOnlineTitle: "本机 — 服务运行中",
   modelDropdownLocalOfflineDesc: "本机端侧模型服务尚未启动（端口 8910）。",
@@ -1012,21 +1010,6 @@ const chat = {
     tabLabel: "搜索",
     subtitle:
       "管理 Agent 搜索工具背后的搜索引擎：按需开关、查看实测质量、配置 API Key。",
-    groupTitle: "搜索源",
-    mode: {
-      label: "搜索模式",
-      cebotOnly: "仅 CEBot",
-      webOnly: "仅 Web 搜索",
-      both: "两个都开(默认)",
-    },
-    defaultProvider: {
-      label: "默认使用",
-      cebot: "CEBot",
-      web: "Web 搜索",
-      auto: "自动",
-    },
-    description:
-      "选择 Agent 搜索工具使用的数据源。CEBot 覆盖内部知识库,Web 搜索覆盖公网。",
     advanced: {
       toggle: "高级(每引擎健康度)",
       loading: "正在加载引擎…",

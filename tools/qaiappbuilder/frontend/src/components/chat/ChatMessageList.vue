@@ -69,7 +69,6 @@ import IntegratedNoticesChip from "@/components/chat/IntegratedNoticesChip.vue";
 import PromptSnapshotPanel from "@/components/chat/PromptSnapshotPanel.vue";
 import CloudModelOnboarding from "@/components/chat/CloudModelOnboarding.vue";
 import CloudModelApiKeyOnboarding from "@/components/chat/CloudModelApiKeyOnboarding.vue";
-import SetApiKeyDialog from "@/components/chat/SetApiKeyDialog.vue";
 import AppBuilderEmptyState from "@/components/chat/AppBuilderEmptyState.vue";
 import CodeEmptyState from "@/components/chat/CodeEmptyState.vue";
 import ModelBuilderEmptyState from "@/components/chat/ModelBuilderEmptyState.vue";
@@ -77,24 +76,8 @@ import ModelHubEmptyState from "@/components/chat/ModelHubEmptyState.vue";
 // ModeIntroCard has been relocated to `ChatView.vue` (sticky above the
 // composer) so it stays visible in conversations with pre-existing history.
 // See `ChatView.vue::introMode` for the new mount.
-import { IS_INTERNAL } from "@/edition";
-// Internal-only GoMaster empty-state. Lazily referenced ONLY on the internal
-// edition so the external open-source build tree-shakes it away (module
-// physically absent; source file removable without a broken static import).
-const GomasterEmptyState = IS_INTERNAL
-  ? defineAsyncComponent(() => import("@/components/gomaster/GomasterEmptyState.vue"))
-  : null;
-// Internal-only MB Pro empty-state. Same edition-gating as GomasterEmptyState:
-// lazily referenced ONLY on the internal edition so the external open-source
-// build tree-shakes it away (module physically absent; source file removable
-// without a broken static import). External renders nothing for `pro` mode.
-const ProEmptyState = IS_INTERNAL
-  ? defineAsyncComponent(() => import("@/components/chat/ProEmptyState.vue"))
-  : null;
 import { useCloudModelStatus } from "@/composables/useCloudModelStatus";
 import { useWdacStatus } from "@/composables/useWdacStatus";
-import { useServiceStore } from "@/stores/service";
-import { putProviderApiKey } from "@/api/cloudModels";
 import {
   resolveChatErrorSpec,
   CHAT_ERROR_ACTION,
@@ -556,58 +539,22 @@ const showWdacWarning = computed(
 // Edition flag drives the missing-API-key action button label (internal →
 // "Set API Key"; external → "Cloud Model Settings"). The action itself is
 // edition-aware inside `openApiKeyFlow()`.
-const service = useServiceStore();
 const showCloudOnboarding = computed(
   () => showWelcome.value && cloudModelStatus.showOnboarding.value,
 );
 
-// ─── Cloud-model "set API key" prompt (internal-edition enhancement) ─────────
-// When cloud models are PRE-CONFIGURED but a provider is still missing its
-// API key (`useCloudModelStatus.showApiKeyPrompt`), surface a second gentle
-// card on the welcome screen. Clicking its CTA opens an in-place dialog to
-// set the key directly (no navigation to Settings). Gated on `showWelcome`
+// ─── Cloud-model "set API key" prompt ───────────────────────────────────────
+// When cloud models exist but a provider is still missing its API key
+// (`useCloudModelStatus.showApiKeyPrompt`), surface a second gentle card on
+// the welcome screen. Clicking its CTA goes to Settings → Cloud Models. Gated on `showWelcome`
 // like the no-models onboarding so it only appears on the initial surface.
 const showCloudApiKeyPrompt = computed(
   () => showWelcome.value && cloudModelStatus.showApiKeyPrompt.value,
 );
-// The dialog's open/close state is the SHARED singleton on
-// `useCloudModelStatus` (not a component-local ref) so all three entry
-// points — the composer pre-send interception, the chat error bubble, and
-// this welcome-screen card — open the SAME dialog instance hosted below.
-const apiKeyDialogVisible = cloudModelStatus.dialogVisible;
-const apiKeySaving = ref(false);
-
-// Single edition-aware entry point (internal → open dialog; external/unknown
-// → navigate to Settings → Cloud Models). Shared with the composer + error
-// bubble via `useCloudModelStatus.openApiKeyFlow`.
+// Single entry point shared with the composer + error bubble via
+// `useCloudModelStatus.openApiKeyFlow` (navigates to Settings → Cloud Models).
 function openApiKeyFlow(): void {
   cloudModelStatus.openApiKeyFlow();
-}
-
-async function onSaveApiKey(key: string): Promise<void> {
-  const providerId = cloudModelStatus.providerNeedingKey.value;
-  const existingConfig = cloudModelStatus.providerNeedingKeyConfig.value;
-  if (providerId === null || existingConfig === null) {
-    // State drifted (e.g. already saved elsewhere) — close silently.
-    apiKeyDialogVisible.value = false;
-    return;
-  }
-  apiKeySaving.value = true;
-  try {
-    await putProviderApiKey(providerId, existingConfig, key);
-    toast.success(t("cloudModels.apiKeyDialog.saveSuccess"));
-    apiKeyDialogVisible.value = false;
-    // Re-fetch providers so `showApiKeyPrompt` recomputes to false and the
-    // prompt disappears without a full reload.
-    void cloudModelStatus.refresh();
-  } catch (e) {
-    toast.error(
-      `${t("cloudModels.apiKeyDialog.saveError")}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-    // Keep the dialog open so the user can retry / correct the key.
-  } finally {
-    apiKeySaving.value = false;
-  }
 }
 
 // App Builder mode: when the active tab is in `app-builder` mode, the welcome
@@ -617,21 +564,9 @@ const isAppBuilderMode = computed(
   () => activeTab.value?.activeMode === "app-builder",
 );
 
-// GoMaster (external one-click optimize) mode: show the GoMaster intro empty
-// state instead of the generic chat chips. GoMaster external is not a chat, so
-// the intro explains it + offers a「开始优化」button (opens the optimize panel).
-const isGomasterMode = computed(
-  () => activeTab.value?.activeMode === "gomaster",
-);
-
-// Pro (增强 / Model Builder Pro) mode: show the Pro-specific 3-step intro +
-// "Open settings / Connect GPU Agent" chips instead of the generic chat
-// chips. Parity with the App Builder / GoMaster empty-state pattern.
-const isProMode = computed(() => activeTab.value?.activeMode === "pro");
-
 // Code (Claude Code) mode: show the Code-specific 3-step intro + "Pick
 // persona / Upload code" chips instead of the generic chat chips. Parity
-// with the App Builder / GoMaster / Pro empty-state pattern.
+// with the App Builder empty-state pattern.
 const isCodeMode = computed(() => activeTab.value?.activeMode === "code");
 const isModelBuildMode = computed(
   () => activeTab.value?.activeMode === "model-build",
@@ -717,42 +652,8 @@ const USER_AVATAR_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="n
 // AI avatar SVG — sparkle/star icon (brand purple via currentColor)
 const AI_AVATAR_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L14.5 9.5 22 12 14.5 14.5 12 22 9.5 14.5 2 12 9.5 9.5z"/></svg>`;
 
-// ─── Query-service (self-contained agent) branding ──────────────────────────
-// CEBot and MB Pro are query-service backends with a stable per-message source
-// key: `msg.modelId === "query::<id>"` (CEBot is selected directly in the
-// dropdown; MB Pro is stamped query::mb_pro at commit + persisted as such by
-// the backend — see messageCommit.ts / streaming.py _finalize). We give each a
-// fixed display name + a distinct avatar so the bubble header/icon reflect the
-// actual responder rather than a stripped hint or the user's other selection.
-const QUERY_SERVICE_LABELS: Readonly<Record<string, string>> = {
-  "query::cebot": "CEBot",
-  "query::mb_pro": "QAI Appbuilder Pro",
-  "query::gomaster": "GoMaster",
-};
-
-// CEBot avatar — a chat/knowledge "speech bubble with spark" mark.
-const CEBOT_AVATAR_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8z"/><path d="M12 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>`;
-
-// MB Pro avatar — a processor/chip mark (centre core + pins on all four sides),
-// the classic "compute / GPU" glyph, evoking the remote model-builder agent.
-// Crisp at 20px: a rounded outer chip, an inner core square, and short pin
-// stubs top/bottom/left/right. Cleaner + more recognizable than the prior
-// server-box mark.
-const MB_PRO_AVATAR_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>`;
-
-// GoMaster avatar — a "neural network / graph" mark (three connected nodes),
-// evoking the neural-network inference Agent. Distinct from CEBot's speech
-// bubble and MB Pro's chip so the three query-service brands are visually
-// separable at 20px.
-const GOMASTER_AVATAR_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.7 7.7l2.6 8.1M16.3 7.7l-2.6 8.1M8 6h8"/></svg>`;
-
-/** Avatar SVG for an assistant message, branding CEBot / MB Pro / GoMaster by
- *  their stable `msg.modelId` query-service key; everything else uses the
- *  default sparkle. */
-function assistantAvatarSvg(msg: ChatMessage): string {
-  if (msg.modelId === "query::cebot") return CEBOT_AVATAR_SVG;
-  if (msg.modelId === "query::mb_pro") return MB_PRO_AVATAR_SVG;
-  if (msg.modelId === "query::gomaster") return GOMASTER_AVATAR_SVG;
+/** Avatar SVG for an assistant message. */
+function assistantAvatarSvg(_msg: ChatMessage): string {
   return AI_AVATAR_SVG;
 }
 
@@ -766,18 +667,6 @@ function assistantAvatarSvg(msg: ChatMessage): string {
 // "Assistant" i18n label. The user label still goes through chat.you.
 function roleLabel(msg: ChatMessage): string {
   if (msg.role === "user") return t("chat.you");
-  // Query-service backends (CEBot / MB Pro) show a fixed brand name keyed off
-  // the stable per-message `modelId` (e.g. MB Pro must show "QAI Appbuilder
-  // Pro", not the user's other-selected model). Reliable across realtime/
-  // reload because the modelId is stamped/persisted as query::<id>.
-  // `hasOwnProperty` (not `in`) so a modelId that happens to collide with an
-  // Object.prototype key can never spuriously match.
-  if (
-    msg.modelId !== undefined &&
-    Object.prototype.hasOwnProperty.call(QUERY_SERVICE_LABELS, msg.modelId)
-  ) {
-    return QUERY_SERVICE_LABELS[msg.modelId]!;
-  }
   const tab = activeTab.value;
   return resolveAssistantLabel(
     msg.modelId,
@@ -798,21 +687,6 @@ const streamingLabel = computed(() => {
   if (tab?.streamingSenderName != null && tab.streamingSenderName !== "") {
     return tab.streamingSenderName;
   }
-  // Query-service brand name while streaming (mirror of roleLabel for the
-  // not-yet-committed bubble): MB Pro is identified by the active mode (the
-  // outgoing hint is query::mb_pro), CEBot by the selected tab model.
-  if (tab?.activeMode === "pro") {
-    return QUERY_SERVICE_LABELS["query::mb_pro"]!;
-  }
-  if (tab?.activeMode === "gomaster") {
-    return QUERY_SERVICE_LABELS["query::gomaster"]!;
-  }
-  if (
-    tab?.modelId !== undefined &&
-    Object.prototype.hasOwnProperty.call(QUERY_SERVICE_LABELS, tab.modelId)
-  ) {
-    return QUERY_SERVICE_LABELS[tab.modelId]!;
-  }
   return resolveAssistantLabel(
     undefined,
     undefined,
@@ -821,16 +695,8 @@ const streamingLabel = computed(() => {
   );
 });
 
-// Avatar for the live streaming bubble (no committed `msg` yet): brand CEBot /
-// MB Pro the same way as committed messages, keyed off the active tab (MB Pro
-// by activeMode, CEBot by selected modelId).
-const streamingAvatarSvg = computed(() => {
-  const tab = activeTab.value;
-  if (tab?.activeMode === "pro") return MB_PRO_AVATAR_SVG;
-  if (tab?.activeMode === "gomaster") return GOMASTER_AVATAR_SVG;
-  if (tab?.modelId === "query::cebot") return CEBOT_AVATAR_SVG;
-  return AI_AVATAR_SVG;
-});
+// Avatar for the live streaming bubble (no committed `msg` yet).
+const streamingAvatarSvg = computed(() => AI_AVATAR_SVG);
 
 // ─── Multi-Agent discussion speaker rendering (block-5) ──────────────────────
 // In discussion mode each assistant bubble is attributed to a named
@@ -1219,15 +1085,10 @@ function onRetry(id: string, content: string): void {
 // runs the behaviour keyed by the stable action id.
 const { runChatErrorAction } = useChatErrorActions();
 
-// Edition-aware label for the missing-API-key action button: internal edition
-// can set the key in place ("Set API Key"); external edition must add a
-// provider first, so the label points at Cloud Model Settings. The registry's
-// generic `setApiKey` label is overridden with this edition-aware wording so it
-// matches what actually happens.
+// Label for the missing-API-key action button: it opens Cloud Model Settings,
+// so the registry's generic `setApiKey` label is overridden to match.
 const apiKeyActionLabel = computed(() =>
-  service.isInternal === true
-    ? t("cloudModels.apiKeyError.setKeyCta")
-    : t("cloudModels.apiKeyError.goToSettingsCta"),
+  t("cloudModels.apiKeyError.goToSettingsCta"),
 );
 
 // Resolve the label for an action button. `open_api_key_flow` uses the
@@ -2139,11 +2000,6 @@ onBeforeUnmount(() => {
       v-if="showWelcome"
       class="welcome-screen"
     >
-      <!-- GoMaster (external one-click optimize) mode has its own self-contained
-           intro (logo + features + steps + CTA), so it replaces the shared
-           welcome header + generic chips entirely. -->
-      <component :is="GomasterEmptyState" v-if="GomasterEmptyState && isGomasterMode" />
-      <template v-else>
       <div class="welcome-icon">
         <!-- V2 brand mark — AI neural-network + NPU chip motif.
              viewBox 0 0 112 112; CSS in chat.css drives sizing, colors,
@@ -2221,7 +2077,7 @@ onBeforeUnmount(() => {
            generic welcome only when the active mode has no dedicated
            empty state (basic chat / ppt / translate / …).
 
-           The five mode-specific screens (App Builder / GoMaster / Pro /
+           The mode-specific screens (App Builder /
            Code / Model Builder) share the same visual family (see each
            component's <style>) so switching modes on an empty tab feels
            consistent, not like a genre change. -->
@@ -2229,7 +2085,6 @@ onBeforeUnmount(() => {
         v-if="isAppBuilderMode"
         @fill-prompt="emit('fill-prompt', $event)"
       />
-      <component :is="ProEmptyState" v-else-if="ProEmptyState && isProMode" />
       <CodeEmptyState v-else-if="isCodeMode" />
       <ModelBuilderEmptyState
         v-else-if="isModelBuildMode"
@@ -2295,14 +2150,12 @@ onBeforeUnmount(() => {
              §6.4): shown only when no cloud model is configured. Non-blocking
              — the user can still chat with a local model. -->
         <CloudModelOnboarding v-if="showCloudOnboarding" />
-        <!-- Cloud-model "set API key" prompt (internal-edition enhancement):
-             shown when cloud models are pre-configured but a provider is
-             missing its API key. Clicking the CTA opens an in-place dialog. -->
+        <!-- Cloud-model "set API key" prompt: shown when cloud models exist
+             but a provider is missing its API key. -->
         <CloudModelApiKeyOnboarding
           v-if="showCloudApiKeyPrompt"
           @configure="openApiKeyFlow"
         />
-      </template>
       </template>
     </div>
 
@@ -3160,16 +3013,6 @@ onBeforeUnmount(() => {
          markup lives in `PromptSnapshotPanel.vue` (F4 cohesion split).
          §3.9: uses custom overlay, NOT window.confirm/alert. -->
     <PromptSnapshotPanel :api="promptSnapshot" />
-    <!-- In-place "set cloud provider API key" dialog (internal-edition
-         enhancement). Opened from CloudModelApiKeyOnboarding's CTA; saving
-         PUTs the provider config with the real api_key. Teleports to body. -->
-    <SetApiKeyDialog
-      v-model:visible="apiKeyDialogVisible"
-      :provider-id="cloudModelStatus.providerNeedingKey.value ?? ''"
-      :loading="apiKeySaving"
-      @save="onSaveApiKey"
-      @cancel="apiKeyDialogVisible = false"
-    />
   </div>
 </template>
 

@@ -1385,126 +1385,6 @@ class WorkspaceSettings(BaseModel):
         return cleaned
 
 
-class UsageSettings(BaseModel):
-    """Anonymous usage-reporting config (internal-only feature).
-
-    Carries operator-tunable knobs for :mod:`qai.platform.usage`. The two
-    upstream endpoints are deliberately NOT defaulted here: their internal
-    default values live inside :mod:`qai.platform.usage` (a module physically
-    excluded from external artifacts via ``manifest.toml [exclude]``), so this
-    shared-kernel ``settings.py`` source — which ships under BOTH editions —
-    contains NO internal-network domain literal. The external artifact's
-    ``check_release.py`` sensitive-word scan therefore finds nothing here
-    (edition-dual-form-design.md §5.2 / §7). When ``ceflow_url`` /
-    ``redkeep_url_template`` are left empty (the default) the registration seam
-    falls back to the embedded internal defaults; an operator may still pin an
-    explicit endpoint via ``[usage] ...`` config. No environment variable
-    participates (hard constraint ①): the V1 ``QAIFORGE_USAGE_TOOLNAME`` /
-    ``QAIFORGE_USAGE_TLS_VERIFY`` env knobs are retired in favour of these
-    typed config fields.
-
-    The usage reporter is registered ONLY under the internal edition
-    (``settings.is_internal`` gate in ``apps/api/lifespan.py``); the external
-    edition never schedules it (runtime-gate layer of the four-layer defence)
-    and the module is additionally physically excluded from external
-    artifacts (``manifest.toml [exclude]``, owned by S-C).
-    """
-
-    enabled: bool = Field(
-        default=True,
-        description=(
-            "Master switch for anonymous usage reporting. When True (default) "
-            "AND the runtime is the internal edition, the lifespan registers "
-            "the 24h reporter. Set False to disable reporting even on internal "
-            "builds without touching the edition. The external edition never "
-            "registers the reporter regardless of this flag (is_internal gate)."
-        ),
-    )
-    ceflow_url: str = Field(
-        default="",
-        description=(
-            "ceflow structured-usage POST endpoint. Empty (the safe default in "
-            "this shared-kernel source) means 'use the internal-edition default "
-            "embedded in :mod:`qai.platform.usage` (a module physically "
-            "excluded from external artifacts via ``manifest.toml [exclude]``). "
-            "Operators may override via ``[usage] ceflow_url`` config. Keeping "
-            "the literal OUT of this shared-kernel source ensures the external "
-            "artifact's ``check_release.py`` sensitive-word scan never finds "
-            "an internal-network domain in ``settings.py`` (which ships under "
-            "both editions). V1 parity: ``usage_reporter.py`` ``_CEFLOW_URL``."
-        ),
-    )
-    redkeep_url_template: str = Field(
-        default="",
-        description=(
-            "RedKeep legacy-metrics GET URL template (placeholders "
-            "``{toolname} {username} {logsize} {hours}``). Empty (default) "
-            "means 'use the internal-edition default embedded in "
-            ":mod:`qai.platform.usage`'. Operators may override via "
-            "``[usage] redkeep_url_template`` config. Same rationale as "
-            "``ceflow_url`` for keeping the literal out of this shared-kernel "
-            "source. V1 parity: ``usage_reporter.py`` "
-            "``_REDKEEP_URL_TEMPLATE``."
-        ),
-    )
-    toolname: str = Field(
-        default="QAI Appbuilder",
-        description=(
-            "Reporting tool name (V1 parity: ``_DEFAULT_TOOLNAME``). The V1 "
-            "``QAIFORGE_USAGE_TOOLNAME`` env override is retired (hard "
-            "constraint ①); override via ``[usage] toolname`` config instead."
-        ),
-    )
-    function: str = Field(
-        default="Chat",
-        description="Static ceflow ``payload.function`` value (V1 parity).",
-    )
-    sub_function: str = Field(
-        default="Chat",
-        description="Static ceflow ``payload.Sub-function`` value (V1 parity).",
-    )
-    redkeep_logsize_kb: int = Field(
-        default=2,
-        ge=0,
-        description="RedKeep ``logsizeKB`` query value (V1 parity: 2).",
-    )
-    redkeep_saving_hours: float = Field(
-        default=0.2,
-        ge=0.0,
-        description="RedKeep ``mm_saving_hours`` query value (V1 parity: 0.2).",
-    )
-    http_timeout_seconds: float = Field(
-        default=5.0,
-        gt=0.0,
-        description="Per-request HTTP timeout in seconds (V1 parity: 5.0).",
-    )
-    interval_seconds: int = Field(
-        default=12 * 60 * 60,
-        gt=0,
-        description=(
-            "Delay between two successive reports (12h). Used as "
-            "the BackgroundTaskManager ``interval_seconds``."
-        ),
-    )
-    initial_delay_seconds: float = Field(
-        default=2.0,
-        ge=0.0,
-        description=(
-            "Delay before the first report so the startup burst completes "
-            "first (V1 parity: ``initial_delay_seconds=2.0``)."
-        ),
-    )
-    tls_verify: bool = Field(
-        default=False,
-        description=(
-            "Verify TLS certificates for the usage endpoints. Defaults False "
-            "(V1 parity): the internal metrics host's certificate may "
-            "not be trusted by the OS store. Applies ONLY to the two usage "
-            "endpoints (a dedicated httpx client), never globally."
-        ),
-    )
-
-
 class QaiServiceSettings(BaseModel):
     """QAI Service token-pool broker config (external-developer token pool).
 
@@ -1528,47 +1408,8 @@ class QaiServiceSettings(BaseModel):
     * ``base_url`` is deliberately **not defaulted**. The endpoint is
       deployment data that belongs in the factory config seed
       (``factory/_source/service_config.json`` → ``data/config/``), not in
-      this shared-kernel source: ``settings.py`` ships under BOTH editions,
-      and a hardcoded intranet host here would trip the external artifact's
-      ``check_release.py`` sensitive-word scan (same rationale as
-      :class:`UsageSettings.ceflow_url`). Empty ``base_url`` ⇒ the feature is
-      inert regardless of ``enabled``.
-
-    Audience + edition plan
-    -----------------------
-    The token pool exists for **external** developers: an internal user already
-    reaches the models through the internal gateway, so metering their usage
-    against an external allowance would be double-counting.
-
-    **Current (joint-test) state — deliberately ungated.** BOTH editions run
-    the pool so the flow can be exercised on a dev source tree, which always
-    self-reports ``edition="internal"`` (a dev tree has no ``build_info.json``;
-    see :data:`_DEFAULT_EDITION`). Gating it now would make the feature
-    untestable on the very machines developing it.
-
-    **Intended end state — external-only.** Once the flow is stable, gate it
-    with ``if not settings.is_internal:`` — note this is the INVERSE of the
-    usual internal-only gate (``if settings.is_internal:`` guards
-    :class:`UsageSettings`, MB Pro, GoMaster …), and would be this repo's first
-    external-only capability. Two consequences worth stating plainly:
-
-    * The cutover is a **runtime gate only**. Do NOT add the pool to
-      ``manifest.toml [exclude]`` and do NOT add its endpoint to
-      ``check_release.SENSITIVE_KEYWORDS``: those are layers of the
-      internal-asset defence, whose job is keeping things OUT of the external
-      artifact. Here the external artifact is the one that must ship the
-      feature. The endpoint is already absent from every shipped source file
-      (it lives only in the factory config seed), so nothing needs scrubbing.
-    * After the gate lands, the pool becomes **invisible on a dev tree**. To
-      exercise it then, either run a packaged artifact or pin
-      ``edition = "external"`` in the local TOML / overrides (both outrank the
-      ``build_info.json``-derived default — see :func:`load_settings`).
-
-    The single natural gate point is the apps-layer DI seam that resolves the
-    pool's credential (``apps/api/_model_resolver_bridge``): with no JWT the
-    provider yields no credential, the pool's models stop resolving, and the
-    sidebar gauge hides itself — one branch, and the capability disappears
-    coherently front to back.
+      this shared-kernel source. Empty ``base_url`` ⇒ the feature is inert
+      regardless of ``enabled``.
     """
 
     enabled: bool = Field(
@@ -2028,7 +1869,6 @@ class Settings(BaseSettings):
     tools: ToolsSettings = Field(default_factory=ToolsSettings)
     tool_output: ToolOutputSettings = Field(default_factory=ToolOutputSettings)
     workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
-    usage: UsageSettings = Field(default_factory=UsageSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
     computer: ComputerSettings = Field(default_factory=ComputerSettings)
     # QAI Service token pool (external-developer token pool). Tail-appended
@@ -2047,14 +1887,13 @@ class Settings(BaseSettings):
     #
     # ``platform`` is the single source of truth: ``domain`` never reads
     # edition; ``application`` / ``adapters`` / ``interfaces`` read it through
-    # the injected ``Settings`` (``container.settings.edition`` /
-    # ``container.settings.is_internal``).
+    # the injected ``Settings`` (``container.settings.edition``).
     edition: str = Field(
         default="internal",
         description=(
-            "'internal' (dev source tree / internal release — full feature "
-            "set) or 'external' (packaged external release — internal "
-            "features/assets gated off). Resolved at load time from "
+            "'internal' (dev source tree) or 'external' (packaged release). "
+            "Informational only (reported by /api/system/edition). Resolved "
+            "at load time from "
             "``<repo_root>/build_info.json`` with NO environment variable "
             "participation; defaults to ``internal`` when the marker file is "
             "absent (the dev source tree)."
@@ -2064,28 +1903,22 @@ class Settings(BaseSettings):
     # 2026-07-10 — unified TLS/SSL verification switch.
     # Controls ALL outbound HTTPS connections in the process: web_fetch tool,
     # LLM stream, LLM title generator, MCP client, channels (Feishu / HTTP
-    # proxy), Auth (Okta), and Usage reporting.
+    # proxy) and Auth (Okta).
     #
-    # Default is edition-derived (injected by ``load_settings`` before the
-    # TOML / env / override layers so those can still override it):
-    #   internal  → False  (self-signed corporate gateways are common in dev)
-    #   external  → True   (packaged release must verify certificates)
-    #
-    # Can be overridden via env ``QAI_SSL_VERIFY=true/false`` or TOML
+    # Default is True (verify certificates). Can be overridden via env
+    # ``QAI_SSL_VERIFY=true/false`` or TOML
     # ``ssl_verify = true``.
     ssl_verify: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Verify TLS/SSL certificates for outbound HTTPS connections. "
             "Controls: web_fetch tool, LLM stream, LLM title generator, "
             "MCP client (HTTP + stdio cert env), channels (Feishu WS / "
-            "HTTP proxy factory), Auth (Okta token/JWKS), Usage reporting. "
+            "HTTP proxy factory), Auth (Okta token/JWKS). "
             "NOT yet controlling: Feishu/WeChat SDK requests (sdk_network.py "
             "monkey-patch), MCP registry source (QAI_CHAT_MCP_REGISTRY_VERIFY_TLS), "
             "service/model catalog downloads (forge version_check). "
-            "Default is edition-derived: False for 'internal' (dev / "
-            "self-signed corporate gateways), True for 'external' (packaged "
-            "release). Override via env QAI_SSL_VERIFY or TOML ssl_verify."
+            "Default True. Override via env QAI_SSL_VERIFY or TOML ssl_verify."
         ),
     )
 
@@ -2099,17 +1932,6 @@ class Settings(BaseSettings):
         return lower
 
     # ---- convenience ----
-
-    @property
-    def is_internal(self) -> bool:
-        """``True`` when running the internal (full-feature) edition.
-
-        Convenience for ``settings.edition == "internal"`` so callers do not
-        compare string literals. internal-only registration / mounting is
-        gated with ``if container.settings.is_internal:`` (the runtime-gate
-        layer of the four-layer internal-asset defence).
-        """
-        return self.edition == "internal"
 
     def data_paths(self) -> DataPaths:
         """Return a ``DataPaths`` rooted at ``data.data_dir``."""
@@ -2265,22 +2087,6 @@ def load_settings(
     resolved_edition = _resolve_build_info_edition(repo_root)
     if resolved_edition is not None:
         merged["edition"] = resolved_edition
-    # 2026-07-10 — derive ssl_verify default from edition (same priority as
-    # edition: below TOML / env / overrides so those can still override it).
-    # external (packaged release) → True (verify certs); internal (dev) → False.
-    # We must consider all edition sources to compute the effective edition at
-    # this point: build_info (already in merged) + file_data + env_overrides +
-    # overrides (caller-supplied). We peek at all of them to find the highest-
-    # priority edition value, then inject ssl_verify ONLY when it has not been
-    # explicitly set by any of those sources (setdefault semantics).
-    _peek_edition = (
-        (overrides or {}).get("edition")
-        or env_overrides.get("edition")
-        or file_data.get("edition")
-        or merged.get("edition")
-        or "internal"
-    )
-    merged.setdefault("ssl_verify", _peek_edition == "external")
     _deep_merge(merged, file_data)
     _deep_merge(merged, env_overrides)
     if overrides:

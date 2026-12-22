@@ -23,14 +23,6 @@ const modeIntro: MessageSchema["modeIntro"] = {
     chipMyApps: "打開我的 Apps",
     chipPromote: "推送到 App Builder",
   },
-  gomaster: {
-    title: "GoMaster 快速指引",
-    subtitle: "雲端驅動的一鍵 ONNX 最佳化：上傳 → 最佳化 → 下載。",
-    step1: "點擊「開始最佳化」，選擇你的 ONNX 模型檔案。",
-    step2: "任務在雲端執行，進度會即時推送到抽屜中。",
-    step3: "完成後即可下載最佳化後的模型與效能報告。",
-    chipOptimize: "開始最佳化",
-  },
   modelBuilder: {
     title: "Model Builder 快速指引",
     subtitle: "把來源模型轉換為 QNN/SNPE 執行包並推送到 App Builder。",
@@ -60,16 +52,6 @@ const modeIntro: MessageSchema["modeIntro"] = {
     ex2Prompt: "從 Qualcomm AI Hub 下載預編譯的 Zipformer 語音辨識模型，在 NPU 上對一個範例音訊檔案進行推理測試。",
     ex3Label: "下載模型並推送到 App Builder",
     ex3Prompt: "從 Qualcomm AI Hub 下載一個預編譯的圖像分類模型（如 Inception v3），在 NPU 上驗證推理通過後，把它打包並推送到 App Builder。",
-  },
-  pro: {
-    title: "增強模式（Pro）快速指引",
-    subtitle: "把繁重的模型轉換任務交給遠端 GPU Agent 自動完成。",
-    step1: "點「設定」設定遠端 GPU Agent 的位址、帳號與埠號。",
-    step2: "點「連線」——系統會自動挑一台閒置機器建立工作階段。",
-    step3: "像日常聊天一樣描述轉換需求，Agent 會自動接手全流程。",
-    step4: "Builder 狀態列可以展開，方便操作頂部按鈕。",
-    chipSettings: "打開設定",
-    chipConnect: "連線 GPU Agent",
   },
   code: {
     title: "程式碼模式快速指引",

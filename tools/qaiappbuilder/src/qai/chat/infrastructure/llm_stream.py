@@ -84,10 +84,6 @@ from qai.chat.application.ports import (
 )
 from qai.chat.domain.error_disposition import retry_disposition_for
 from qai.chat.domain.stream_frame import StreamFrame, StreamFrameType
-from qai.platform.qgenie_user_agent import (
-    TRAFFIC_CLASS_VALUES,
-    with_quota_user_agent,
-)
 from qai.chat.infrastructure.message_sanitizer import (
     flatten_tool_calls_without_signature,
     sanitize_messages_tool_call_names,
@@ -1339,11 +1335,8 @@ class HttpOpenAICompatibleLLMStream:
             return
 
         url = f"{self._base_url}/chat/completions"
-        # Read the traffic-class hint BEFORE ``_build_payload`` runs: that call
-        # consumes ``request.extra``'s ``__``-prefixed control keys.
-        traffic_class = _traffic_class_hint(request)
         payload = self._build_payload(request)
-        headers = self._build_headers(traffic_class=traffic_class)
+        headers = self._build_headers()
         model_id = payload.get("model", self._model) or self._model
         _effort_key = (self._base_url or "", str(model_id))
         if (
@@ -3137,47 +3130,15 @@ class HttpOpenAICompatibleLLMStream:
 
         return payload
 
-    def _build_headers(
-        self, *, traffic_class: str | None = None
-    ) -> dict[str, str]:
-        """Assemble outbound headers.
-
-        ``traffic_class`` (``"Api"`` / ``"UI"``) selects the ``User-Agent``.
-        QGenie picks the quota bucket it bills a request to purely from that
-        header — a UA containing ``claude-cli`` lands in its ``UI`` bucket,
-        anything else in ``Api`` — so this is the only lever that moves a
-        request between the two independent allowances. Verified over 19 A/B
-        request pairs; host, endpoint and auth scheme make no difference.
-
-        Absent the hint no ``User-Agent`` is set, which preserves the previous
-        behaviour exactly (httpx supplies its own default) for every provider
-        that has no notion of traffic classes.
-        """
+    def _build_headers(self) -> dict[str, str]:
+        """Assemble outbound headers (no ``User-Agent``: httpx supplies its own)."""
         headers = {
             "Accept": "text/event-stream",
             "Content-Type": "application/json",
         }
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        return with_quota_user_agent(headers, traffic_class)
-
-
-def _traffic_class_hint(request: LLMStreamRequest) -> str | None:
-    """Pull the per-request QGenie traffic-class hint out of ``extra``.
-
-    Uses the established ``__``-prefixed adapter-control-key convention (the
-    same channel ``__model_params__`` travels on) rather than a new constructor
-    argument, because the choice is per REQUEST: the user may switch buckets
-    mid-session after one runs dry, and the stream object outlives that.
-
-    Returns ``None`` for anything unrecognised so a malformed hint degrades to
-    "no UA override" instead of silently billing the wrong bucket.
-    """
-    extra = getattr(request, "extra", None)
-    if not isinstance(extra, dict):
-        return None
-    hint = extra.get("__traffic_class__")
-    return hint if hint in TRAFFIC_CLASS_VALUES else None
+        return headers
 
 
 def _default_client_factory(

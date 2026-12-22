@@ -123,7 +123,7 @@ export function usePromoteReadyDetection(): UsePromoteReadyDetection {
 
   // ── Eligibility gate ───────────────────────────────────────────────────────
   // The CTA only makes sense in modes where Promote is a natural next step.
-  // Anywhere else (plain chat, translate, gomaster, ppt, code, pro, etc.) it
+  // Anywhere else (plain chat, translate, ppt, code, etc.) it
   // would be an unrelated interruption.
   const activeMode = computed<string>(() => store.activeTab?.activeMode ?? "");
   const modeAllowsCta = computed<boolean>(

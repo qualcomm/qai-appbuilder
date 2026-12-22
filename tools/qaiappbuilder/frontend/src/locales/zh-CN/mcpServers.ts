@@ -106,10 +106,6 @@ const mcpServers = {
     sourceOAuthPending: "浏览器认证页面已打开 — 请登录后即可加载该注册表源。",
     envFieldsHint: "该服务器需要凭据。",
     headerFieldsHint: "该服务器需要凭据。",
-    headerLabels: {
-      cebotXUserId: "Qualcomm 用户名（邮箱前缀，如 johndoe）",
-    },
-    credentialDeferredHint: "注意：用户名将在首次调用工具时验证，请确保填写正确。",
     oauthHint: "点击「认证」按钮打开 Microsoft Entra 登录页面，登录后 Bearer token 将自动填入。",
     oauthButton: "认证",
     oauthPending: "等待登录完成…",

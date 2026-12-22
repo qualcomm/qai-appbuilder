@@ -30,7 +30,6 @@
  */
 import { defineStore } from "pinia";
 import { fetchAuthMe, renewSession, type AuthUser } from "@/api/auth";
-import { apiJson } from "@/api";
 
 /**
  * How long after a SUCCESSFUL login a stale in-flight 401 is ignored.
@@ -152,14 +151,6 @@ export const useAuthStore = defineStore("auth", {
       if (state.expiresAt === null) return null;
       return state.expiresAt - Math.floor(Date.now() / 1000);
     },
-
-    /** True when the user is authorized to use Model Builder Pro. */
-    isMbProAuthorized: (state): boolean =>
-      state.user?.is_mb_pro_authorized === true,
-
-    /** True when the LDAP check failed at login (show "service unavailable"). */
-    mbProAccessCheckFailed: (state): boolean =>
-      state.user?.mb_pro_access_check_failed === true,
   },
 
   actions: {
@@ -247,23 +238,6 @@ export const useAuthStore = defineStore("auth", {
       } catch {
         // Network hiccup — leave state as-is; the timer will retry, and
         // any real 401 on a business call re-prompts anyway.
-      }
-    },
-
-    /**
-     * Re-check Model Builder Pro authorization without logging out.
-     * Updates the session cookie server-side and refreshes local auth state.
-     * Called from the Pro toolbar's「刷新权限」button.
-     */
-    async refreshMbProAccess(): Promise<void> {
-      try {
-        await apiJson("POST", "/api/mb-pro-session/refresh-access");
-        // Force a fresh /api/auth/me fetch by clearing any in-flight dedup
-        // so the new cookie (written by refresh-access) is read immediately.
-        this.inflight = null;
-        await this.refresh();
-      } catch {
-        // Network failure — leave state as-is; UI shows "service unavailable"
       }
     },
 

@@ -26,7 +26,6 @@ STAGE_NAMES: tuple[str, ...] = (
     "data_dir",
     "seed_defaults",
     "secret_bootstrap",
-    "edition_secrets",
 )
 
 
@@ -84,7 +83,6 @@ def run(
     secret_backend: Any = None,
     timestamp: str | None = None,
     skip_stages: tuple[str, ...] = (),
-    is_internal: bool | None = None,
 ) -> RunResult:
     """Run the four-stage install pipeline.
 
@@ -108,14 +106,6 @@ def run(
         skip_stages: names of stages to skip entirely (e.g.
             ``("compile_factory",)`` for production installs that
             already ship the bundle).
-        is_internal: explicit edition gate for the ``edition_secrets``
-            stage. ``None`` lets that stage resolve via
-            ``Settings.is_internal`` (degrades to internal for the dev
-            source tree). The CLI resolves this from
-            ``<data_root.parent>/build_info.json`` and passes it
-            explicitly so the gate is correct on external artifacts
-            without relying on the edition package being physically
-            absent (defence layer 1, not just layer 2).
 
     Returns:
         :class:`RunResult` with one :class:`StageResult` per stage
@@ -217,32 +207,6 @@ def run(
             data_root=data_root,
             factory_root=factory_root,
             secret_backend=secret_backend,
-            result=result,
-        )
-        if mode == "apply" and not ok:
-            return result
-
-    # Stage 5: edition_secrets (internal-only) ---------------------------------
-    # Provisions internal-edition factory cloud-provider API keys (e.g.
-    # the default provider) into the SecretStore. No-op on external editions (gated
-    # behind ``settings.is_internal`` inside the stage) and when no edition
-    # factory keys are declared. Runs AFTER secret_bootstrap so the namespace
-    # placeholder (if any) is already registered and this stage can overwrite
-    # the empty placeholder with the real factory value.
-    if "edition_secrets" in skip:
-        _push_skipped(
-            result,
-            name="edition_secrets",
-            mode=mode,
-            note="skipped via --skip",
-        )
-    else:
-        ok = _run_stage_edition_secrets(
-            mode=mode,
-            data_root=data_root,
-            factory_root=factory_root,
-            secret_backend=secret_backend,
-            is_internal=is_internal,
             result=result,
         )
         if mode == "apply" and not ok:
@@ -420,70 +384,6 @@ def _run_stage_secret_bootstrap(
     _LOGGER.info(
         "install.stage.end",
         stage="secret_bootstrap",
-        exit_code=sub.exit_code,
-        errors=error_count,
-    )
-    return sub.exit_code == 0
-
-
-def _run_stage_edition_secrets(
-    *,
-    mode: Mode,
-    data_root: Path,
-    factory_root: Path,
-    secret_backend: Any,
-    result: RunResult,
-    is_internal: bool | None = None,
-) -> bool:
-    # Runtime import keeps the dependency graph lazy and tolerates an
-    # external artifact that physically excluded the edition stage (the
-    # ImportError path below records a clean skip, not a failure).
-    try:
-        from tools.init.edition_secrets import run as _run
-    except ImportError as exc:  # pragma: no cover — only if pkg excluded
-        report = InitReport(
-            initialiser="edition_secrets",
-            mode=mode,
-            data_root=str(data_root),
-            factory_root=str(factory_root),
-        )
-        report.add(InitReportEntry(
-            initialiser="edition_secrets.skipped",
-            location="skipped_empty",
-            target="edition_secrets",
-            note=f"edition_secrets package not present (external?): {exc}",
-        ))
-        result.stages.append(StageResult(
-            name="edition_secrets",
-            exit_code=0,
-            report_summary=report.render_summary(),
-            error_count=0,
-        ))
-        return True
-
-    _LOGGER.info(
-        "install.stage.start",
-        stage="edition_secrets",
-        mode=mode,
-    )
-    sub = _run(
-        mode=mode,
-        data_root=data_root,
-        factory_root=factory_root,
-        secret_backend=secret_backend,
-        is_internal=is_internal,
-    )
-    summary = sub.report.render_summary()
-    error_count = len(sub.report.errors)
-    result.stages.append(StageResult(
-        name="edition_secrets",
-        exit_code=sub.exit_code,
-        report_summary=summary,
-        error_count=error_count,
-    ))
-    _LOGGER.info(
-        "install.stage.end",
-        stage="edition_secrets",
         exit_code=sub.exit_code,
         errors=error_count,
     )

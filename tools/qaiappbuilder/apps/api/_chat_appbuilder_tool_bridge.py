@@ -121,7 +121,7 @@ APPBUILDER_RUN_SCHEMA: dict[str, Any] = {
                     "description": (
                         "The model Pack ID to run. Must be one of the "
                         "available models listed in the system prompt. "
-                        "Examples: 'real-esrgan-x4plus', 'ppocrv4', "
+                        "Examples: 'real-esrgan-x4plus', "
                         "'inception-v3', 'whisper-base', 'zipformer-zh', "
                         "'melotts-zh'."
                     ),

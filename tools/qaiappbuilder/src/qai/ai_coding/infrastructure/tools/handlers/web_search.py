@@ -7,11 +7,9 @@
 Resolves a query (and optional ``provider`` id + ``count``) through an injected
 search-provider registry and returns a structured, ranked result list. The
 registry is the pluggable extension point; its registry + the multi-engine
-``web`` provider live in the shared-kernel package ``qai.platform.web_search``
-and ship to BOTH editions, so the ``apps/api`` DI seam builds a non-empty
-registry internally AND externally → ``web_search`` is available under both
-editions. (The intranet ``cebot`` provider remains internal-only, added only
-when ``settings.is_internal``.) The tool is registered whenever a
+``web`` provider live in the shared-kernel package ``qai.platform.web_search``,
+so the ``apps/api`` DI seam builds a non-empty registry → ``web_search`` is
+available. The tool is registered whenever a
 ``search_registry`` is injected (see ``registry.build_default_tool_handlers``).
 
 This module deliberately does NOT import any provider package: the handler

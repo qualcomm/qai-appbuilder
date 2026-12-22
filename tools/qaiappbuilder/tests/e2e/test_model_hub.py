@@ -7,8 +7,9 @@
 
 Endpoints (``interfaces/http/routes/model_catalog.py``, prefix ``/api/model-catalog``):
 ``/entries``, ``/entries/{id}``, ``/entries/{id}/versions[/{vid}]``, ``/providers``,
-``/providers/{id}``, ``/cloud-models``, ``/cloud-models/permissions``, ``/qgenie-quota``,
-``/query-services``, plus the not-found/validation edges of ``/verify`` and ``/download``.
+``/providers/{id}``, ``/cloud-models``, ``/cloud-models/permissions``, plus the
+not-found/validation edges of ``/verify`` and ``/download``, and the removed internal-only
+``/qgenie-quota`` / ``/query-services`` routes (must be 404).
 
 NOT covered (deliberately):
 
@@ -20,7 +21,6 @@ NOT covered (deliberately):
   fixture asserts the keyring holds nothing for this module's ids.
 * **Network.** ``/release-manifest/refresh``, a real download, and ``/verify`` against a real blob
   need the network / real files (MH-02). Only their not-found and validation edges run.
-* **The qgenie / query-service paths on an INTERNAL edition** - this checkout is the external edition.
 
 Isolation (verified): every row lives in the throw-away ``<data_dir>/db/qai.db``
 (``model_catalog_*`` tables and ``kv_user_prefs``); the real data dir was untouched. Startup may
@@ -696,17 +696,13 @@ def test_cloud_model_permissions_snapshot_shape(api: httpx.Client) -> None:
         assert set(per_model.values()) <= PERMISSION_VALUES
 
 
-def test_external_edition_hides_internal_only_surfaces(api: httpx.Client) -> None:
-    ed = api.get("/api/system/edition").json()
-    if ed.get("is_internal"):
-        pytest.skip("internal edition: the qgenie / query-services surfaces are live and need the network")
-    q = api.get(f"{M}/qgenie-quota")
-    assert q.status_code == 200
-    body = q.json()
-    assert body["available"] is False and body["error"] == "not_configured" and body["models"] == {}
-    assert body["cost"] is None
-    assert api.get(f"{M}/qgenie-quota", params={"force": "true"}).json()["available"] is False
-    assert api.get(f"{M}/query-services").json() == {"services": []}
+def test_removed_qgenie_quota_route_is_404(api: httpx.Client) -> None:
+    assert api.get(f"{M}/qgenie-quota").status_code == 404
+    assert api.get(f"{M}/qgenie-quota", params={"force": "true"}).status_code == 404
+
+
+def test_removed_query_services_route_is_404(api: httpx.Client) -> None:
+    assert api.get(f"{M}/query-services").status_code == 404
 
 
 @pytest.mark.parametrize(

@@ -368,8 +368,6 @@ const chat = {
   modelDropdownDblClickExpand: "雙擊展開",
   modelDropdownDblClickCollapse: "雙擊收合",
   modelDropdownGroupCloud: "雲端模型",
-  modelDropdownGroupQueryServices: "查詢服務",
-  modelDropdownQueryServiceBadge: "查詢",
   modelDropdownLocalOfflineTitle: "本機 — 服務未啟動",
   modelDropdownLocalOnlineTitle: "本機 — 服務運行中",
   modelDropdownLocalOfflineDesc: "本機端側模型服務尚未啟動（連接埠 8910）。",
@@ -1010,21 +1008,6 @@ const chat = {
     tabLabel: "搜尋",
     subtitle:
       "管理 Agent 搜尋工具背後的搜尋引擎：依需求開關、檢視實測品質、設定 API Key。",
-    groupTitle: "搜尋來源",
-    mode: {
-      label: "搜尋模式",
-      cebotOnly: "僅 CEBot",
-      webOnly: "僅 Web 搜尋",
-      both: "兩個都開(預設)",
-    },
-    defaultProvider: {
-      label: "預設使用",
-      cebot: "CEBot",
-      web: "Web 搜尋",
-      auto: "自動",
-    },
-    description:
-      "選擇 Agent 搜尋工具使用的資料來源。CEBot 涵蓋內部知識庫,Web 搜尋涵蓋公網。",
     advanced: {
       toggle: "進階(每引擎健康度)",
       loading: "正在載入引擎…",

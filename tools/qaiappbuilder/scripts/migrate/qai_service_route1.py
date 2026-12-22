@@ -10,9 +10,8 @@ Background
 Two related changes shipped together in the ``bugfix/qai-service-integration``
 branch:
 
-  1. The QAI Service deployment moved off ``14.103.220.205:8012``. Both
-     editions moved, at different times and onto different addresses — see
-     "Edition split" below.
+  1. The QAI Service deployment moved off ``14.103.220.205:8012`` — see
+     "Target host" below.
   2. Its exposed model list collapsed from three per-vendor entries
      (``qai-service::anthropic::claude-4-6-sonnet`` /
      ``qai-service::azure::gpt-5.5`` /
@@ -25,20 +24,10 @@ the current external address. But ``factory/`` is consumed only by
 user who merely ``git pull``s the new code keeps the three defunct models AND
 the old address in their live ``data/db/qai.db``, and the UI still shows them.
 
-The host is a second, independent axis. ``factory/`` seeds the EXTERNAL
-address (it ships to external), so:
-
-* on the **external** edition this migrator is what carries an EXISTING
-  install from the legacy address onto the current one seeded in ``factory/``;
-  a fresh external install is already correct and the ``LIKE`` guards below
-  make the host steps a no-op on it.
-* on the **internal** edition it additionally applies the intranet override —
-  on an upgrade AND on a fresh install, whose seeded row holds the external
-  address that the ``LIKE`` guards match on the very first boot.
-
-Either way the override lives on this always-runs path rather than in the
-``[cloud_providers.*]`` install-seed path, which is idempotent on "row already
-exists" and would always lose to ``seed_defaults``.
+The host is a second, independent axis. ``factory/`` seeds the current
+address, so this migrator is what carries an EXISTING install from the legacy
+address onto it; a fresh install is already correct and the ``LIKE`` guards
+below make the host steps a no-op on it.
 
 This migrator runs on every lifespan startup (best-effort, non-fatal) and
 brings the runtime state forward, guarded so an operator who has already
@@ -74,8 +63,7 @@ Guards
   absent the write is skipped.
 - The two host-only steps (TOML rewrite, JWT clear) additionally
   short-circuit when the target host equals the legacy one. That case no longer
-  arises on either edition (both moved off the legacy address), but the check
-  is kept: it is what makes a fork that pins the target back to the legacy
+  arises, but the check is kept: it is what makes a fork that pins the target back to the legacy
   address a clean no-op instead of a pointless rewrite + sign-out.
 - The JWT clear is further gated on this run having actually changed
   host-bearing state (``kv_updates or toml_rewritten``). The ``_v2`` id bump
@@ -101,47 +89,16 @@ Environment-variable interaction
 rewrites the TOML on-disk so a future unset-of-env falls back to a
 sensible value — the env override still wins for this process.
 
-Edition split — which host this migrates TO
--------------------------------------------
-Both editions moved off ``14.103.220.205:8012``, but onto DIFFERENT addresses,
-so the target host is resolved per edition by :func:`_target_host`:
-
-* **external** → :data:`_EXTERNAL_HOST`, a literal in this file. It is the
-  public broker address and ships in ``factory/`` anyway, so there is nothing
-  to hide.
-* **internal** → ``[qai_service] origin`` from ``internal_config.toml`` (a file
-  inside the ``qai.platform.edition`` package, physically excluded from
-  external artifacts via ``scripts/release/manifest.toml [exclude]``) behind
-  the usual ``settings.is_internal`` gate. That address is an intranet host and
-  is never a literal in this file.
-
-Consequences:
-
-* On an **internal** build the migration retargets to the intranet host as
-  intended.
-* On an **external** build the edition package is absent (and the gate is
-  False anyway), :func:`_target_host` returns :data:`_EXTERNAL_HOST`, and
-  because that address now DIFFERS from ``_OLD_HOST`` the host rewrites are
-  live: an existing install has its stored address, its ``user_config.toml``
-  and its stale JWT carried over to the current broker. A fresh external
-  install is already seeded correct, so the ``LIKE`` guards make those same
-  steps a no-op on it. The model-list collapse (three per-vendor entries →
-  ``route-1``) applies on both editions — that part of the change is
-  edition-independent.
-
-The ``factory/`` seeds therefore carry the EXTERNAL address, which is what
-makes them safe to ship. The intranet address exists in exactly one file in
-the tree, and that file never leaves an internal build.
-
-check_release.py sensitive-word scan
-------------------------------------
-Only the EXTERNAL address appears as a literal in this file. The intranet
-host is read at runtime from the edition-excluded TOML and never written
-here, so this module — which ships under both editions — carries no
-internal-network literal for the external release scan to find. The
-intranet host is additionally listed in
-``scripts.release.check_release.SENSITIVE_KEYWORDS`` as the layer-4
-backstop, so a future re-hardcoding of it anywhere fails the release.
+Target host
+-----------
+The migration retargets the legacy ``14.103.220.205:8012`` address to
+:data:`_EXTERNAL_HOST` (the public broker address, which also ships in
+``factory/``). Because that address DIFFERS from ``_OLD_HOST`` the host
+rewrites are live: an existing install has its stored address, its
+``user_config.toml`` and its stale JWT carried over to the current broker. A
+fresh install is already seeded correct, so the ``LIKE`` guards make those same
+steps a no-op on it. The model-list collapse (three per-vendor entries →
+``route-1``) applies regardless.
 """
 
 from __future__ import annotations
@@ -180,79 +137,18 @@ _MIGRATION_ID = "qai_service_route1_2026_08_v2"
 
 _OLD_HOST = "14.103.220.205:8012"
 
-#: The external-edition QAI Service host. This address MOVED: the broker that
-#: used to answer on :data:`_OLD_HOST` now answers here. Kept as a module
-#: constant (not a literal at each use site) so the two editions read
-#: symmetrically below, and so the legacy → current mapping this migration
-#: implements is stated in exactly one place.
+#: The QAI Service host. This address MOVED: the broker that used to answer on
+#: :data:`_OLD_HOST` now answers here. Kept as a module constant so the legacy
+#: → current mapping this migration implements is stated in exactly one place.
 _EXTERNAL_HOST = "qai-service.qualcomm.com:8012"
 
 
 def _target_host() -> str:
-    """Return the QAI Service ``host:port`` this edition should point at.
-
-    Both deployments moved off :data:`_OLD_HOST`, onto different addresses: the
-    external broker to :data:`_EXTERNAL_HOST` (a literal here — it is the
-    public address and ships in ``factory/`` regardless), the internal one to
-    an intranet host that is never a literal in this file. The latter is read
-    from ``[qai_service] origin`` in ``internal_config.toml`` via
-    :func:`qai.platform.edition.loader.get_qai_service_origin`, whose package
-    is physically excluded from external artifacts
-    (``scripts/release/manifest.toml [exclude]``).
-
-    That indirection is the point, not a style choice. This module ships under
-    BOTH editions, so an internal-network literal here would (a) travel into
-    the external artifact and (b) have to be added to
-    ``check_release.SENSITIVE_KEYWORDS`` — which would then fail the external
-    release on this very file. Reading it from the edition-excluded TOML keeps
-    the literal out of every shipped source file, exactly as
-    :class:`~qai.platform.config.settings.QaiServiceSettings` documents for
-    ``base_url``.
-
-    Two independent conditions must both hold before we use the intranet host:
-
-    * ``settings.is_internal`` — the layer-3 runtime gate every other consumer
-      of this package uses. Without it a source checkout of the internal tree
-      that was *built* as external (or a mispackaged artifact that kept the
-      directory) would silently rewrite users onto an unreachable intranet
-      host. Note the gate is not redundant with the import guard below: it is
-      the check that survives a packaging mistake.
-    * a non-empty, parseable ``origin``.
-
-    Falls back to :data:`_EXTERNAL_HOST` otherwise. On an external artifact
-    that IS the correct target, so the migration retargets a legacy install
-    onto the current public broker; a config fault on an internal tree degrades
-    to the same public address rather than to the dead legacy one.
-    """
-    try:
-        from qai.platform.config.settings import load_settings
-
-        if not load_settings().is_internal:
-            return _EXTERNAL_HOST
-    except Exception:  # noqa: BLE001 — a config fault must not retarget anyone
-        return _EXTERNAL_HOST
-    try:
-        from qai.platform.edition.loader import get_qai_service_origin
-
-        origin = get_qai_service_origin()
-    except Exception:  # noqa: BLE001 — external artifact has no edition pkg
-        return _EXTERNAL_HOST
-    if not origin:
-        return _EXTERNAL_HOST
-    # Reduce the origin ("http://host:port") to "host:port" so the callers
-    # below can compose both the bare and the /v1 form themselves.
-    from urllib.parse import urlparse
-
-    try:
-        netloc = urlparse(origin).netloc
-    except ValueError:
-        return _EXTERNAL_HOST
-    return netloc or _EXTERNAL_HOST
+    """Return the QAI Service ``host:port`` this install should point at."""
+    return _EXTERNAL_HOST
 
 
-#: Resolved lazily (see :func:`_new_host`), never at import: ``load_settings``
-#: is not safe to call at module-import time from a migrator that lifespan
-#: imports inside a try block, and the tests need to vary the edition per case.
+#: Memo for :func:`_new_host`.
 _NEW_HOST_CACHE: str | None = None
 
 
@@ -670,8 +566,8 @@ def _rewrite_user_config_toml(
     if new_host == _OLD_HOST:
         # Nothing to retarget (a fork that pinned the target back to the legacy
         # address), and short-circuiting here means we do not even read the
-        # file. Neither shipped edition hits this any more — both moved off
-        # _OLD_HOST — but a pointless rewrite is still worth avoiding.
+        # file. Not hit any more (the target moved off _OLD_HOST), but a
+        # pointless rewrite is still worth avoiding.
         _log("skip.toml_same_host", path=str(path))
         return
 

@@ -528,8 +528,7 @@ async def _stream_discussion_sse(
             # A discussion is fully self-contained: every system-level LLM call
             # (intent / planner / validator / manager / social) resolves its
             # model from the mode template + roster, NEVER from the externally
-            # supplied tab model_id. Forcing this None severs the old
-            # query::mb_pro leak into discussions.
+            # supplied tab model_id.
             default_model_id=None,
             # UI language (en / zh-CN / zh-TW) for built-in template i18n
             # (migration 056): drives the runtime persona / mode-framing override

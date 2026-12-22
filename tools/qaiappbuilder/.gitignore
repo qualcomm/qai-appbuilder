@@ -35,6 +35,11 @@ frontend/playwright-report/
 *.tsbuildinfo
 .pnpm-store/
 npm-debug.log*
+# OpenAPI snapshot: intermediate input of `pnpm gen:types`, regenerated from the
+# backend by scripts/build/export_openapi.py (Build.bat / build.sh --full do it
+# automatically when it is missing). The generated frontend/src/types/api.ts IS
+# committed.
+/tools/openapi/api-snapshot.json
 
 # -------- Build / packaging outputs --------
 /build/

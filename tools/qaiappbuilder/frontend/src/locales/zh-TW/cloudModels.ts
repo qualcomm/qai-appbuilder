@@ -60,18 +60,8 @@ const cloudModels = {
     desc: "雲端模型已為你預先設定完成，只需填入 API 金鑰即可開始使用。",
     cta: "設定 API 金鑰",
   },
-  apiKeyDialog: {
-    title: "設定 API 金鑰",
-    subtitle: "此金鑰將套用於所有預設定的雲端模型。",
-    placeholder: "請輸入你的 API 金鑰",
-    save: "儲存",
-    cancel: "取消",
-    saveSuccess: "API 金鑰已儲存",
-    saveError: "儲存 API 金鑰失敗",
-  },
   apiKeyError: {
     message: "此雲端模型需要先設定 API 金鑰才能使用。",
-    setKeyCta: "設定 API 金鑰",
     goToSettingsCta: "雲端模型設定",
   },
   pinProvider: "置頂此 Provider",

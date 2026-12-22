@@ -19,6 +19,9 @@ REM   Build.bat            Fast build: vite build only (skips typecheck /
 REM                        lint / unit tests). Best for the iteration loop.
 REM   Build.bat --full     Full verified build: gen:types + typecheck + lint +
 REM                        unit tests + build. Use before sharing / releasing.
+REM                        Exports tools\openapi\api-snapshot.json from the
+REM                        backend first when it is missing (needs Setup.bat's
+REM                        Python venv).
 REM   Build.bat --install  Force pnpm install first (e.g. after deps change).
 REM                        By default install is skipped when node_modules is
 REM                        already present (fastest iteration).
@@ -207,6 +210,31 @@ goto done
 :full
 REM Full path: regenerate types + full verification + build.
 echo [INFO] Full verified build (gen:types + typecheck + lint + test + build)
+REM gen:types reads tools\openapi\api-snapshot.json, which is NOT committed
+REM (.gitignore). Export it from the backend first when it is missing; this
+REM needs the Python venv that Setup.bat creates (envs\%VENV_DIR_NAME%).
+if exist "%ROOT_DIR%tools\openapi\api-snapshot.json" goto snapshot_ready
+set "SNAPSHOT_PY=%ROOT_DIR%envs\%VENV_DIR_NAME%\Scripts\python.exe"
+if not exist "%SNAPSHOT_PY%" (
+    echo [ERROR] tools\openapi\api-snapshot.json is missing and the Python venv was not found:
+    echo [ERROR]   %SNAPSHOT_PY%
+    echo [ERROR] Run Setup.bat first, then re-run Build.bat --full.
+    call :fail 1
+    goto err
+)
+echo [INFO] OpenAPI snapshot missing; exporting it from the backend
+REM Run from the repo root (src layout) without disturbing the frontend pushd.
+set "_OLD_PYTHONPATH=%PYTHONPATH%"
+set "PYTHONPATH=%ROOT_DIR%src;%ROOT_DIR%."
+set "SNAPSHOT_RC=0"
+call "%SNAPSHOT_PY%" "%ROOT_DIR%scripts\build\export_openapi.py" || set "SNAPSHOT_RC=1"
+set "PYTHONPATH=%_OLD_PYTHONPATH%"
+if not "!SNAPSHOT_RC!"=="0" (
+    echo [ERROR] OpenAPI snapshot export failed.
+    call :fail 1
+    goto err
+)
+:snapshot_ready
 call pnpm gen:types || goto err
 call pnpm typecheck || goto err
 call pnpm lint || goto err
@@ -312,14 +340,18 @@ exit /b 0
 :err_desktop
 echo.
 echo [ERROR] Desktop build failed (exit code %DESKTOP_EXIT%).
-endlocal ^& exit /b %DESKTOP_EXIT%
+endlocal & exit /b %DESKTOP_EXIT%
+
+:fail
+REM Helper: set ERRORLEVEL to %1 so the following `goto err` reports it.
+exit /b %1
 
 :err
 set "EXIT_CODE=%ERRORLEVEL%"
 popd
 echo.
 echo [ERROR] Build failed (exit code %EXIT_CODE%).
-endlocal ^& exit /b %EXIT_CODE%
+endlocal & exit /b %EXIT_CODE%
 
 REM ===========================================================================
 REM  --help / -h / /?  (does nothing else; pure documentation)
@@ -342,7 +374,8 @@ echo                     iteration loop. Refreshes frontend\dist.
 echo.
 echo      --full         Full verified frontend build:
 echo                         gen:types + typecheck + lint + test + build.
-echo                     Use before sharing / releasing.
+echo                     Use before sharing / releasing. Exports the OpenAPI
+echo                     snapshot first when it is missing ^(needs the venv^).
 echo.
 echo      --install      Force `pnpm install` first ^(e.g. after deps change^).
 echo                     By default install is skipped when node_modules is

@@ -85,7 +85,6 @@ from qai.model_catalog.application.ports import (
 from qai.model_catalog.application.use_cases import (
     CancelDownloadUseCase,
     GetModelEntryUseCase,
-    GetQGenieQuotaUseCase,
     InMemoryPermissionSnapshotStore,
     ListCloudModelsUseCase,
     ListDownloadJobsUseCase,
@@ -108,7 +107,6 @@ from qai.model_catalog.application.use_cases import (
 from qai.model_catalog.infrastructure import (
     FileSystemBlobStore,
     HttpProviderProbe,
-    HttpQGenieQuota,
     HttpReleaseManifestFetcher,
 )
 from qai.platform.download import (
@@ -194,10 +192,6 @@ class ModelCatalogServices:
     # folds any real models it finds into the stored provider config
     # alongside the route-1 pseudo-model, which always stays first/default).
     sync_qai_service_models_use_case: SyncQaiServiceModelsUseCase
-    # QGenie dual-bucket quota reader (additive tail field). Separate from the
-    # qai-service token pool: that balance arrives on the stream, this one must
-    # be pulled from QGenie's own REST endpoints.
-    get_qgenie_quota_use_case: GetQGenieQuotaUseCase
 
 
 def build_model_catalog_services(
@@ -311,7 +305,7 @@ def build_model_catalog_services(
         # Inject the SecretStore so the provider list can report a per-provider
         # ``has_api_key`` flag (presence only — never the value). The UI uses
         # it to prompt for a key when a provider ships models but has none yet
-        # (internal-edition qgenie first-launch). Same namespace as the chat
+        # (e.g. a provider added before its key). Same namespace as the chat
         # read path in ``_model_resolver_bridge.py``.
         secret_store=getattr(container, "secret_store", None),
     )
@@ -375,19 +369,6 @@ def build_model_catalog_services(
         get_jwt=_get_qai_service_jwt,
     )
 
-    # ── QGenie dual-bucket quota ─────────────────────────────────────
-    # One adapter instance for the process so its last-good-snapshot cache and
-    # refresh cooldown are shared by every reader; a per-request instance would
-    # cache nothing and burn the upstream's ~60 s budget.
-    get_qgenie_quota = GetQGenieQuotaUseCase(
-        registry=provider_registry,
-        quota=HttpQGenieQuota(
-            ssl_verify=container.settings.ssl_verify,
-            ssl_verify_provider=build_ssl_verify_provider(container),
-        ),
-        secret_store=getattr(container, "secret_store", None),
-    )
-
     return ModelCatalogServices(
         # raw ports
         model_entry_repository=entry_repo,
@@ -418,7 +399,6 @@ def build_model_catalog_services(
         permission_snapshot_store=permission_store,
         probe_cloud_model_permissions_use_case=probe_permissions,
         sync_qai_service_models_use_case=sync_qai_service_models,
-        get_qgenie_quota_use_case=get_qgenie_quota,
     )
 
 

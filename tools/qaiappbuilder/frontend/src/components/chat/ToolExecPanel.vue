@@ -156,41 +156,13 @@ const { t } = useI18n();
 // The card header + tool chip stay visible so the user can click ▼ to
 // inspect any specific call. Everything else stays expanded.
 //
-// This set is the SINGLE source of truth for default-expand. The mapper
-// (``mb_pro_mapper.py``) does NOT truncate tool_call / tool_result payloads
-// at all — it emits them verbatim — so there is no server-side "skip
-// truncation for expanded tools" contract to keep in lock-step. Folding is
-// purely a front-end concern handled here.
-//
-// 2026-08-09: semantics INVERTED from a default-collapse blacklist to a
-// default-expand whitelist. Rationale: most tool_call cards carry long,
-// low-signal payloads (foreign-path scans, notebook maps, chipset lookups,
-// file writes, ...) — the assistant narrative already summarises them.
-// Only a short list of tools carries content the user actively needs to
-// SEE unfolded when it happens:
-//   - panel-rich cards (``show_*``) with dedicated GFM / step-table / map
-//     rendering — pointless collapsed (4)
-//   - core lifecycle: start/stop_model_builder (visible task boundaries)
-//     and confirm_model_builder (F-stage handoff, the payoff moment) (3)
-//   - approve_plan: the D-stage gate whose input (mismatch_resolutions)
-//     is the user's actual decision content (1)
-// Everything else (restart / request_fix / reject_plan / approve_restart /
-// reject_restart / enqueue / leave_queue / scan / lookup / write_file / ...)
-// defaults to collapsed; click the header ▼ to expand. Running cards still
-// auto-expand while in-flight — folding only kicks in on done/error.
-const DEFAULT_EXPANDED_TOOLS = new Set<string>([
-  // panel-rich (dedicated card content, GFM / step-table / map)
-  "show_step_progress",
-  "show_pipeline",
-  "show_briefing",
-  "show_notebook_map",
-  // core lifecycle — visible boundaries of the whole task
-  "start_model_builder",
-  "stop_model_builder",
-  "confirm_model_builder",
-  // approval gate whose input carries the user's decision
-  "approve_plan",
-]);
+// This set is the SINGLE source of truth for default-expand. Semantics: a
+// default-expand whitelist — most tool_call cards carry long, low-signal
+// payloads that the assistant narrative already summarises, so everything
+// NOT listed here defaults to collapsed; click the header ▼ to expand.
+// Running cards still auto-expand while in-flight — folding only kicks in on
+// done/error.
+const DEFAULT_EXPANDED_TOOLS = new Set<string>([]);
 // Tool-card bulk-collapse integration (2026-07-20). If the user has ever
 // clicked the topbar "Collapse/Expand Tool Cards" button (`ui.toolCardsCollapsed
 // !== null`), that global choice takes over: this card mounts into the chosen

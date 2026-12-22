@@ -8,7 +8,7 @@
 //
 // modeIntro (Plan §7 decision 5 — C+D): the collapsible mode-intro card
 // rendered by ChatMessageList at the top of the message list when the tab
-// is in App Builder / GoMaster / Model Builder mode AND already has messages
+// is in App Builder / Model Builder mode AND already has messages
 // (empty-state case is covered by the mode's dedicated empty-state screen).
 // =============================================================================
 
@@ -23,14 +23,6 @@ const modeIntro = {
     step3: "Open \"My Apps\" to run, package, or delete generated apps.",
     chipMyApps: "Open My Apps",
     chipPromote: "Promote to App Builder",
-  },
-  gomaster: {
-    title: "GoMaster — quick reference",
-    subtitle: "Cloud-driven one-click ONNX optimization. Upload → optimize → download.",
-    step1: "Click \"Start optimize\" and pick your ONNX model file.",
-    step2: "The task runs in the cloud; progress streams into the drawer.",
-    step3: "Download the optimized model + performance report when finished.",
-    chipOptimize: "Start optimize",
   },
   modelBuilder: {
     title: "Model Builder — quick reference",
@@ -61,16 +53,6 @@ const modeIntro = {
     ex2Prompt: "Download the pre-compiled Zipformer speech-recognition model from Qualcomm AI Hub and run inference on a sample audio file on the NPU.",
     ex3Label: "Download a model & promote to App Builder",
     ex3Prompt: "Download a pre-compiled image-classification model (e.g. Inception v3) from Qualcomm AI Hub, verify inference on the NPU, then package it and promote it to App Builder.",
-  },
-  pro: {
-    title: "Pro mode — quick reference",
-    subtitle: "Offload heavy model-conversion pipelines to a remote GPU Agent.",
-    step1: "Open Settings to configure the remote GPU-Agent host, account, and port.",
-    step2: "Click Connect — the pool auto-picks an idle machine and opens a session.",
-    step3: "Describe your conversion job in chat; the Agent takes over end-to-end.",
-    step4: "The Builder status bar can be expanded — handy for reaching the top-row buttons.",
-    chipSettings: "Open settings",
-    chipConnect: "Connect GPU Agent",
   },
   code: {
     title: "Code mode — quick reference",

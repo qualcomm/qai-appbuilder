@@ -1472,16 +1472,6 @@ def build_chat_services(container: Container) -> ChatServices:
             service_running_provider=_local_endpoint_provider.is_running,
         )
 
-    # Query-service routing (internal-only): a ``query::<id>`` model hint is
-    # dispatched to a QueryServiceAdapter built from edition config +
-    # SecretStore by the apps-layer bridge. The bridge returns ``None`` on
-    # external editions (the query_service subpackage + edition config are also
-    # physically excluded), so ``query::*`` hints there fall back to the default
-    # stream. Gated entirely behind ``settings.is_internal`` inside the bridge.
-    from ._query_service_bridge import make_query_stream_factory
-
-    _query_stream_factory = make_query_stream_factory(container=container, ids=ids)
-
     # ONE shared registry that learns each MODEL's prompt-cache read-back
     # behaviour at runtime (keyed on model_hint) and drives the tool-output
     # aging gate. Built once here and injected into the TWO collaborators that
@@ -1497,7 +1487,6 @@ def build_chat_services(container: Container) -> ChatServices:
         ids=ids,
         runtime_limit_store=runtime_limit_store,
         local_stream_factory=_local_stream_factory,
-        query_stream_factory=_query_stream_factory,
         family_max_tokens_overrides=family_max_tokens_overrides,
         # Persist per-model wire quirks the transport learns (e.g. a gateway that
         # needs reasoning_effort=none with tools) onto the model's saved config.
@@ -1520,9 +1509,8 @@ def build_chat_services(container: Container) -> ChatServices:
         # routing wrapper must honour ``Settings.ssl_verify`` exactly like the
         # ``default_stream`` (see ``_build_llm_stream`` below). Omitting this
         # left every routed provider transport on httpx's ``verify=True``
-        # default, so internal https gateways (cloud LLM service / internal LLM endpoint)
-        # failed SSL verification on the internal edition (ssl_verify=False)
-        # and looped forever on ``category=network`` connect errors.
+        # default, so gateways behind a MITM proxy (ssl_verify=False) failed SSL
+        # verification and looped forever on ``category=network`` connect errors.
         ssl_verify=container.settings.ssl_verify,
         # Live provider forwarded to each minted per-provider transport so the
         # global SSL toggle hot-applies to the CACHED transports at request time
@@ -3633,12 +3621,11 @@ def wire_web_search_tool_into_chat(
 ) -> None:
     """Post-build hook: wire the ``web_search`` tool into chat.
 
-    Builds the pluggable :class:`SearchProviderRegistry` at the DI seam: the
-    multi-engine ``web`` provider on BOTH editions, plus the intranet CEBot
-    provider only when ``container.settings.is_internal``. The registry is
-    ``None`` (and ``web_search`` unregistered) only in the extreme case where
-    even ``web`` fails to construct; otherwise the tool exists under both
-    editions (parity with how the conditional App Builder tools are wired).
+    Builds the pluggable :class:`SearchProviderRegistry` at the DI seam with
+    the multi-engine ``web`` provider. The registry is ``None`` (and
+    ``web_search`` unregistered) only in the extreme case where ``web`` fails
+    to construct (parity with how the conditional App Builder tools are
+    wired).
 
     Cross-context discipline: the bridge lives in ``apps/api`` (the only layer
     allowed to compose contexts); ``qai.chat`` never imports
@@ -3713,7 +3700,6 @@ def wire_web_search_tool_into_chat(
     register_web_search_tool_into_chat(
         tools=tools,
         search_registry=search_registry,
-        search_config_reader=_build_search_config_reader(container),
         file_guard=getattr(ai_coding, "file_guard", None),
     )
 
@@ -3753,41 +3739,6 @@ def wire_browser_tool_into_chat(
     from ._chat_browser_tool_bridge import register_browser_tool_into_chat
 
     register_browser_tool_into_chat(tools=tools, browser_manager=manager)
-
-
-def _build_search_config_reader(container: Any) -> Any:
-    """Per-turn reader of ``forge_config.chat.search`` (mode / default_provider).
-
-    Returns a zero-arg ASYNC callable that RE-READS the ``chat.search`` dict
-    from the ``forge.config`` user_prefs KV document on every call — the SAME
-    store the Settings panel ``POST /api/forge-config`` writes to. Re-reading
-    per call (not cached) is intentional: flipping the search-source toggle
-    takes effect on the NEXT turn WITHOUT a restart.
-
-    Previous implementation read ``<data>/config/forge_config.json`` (the file),
-    which is NOT updated by ``POST /api/forge-config`` (that writes to KV). This
-    caused the user's search-mode choice to be silently ignored (bug: always
-    "both" regardless of setting).
-    """
-
-    async def _read() -> dict[str, Any]:
-        try:
-            up = getattr(container, "user_prefs", None)
-            if up is None:
-                return {}
-            load_uc = getattr(up, "load_document_use_case", None)
-            if load_uc is None:
-                return {}
-            doc = await load_uc.execute("forge.config")
-            chat_cfg = (doc or {}).get("chat")
-            if not isinstance(chat_cfg, dict):
-                return {}
-            search_cfg = chat_cfg.get("search")
-            return search_cfg if isinstance(search_cfg, dict) else {}
-        except Exception:  # noqa: BLE001 — routing policy is opt-in; never break
-            return {}
-
-    return _read
 
 
 __all__ = [

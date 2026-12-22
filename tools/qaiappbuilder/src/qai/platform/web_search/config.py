@@ -8,13 +8,10 @@
 Reads :file:`search_config.toml` (sitting next to this module) which carries
 the ``[[search_engines]]`` engine roster and the ``[independent_search]``
 platform-operator tuning block (aggregator deadlines, browser parameters,
-health-scoring knobs). This package ships to BOTH editions, so the roster and
-its accessors are NOT internal-only: the multi-engine ``web`` provider works
-externally too. Only the CEBot backend (in the excluded
-``qai.platform.edition``) is internal-only.
+health-scoring knobs).
 
 Both accessors degrade gracefully (``[]`` / ``{}``) on a missing / malformed
-file, mirroring ``qai.platform.edition.loader`` style, so the DI wiring becomes
+file, so the DI wiring becomes
 a clean no-op rather than aborting startup.
 """
 

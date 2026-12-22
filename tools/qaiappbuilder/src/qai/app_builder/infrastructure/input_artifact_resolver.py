@@ -16,7 +16,7 @@ returned **logical** path back as the run input:
 * the physical file lives under the data blob root,
   ``<data>/blobs/uploads/audio/<date>/<file>``.
 
-The Pack runners (``zipformer-zh`` / ``whisper-base`` / ``ppocrv4`` …)
+The Pack runners (``zipformer-zh`` / ``whisper-base`` / ``real-esrgan-x4plus`` …)
 resolve a relative ``inputs.audio`` / ``inputs.image`` against
 ``repoRoot`` / ``packDir`` / ``cwd`` only (see e.g.
 ``factory/chat_features/app-builder/models/zipformer-zh/runner.py:_resolve_input_audio``).

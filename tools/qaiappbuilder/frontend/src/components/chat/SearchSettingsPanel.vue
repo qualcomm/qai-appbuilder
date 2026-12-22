@@ -3,19 +3,16 @@
  * Settings → Search panel.
  *
  * Extracted from AgentSettingsPanel's "Search Source" group, which had grown
- * far past what belongs inside a tab about agent-loop tuning: two routing
- * switches, a per-engine health list, manual overrides and API-key management
+ * far past what belongs inside a tab about agent-loop tuning: a per-engine
+ * health list, manual overrides and API-key management
  * for 21 engines. It is its own concern, so it gets its own tab.
  *
  * Layout, in the order a user actually needs it:
- *   1. Routing — CEBot vs Web, and which one answers by default. Internal
- *      edition only: the external backend never registers CEBot (it is an
- *      intranet service) and already searches the web whatever mode is saved.
- *   2. Free engines — every keyless engine, ordered by MEASURED quality
+ *   1. Free engines — every keyless engine, ordered by MEASURED quality
  *      (backend `priority_hint`, never a hardcoded frontend list), each with a
  *      single on/off switch. These all run CONCURRENTLY on every search and the
  *      hits are merged, so "off" means "stop querying this source".
- *   3. API-key engines — collapsed to the ones that already have a key; the
+ *   2. API-key engines — collapsed to the ones that already have a key; the
  *      rest hide behind a "show N more" toggle mirroring the model list.
  *
  * The engine roster is always fetched from GET /api/search/engines — the panel
@@ -24,91 +21,10 @@
 import { computed, reactive, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { apiJson } from "@/api";
-import { useForgeConfig } from "@/composables/useForgeConfig";
-import { type AppConfig } from "@/composables/useConfig";
 import { useToast } from "@/composables/useToast";
-import { IS_INTERNAL } from "@/edition";
 
 const { t } = useI18n();
 const toast = useToast();
-const { config: forgeConfig, save: saveConfig } = useForgeConfig();
-
-// ─── Routing (persists to forge_config.chat.search, per-turn on the backend) ──
-type SearchMode = "cebot_only" | "web_only" | "both";
-type SearchDefaultProvider = "cebot" | "web" | "auto";
-
-const SEARCH_MODES: readonly SearchMode[] = ["cebot_only", "web_only", "both"];
-const SEARCH_DEFAULT_PROVIDERS: readonly SearchDefaultProvider[] = [
-  "cebot",
-  "web",
-  "auto",
-];
-
-const searchForm = reactive<{
-  mode: SearchMode;
-  default_provider: SearchDefaultProvider;
-  // `mode` must match the backend default in
-  // `_chat_web_search_tool_bridge._resolve_search_plan` (web_only): if the panel
-  // showed "Both" while the backend queried web only, the displayed setting
-  // would be a lie until the user saved something.
-}>({ mode: "web_only", default_provider: "auto" });
-
-const rawChat = computed<Record<string, unknown>>(() => {
-  const chat = (forgeConfig.value as Record<string, unknown> | null)?.chat;
-  return chat != null && typeof chat === "object"
-    ? (chat as Record<string, unknown>)
-    : {};
-});
-
-function syncSearchForm(): void {
-  const raw = rawChat.value.search;
-  if (raw == null || typeof raw !== "object") return;
-  const s = raw as Record<string, unknown>;
-  if (s.mode === "cebot_only" || s.mode === "web_only" || s.mode === "both") {
-    searchForm.mode = s.mode;
-  }
-  if (
-    s.default_provider === "cebot" ||
-    s.default_provider === "web" ||
-    s.default_provider === "auto"
-  ) {
-    searchForm.default_provider = s.default_provider;
-  }
-}
-
-const searchSaving = ref(false);
-
-// The whole chat object is round-tripped so the backend's shallow top-level
-// merge keeps sibling chat sub-keys (compaction / hooks) intact.
-async function persistSearch(): Promise<void> {
-  if (searchSaving.value) return;
-  searchSaving.value = true;
-  const nextSearch = {
-    mode: searchForm.mode,
-    default_provider: searchForm.default_provider,
-  };
-  try {
-    await saveConfig({
-      chat: { ...rawChat.value, search: nextSearch },
-    } as Partial<AppConfig>);
-  } catch (e) {
-    toast.error(
-      `${t("chat.search.advanced.loadFailed")}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  } finally {
-    searchSaving.value = false;
-  }
-}
-
-function onSearchModeChange(mode: SearchMode): void {
-  searchForm.mode = mode;
-  void persistSearch();
-}
-
-function onSearchDefaultProviderChange(provider: SearchDefaultProvider): void {
-  searchForm.default_provider = provider;
-  void persistSearch();
-}
 
 // ─── Engine roster (GET /api/search/engines) ─────────────────────────────────
 type EngineManualState = "auto" | "forced_on" | "forced_off";
@@ -156,7 +72,6 @@ async function loadEngines(): Promise<void> {
 }
 
 onMounted(() => {
-  syncSearchForm();
   void loadEngines();
 });
 
@@ -342,88 +257,6 @@ async function onEngineClearKey(engineId: string): Promise<void> {
   <!-- `config-section` (shared settings.css) supplies the inter-group
        gap: var(--space-5) that every other settings panel relies on. -->
   <div class="config-section search-panel">
-    <!-- ═══ Routing (internal edition only: CEBot is an intranet service) ═══ -->
-    <div
-      v-if="IS_INTERNAL"
-      class="config-group"
-    >
-      <div class="config-group-header config-group-header--static">
-        <span>🔎</span>
-        <span>{{ t("chat.search.groupTitle") }}</span>
-      </div>
-      <div class="config-group-body">
-        <div class="config-field">
-          <label class="config-label">{{ t("chat.search.mode.label") }}</label>
-          <div
-            class="segmented-control"
-            role="radiogroup"
-            :aria-label="t('chat.search.mode.label')"
-          >
-            <label
-              v-for="m in SEARCH_MODES"
-              :key="m"
-              class="segmented-control__option"
-              :class="{ 'is-active': searchForm.mode === m }"
-            >
-              <input
-                type="radio"
-                name="search-mode"
-                :value="m"
-                :checked="searchForm.mode === m"
-                :disabled="searchSaving"
-                @change="onSearchModeChange(m)"
-              />
-              <span>{{
-                m === "cebot_only"
-                  ? t("chat.search.mode.cebotOnly")
-                  : m === "web_only"
-                    ? t("chat.search.mode.webOnly")
-                    : t("chat.search.mode.both")
-              }}</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Only meaningful when both sources are live. -->
-        <div
-          v-if="searchForm.mode === 'both'"
-          class="config-field"
-        >
-          <label class="config-label">{{ t("chat.search.defaultProvider.label") }}</label>
-          <div
-            class="segmented-control"
-            role="radiogroup"
-            :aria-label="t('chat.search.defaultProvider.label')"
-          >
-            <label
-              v-for="p in SEARCH_DEFAULT_PROVIDERS"
-              :key="p"
-              class="segmented-control__option"
-              :class="{ 'is-active': searchForm.default_provider === p }"
-            >
-              <input
-                type="radio"
-                name="search-default-provider"
-                :value="p"
-                :checked="searchForm.default_provider === p"
-                :disabled="searchSaving"
-                @change="onSearchDefaultProviderChange(p)"
-              />
-              <span>{{
-                p === "cebot"
-                  ? t("chat.search.defaultProvider.cebot")
-                  : p === "web"
-                    ? t("chat.search.defaultProvider.web")
-                    : t("chat.search.defaultProvider.auto")
-              }}</span>
-            </label>
-          </div>
-        </div>
-
-        <p class="config-comment">{{ t("chat.search.description") }}</p>
-      </div>
-    </div>
-
     <!-- ═══ Load states ═══════════════════════════════════════════════════ -->
     <div
       v-if="enginesLoading"

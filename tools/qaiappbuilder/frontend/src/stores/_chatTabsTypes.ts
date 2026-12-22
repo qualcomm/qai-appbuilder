@@ -41,8 +41,6 @@ export type ToolModeKey =
   | "code"
   | "translate"
   | "ppt"
-  | "pro"
-  | "gomaster"
   | "aihub-device";
 
 /** Per-mode tool parameters aggregated by ChatComposer and forwarded
@@ -99,15 +97,6 @@ export interface ToolParams {
   variant_id?: string;
   /** app-builder mode: compact summary of the last run's output. */
   last_run_summary?: string;
-  /** pro (Model Builder Pro / 增强) mode: remote GPU Agent base URL the user
-   *  connected to. Surfaced on the outgoing tool_params for observability;
-   *  the actual session is owned server-side (the turn routes via the
-   *  ``query::mb_pro`` model hint). */
-  agent_url?: string;
-  /** pro mode: the remote session id (optional — auto-created when empty). */
-  session?: string;
-  /** pro mode: skip TLS certificate verification (self-signed intranet cert). */
-  insecure?: boolean;
 }
 
 /** Quantization precision values surfaced in the Model Builder mode
@@ -1751,19 +1740,6 @@ export interface ChatTab {
     nextMax: number;
     raisePct: number;
   };
-  /** Monotonic signal set on every terminal stream END frame, marking the one
-   *  moment a QGenie model's daily quota counters can have moved. Set to
-   *  `Date.now()` so consecutive turns each fire the watcher.
-   *
-   *  The sidebar gauge (setup context, where i18n + the confirm dialog live)
-   *  watches this to re-read the snapshot and, when the allowance in use is at
-   *  or past the configured threshold, offer to move subsequent requests to the
-   *  other traffic class. Same seam as `budgetExceededSignal`: frame handlers
-   *  only patch tab state and must not perform an ~860 ms network call.
-   *
-   *  Set for every provider (the reducer does not know which is selected); the
-   *  watcher is what scopes the work to QGenie models. */
-  qgenieQuotaCheckSignal?: number;
 }
 
 /** Per-tab away auto-answer settings (see `ChatTab.awayAutoAnswer`). All three

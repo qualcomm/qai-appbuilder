@@ -427,7 +427,7 @@ export async function pollOAuthToken(
   );
 }
 
-/** Start the OAuth PKCE flow for a registry *source* (e.g. QGenie MCPHub). */
+/** Start the OAuth PKCE flow for a registry *source*. */
 export async function startSourceOAuth(
   sourceId: string,
   opts?: ApiRequestOptions,

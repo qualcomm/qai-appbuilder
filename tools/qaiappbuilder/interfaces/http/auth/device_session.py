@@ -25,8 +25,8 @@ the public ``/api/auth/me`` introspection route) call
   3. Verify the returned ``id_token`` (JWKS signature + iss/aud/exp) via
      :func:`~interfaces.http.auth.jwt.verify_id_token`.
   4. Apply the email-domain allow-list (same check as the login gate).
-  5. Populate MB Pro LDAP membership + trade the fresh ``id_token`` for a
-     QAI Service JWT — the exact post-verification steps ``/callback`` runs,
+  5. Trade the fresh ``id_token`` for a QAI Service JWT — the exact
+     post-verification step ``/callback`` runs,
      so a device-flow login is indistinguishable from a desktop login.
   6. Return the verified ``user`` dict; the caller issues the HMAC session
      cookie. If Okta rotated the refresh_token, the new one is persisted back
@@ -200,21 +200,12 @@ async def try_device_session(
                 _last_failed_at = time.monotonic()
                 return None
 
-        # MB Pro LDAP membership + QAI Service JWT exchange — the exact
-        # post-verification steps /callback runs, so a device-flow login is
-        # indistinguishable from a desktop login. Both are best-effort and
-        # never raise (see their docstrings).
+        # QAI Service JWT exchange — the exact post-verification step
+        # /callback runs, so a device-flow login is indistinguishable from a
+        # desktop login. Best-effort and never raises (see its docstring).
         try:
-            from interfaces.http.routes.auth import (
-                _check_mb_pro_access,
-                _exchange_qai_service_token,
-            )
+            from interfaces.http.routes.auth import _exchange_qai_service_token
 
-            authorized, ldap_error = await _check_mb_pro_access(
-                str(user.get("username") or ""), ssl_verify=ssl_verify
-            )
-            user["is_mb_pro_authorized"] = authorized
-            user["mb_pro_access_check_failed"] = ldap_error
             await _exchange_qai_service_token(id_token)
         except Exception as exc:  # noqa: BLE001 — login must never break
             logger.warning(

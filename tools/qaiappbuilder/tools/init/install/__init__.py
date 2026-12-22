@@ -33,15 +33,6 @@ command:
    empty placeholder value.  Idempotent (real values, once set, are
    never overwritten back to ``""``).
 
-5. **edition_secrets** (internal edition only)
-   Provision internal-edition factory cloud-provider API keys (e.g.
-   the default provider) from the edition-excluded
-   ``qai.platform.edition.internal_config.toml`` into the SecretStore
-   (namespace ``qai.model_catalog.provider`` / ``<provider_id>``).
-   A no-op on external editions (gated behind ``settings.is_internal``)
-   and when no edition keys are declared.  Idempotent (a non-empty
-   user-set value is never overwritten).
-
 Apply mode short-circuits on the first failing stage so the operator
 can fix it and re-run; the chain is fully idempotent so already-completed
 stages are no-ops on re-entry.

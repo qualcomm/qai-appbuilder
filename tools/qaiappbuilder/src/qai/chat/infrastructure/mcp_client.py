@@ -1109,36 +1109,6 @@ async def get_prompt(
 # ---------------------------------------------------------------------------
 
 
-def _is_qgenie_mcphub_url(url: str) -> bool:
-    """Return True if *url* points to the QGenie MCPHub host.
-
-    Uses the loader so the domain literal never appears in this file
-    (edition dual-form §7). Returns False gracefully when the loader is
-    absent (external edition) or the url is empty/non-HTTP.
-    """
-    if not url:
-        return False
-    try:
-        import urllib.parse as _up
-        host = _up.urlparse(url).netloc.lower()
-        if not host:
-            return False
-        try:
-            from qai.platform.edition.loader import get_mcp_hub_urls
-            h = get_mcp_hub_urls()
-        except ImportError:
-            return False
-        for key in ("qgenie_mcphub_url", "ceflow_mcphub_url"):
-            ref = h.get(key) or ""
-            if ref:
-                ref_host = _up.urlparse(ref).netloc.lower()
-                if ref_host and host == ref_host:
-                    return True
-    except Exception:  # noqa: BLE001
-        pass
-    return False
-
-
 def _sanitize_tool_arguments(
     arguments: dict[str, Any] | None,
     server_url: str,
@@ -1147,7 +1117,7 @@ def _sanitize_tool_arguments(
 
     The LLM occasionally hallucinates ``_raw``, ``_meta``, or other ``_``-
     prefixed keys that are not part of any real tool schema. No MCP server
-    accepts these, so we drop them universally (not just for MCPHub).
+    accepts these, so we drop them universally.
     """
     args = arguments or {}
     cleaned = {k: v for k, v in args.items() if not k.startswith("_")}

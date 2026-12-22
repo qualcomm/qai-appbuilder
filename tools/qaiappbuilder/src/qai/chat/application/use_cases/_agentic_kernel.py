@@ -106,7 +106,6 @@ __all__ = [
     "build_cancelled_tool_message",
     "build_tool_reply_blocks",
     "estimate_wire_tokens",
-    "is_self_contained_agent_hint",
     "maybe_compress_wire",
     "overflow_recovery_target_ratio",
     "tool_result_already_truncated",
@@ -144,36 +143,6 @@ TOOL_CALLS_CONTENT_SENTINEL = "[tool_calls]"
 # Frontend historyMapper (``historyMapper.ts``) normalises the sentinel back
 # to ``""`` on reload, alongside ``[tool_calls]``.
 SUBAGENT_SUMMARY_CONTENT_SENTINEL = "[subagent_summary]"
-
-
-# Reserved model-hint scheme for *query services* (internal-only). A hint like
-# ``query::mb_pro`` routes the turn to a self-contained agent transport
-# (``qai.chat.infrastructure.query_service`` — MB Pro / CEBot) via
-# ``ProviderRoutingLLMStream``. Such an agent runs its OWN complete agentic loop
-# server-side and streams back the final answer plus its ``tool_call`` /
-# ``tool_result`` frames as DISPLAY cards (decision §2.8) followed by an explicit
-# terminal END. It is NOT a bare LLM whose tool calls the host must execute and
-# re-prompt. Single source of truth (this module is the neutral kernel both the
-# main ``streaming.py`` loop and the discussion/sub-agent kernel import), so the
-# follow-up / multi-round loop in EVERY shell can gate on it identically and
-# finish the turn after the agent's own stream ends — otherwise each shell keeps
-# re-prompting the agent every round (the "MB Pro 推理完成但界面一直忙碌 / 第N轮"
-# stuck-busy bug, seen both in plain chat and in discussion mode).
-_QUERY_SERVICE_HINT_PREFIX = "query::"
-
-
-def is_self_contained_agent_hint(model_hint: str | None) -> bool:
-    """Return True when ``model_hint`` targets a self-contained agent service.
-
-    See ``_QUERY_SERVICE_HINT_PREFIX``. Used by every agentic shell to skip its
-    local follow-up / multi-round tool loop for ``query::*`` turns: the agent
-    already produced the final answer + display tool cards + a terminal END, so
-    the shell must finish after the agent's stream ends instead of executing the
-    agent's tools locally and re-prompting it (which never terminates).
-    """
-    return isinstance(model_hint, str) and model_hint.startswith(
-        _QUERY_SERVICE_HINT_PREFIX
-    )
 
 
 def build_cancelled_tool_message(*, is_zh: bool) -> str:

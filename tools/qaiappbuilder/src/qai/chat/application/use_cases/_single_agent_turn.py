@@ -79,7 +79,6 @@ from qai.chat.application.use_cases._agentic_kernel import (
     TOOL_CALLS_CONTENT_SENTINEL,
     build_assistant_tool_calls_block,
     build_tool_reply_blocks,
-    is_self_contained_agent_hint,
     maybe_compress_wire,
 )
 from qai.chat.domain.stream_frame import StreamFrame, StreamFrameType
@@ -889,18 +888,8 @@ class SingleAgentTurnKernel:
                     )
                     return
 
-            # ⑥a self-contained agent (``query::*`` — MB Pro / CEBot) OR no
-            # tool calls → finish the turn.
-            #
-            # A self-contained agent runs its OWN agentic loop server-side and
-            # streams the final answer + ``tool_call`` / ``tool_result`` frames
-            # as DISPLAY cards plus a terminal END. Its ``tool_calls`` are NOT a
-            # request for THIS kernel to execute tools and open another round —
-            # doing so re-prompts the agent every round and never terminates
-            # (the "MB Pro 推理完成但界面一直忙碌 / 第N轮" stuck-busy bug in
-            # discussion / implementation mode). So we finish after the agent's
-            # stream ends regardless of any display tool_calls present.
-            if is_self_contained_agent_hint(model_hint) or not drain.tool_calls:
+            # ⑥a no tool calls → finish the turn.
+            if not drain.tool_calls:
                 if grow_wire_hook is None and round_text:
                     msg: dict[str, Any] = {
                         "role": "assistant",

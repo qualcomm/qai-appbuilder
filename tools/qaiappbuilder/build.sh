@@ -17,6 +17,9 @@
 #                             lint / unit tests). Best for the iteration loop.
 #   ./build.sh --full        Full verified build: gen:types + typecheck + lint +
 #                             unit tests + build. Use before sharing / releasing.
+#                             Exports tools/openapi/api-snapshot.json from the
+#                             backend first when it is missing (needs setup.sh's
+#                             Python venv).
 #   ./build.sh --install     Force pnpm install first (e.g. after deps change).
 #                             By default install is skipped when node_modules is
 #                             already present (fastest iteration).
@@ -62,7 +65,8 @@ while [[ $# -gt 0 ]]; do
       echo ""
       echo "     --full         Full verified frontend build:"
       echo "                        gen:types + typecheck + lint + test + build."
-      echo "                    Use before sharing / releasing."
+      echo "                    Use before sharing / releasing. Exports the OpenAPI"
+      echo "                    snapshot first when it is missing (needs the venv)."
       echo ""
       echo "     --install      Force \`pnpm install\` first (e.g. after deps change)."
       echo "                    By default install is skipped when node_modules is"
@@ -152,6 +156,21 @@ fi
 case "$MODE" in
   full)
     echo "[INFO] Full verified build (gen:types + typecheck + lint + test + build)"
+    # gen:types reads tools/openapi/api-snapshot.json, which is NOT committed
+    # (.gitignore). Export it from the backend first when it is missing; this
+    # needs the Python venv that setup.sh creates (envs/venv).
+    SNAPSHOT="$REPO_ROOT/tools/openapi/api-snapshot.json"
+    if [[ ! -f "$SNAPSHOT" ]]; then
+      SNAPSHOT_PY="$REPO_ROOT/envs/venv/bin/python"
+      if [[ ! -x "$SNAPSHOT_PY" ]]; then
+        echo "[ERROR] tools/openapi/api-snapshot.json is missing and the Python venv was not found:" >&2
+        echo "[ERROR]   $SNAPSHOT_PY" >&2
+        echo "[ERROR] Run 'bash setup.sh' first, then re-run ./build.sh --full." >&2
+        exit 1
+      fi
+      echo "[INFO] OpenAPI snapshot missing; exporting it from the backend"
+      PYTHONPATH="$REPO_ROOT/src:$REPO_ROOT" "$SNAPSHOT_PY" "$REPO_ROOT/scripts/build/export_openapi.py"
+    fi
     pnpm gen:types
     pnpm typecheck
     pnpm lint

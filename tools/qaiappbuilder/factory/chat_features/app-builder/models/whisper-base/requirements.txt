@@ -35,7 +35,7 @@
 # soundfile >=0.14.0 ships a win_arm64 wheel that bundles libsndfile.
 #
 # ── QNN inference ────────────────────────────────────────────────────────────
-# Uses shared/qnn_helper.QnnContext (same pattern as ppocrv4).
+# Uses shared/qnn_helper.QnnContext.
 # qai-appbuilder comes from PyPI on ARM64 (the shared App Builder venv already
 # has it from Setup); on x64 Setup installs the GitHub release build.
 
