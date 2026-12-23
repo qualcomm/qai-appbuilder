@@ -261,7 +261,9 @@ extern "C" ShutdownAllModelsStatus ShutdownAllModels() noexcept
         return ShutdownAllModelsStatus::Failed;
     }
 }
-static qnn_app::ProfilingLevel sg_parsedProfilingLevel = qnn_app::ProfilingLevel::OFF;
+// Process-wide QNN profiling level (SetProfilingLevel()): the level of a model that is loaded without
+// a level of its own. Atomic: SetProfilingLevel() may run while another thread loads a model.
+static std::atomic<int32_t> sg_profilingLevel{static_cast<int32_t>(qnn_app::ProfilingLevel::OFF)};
 
 namespace qnn {
 namespace tools {
@@ -292,7 +294,8 @@ void warmup_parallel_stl()
 
 std::unique_ptr<qnn_app::QnnInferenceEngine> initQnnInferenceEngine(std::string cachedBinaryPath, std::string backEndPath, std::string systemLibraryPath,
                                                            bool loadFromCachedBinary, std::vector<LoraAdapter>& lora_adapters,
-                                                           const std::string& input_data_type, const std::string& output_data_type, qnn_app::MultiCoreDeviceConfig_t multiCoreDeviceConfig) {
+                                                           const std::string& input_data_type, const std::string& output_data_type, qnn_app::MultiCoreDeviceConfig_t multiCoreDeviceConfig,
+                                                           qnn_app::ProfilingLevel profilingLevel) {
   // Just keep blank for below paths.
   std::string modelPath;
   std::string cachedBinaryPath2;
@@ -359,7 +362,7 @@ std::unique_ptr<qnn_app::QnnInferenceEngine> initQnnInferenceEngine(std::string 
   }
 #endif
   std::unique_ptr<qnn_app::QnnInferenceEngine> app(new qnn_app::QnnInferenceEngine(qnnFunctionPointers, "null", opPackagePaths, sg_backendHandle, "null",
-                                                                             debug, parsedOutputDataType, parsedInputDataType, sg_parsedProfilingLevel,
+                                                                             debug, parsedOutputDataType, parsedInputDataType, profilingLevel,
                                                                              dumpOutputs, cachedBinaryPath2, saveBinaryName, lora_adapters, cachedBinaryPath2, multiCoreDeviceConfig));
     return app;
 }
@@ -420,7 +423,7 @@ void SetProcInfo(std::string proc_name, uint64_t epoch) {
 }
 
 bool SetProfilingLevel(int32_t profiling_level) {
-    sg_parsedProfilingLevel = (qnn_app::ProfilingLevel)profiling_level;
+    sg_profilingLevel.store(profiling_level, std::memory_order_relaxed);
     g_profilingLevel = profiling_level;
     return true;
 }
@@ -965,7 +968,8 @@ void split(std::vector<std::string> &splitString,
 bool ModelInitializeEx(const std::string& model_name, const std::string& proc_name, const std::string& model_path,
                        const std::string& backend_lib_path, const std::string& system_lib_path, 
                        std::vector<LoraAdapter>& lora_adapters,
-                       bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={}) {
+                       bool async, const std::string& input_data_type, const std::string& output_data_type, uint32_t deviceID=0, std::string coreIdsStr="", const std::vector<std::string>& enable_graphs={},
+                       int32_t profiling_level=-1) {
   auto operation = RuntimeOperationGuard::acquire();
   if (!operation) {
       QNN_ERR("ModelInitializeEx: runtime is shutting down, cannot create new engine.\n");
@@ -993,6 +997,15 @@ bool ModelInitializeEx(const std::string& model_name, const std::string& proc_na
     result = TalkToSvc_Initialize(model_name, proc_name, model_path, backend_lib_path, system_lib_path, async, input_data_type, output_data_type);
     return result;
   }
+
+  // The profiling level of this model: its own one (profiling_level >= 0), or else the process-wide
+  // level, read once here. The process-wide level is never changed for a single model.
+  if (profiling_level > static_cast<int32_t>(qnn_app::ProfilingLevel::DETAILED)) {
+    QNN_ERROR("ModelInitializeEx: invalid profiling level %d (0 off, 1 basic, 2 detailed)\n", profiling_level);
+    return false;
+  }
+  const qnn_app::ProfilingLevel profilingLevel = static_cast<qnn_app::ProfilingLevel>(
+      profiling_level >= 0 ? profiling_level : sg_profilingLevel.load(std::memory_order_relaxed));
 
   TimerHelper timerHelper;
 
@@ -1061,7 +1074,7 @@ bool ModelInitializeEx(const std::string& model_name, const std::string& proc_na
   }
 
   {
-    std::unique_ptr<qnn_app::QnnInferenceEngine> app = libappbuilder::initQnnInferenceEngine(cachedBinaryPath, backEndPath, systemLibraryPath, loadFromCachedBinary, lora_adapters, input_data_type, output_data_type, multiCoreDevCfg_global);
+    std::unique_ptr<qnn_app::QnnInferenceEngine> app = libappbuilder::initQnnInferenceEngine(cachedBinaryPath, backEndPath, systemLibraryPath, loadFromCachedBinary, lora_adapters, input_data_type, output_data_type, multiCoreDevCfg_global, profilingLevel);
 
     if (nullptr == app) {
       return false;
@@ -1163,7 +1176,8 @@ bool ModelInferenceEx(std::string model_name, std::string proc_name, std::string
                       std::vector<uint8_t*>& inputBuffers, std::vector<size_t>& inputSize,
                       std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
                       std::string& perfProfile, size_t graphIndex, size_t share_memory_size=0,
-                      bool pooledOutputs=false) {
+                      bool pooledOutputs=false, InferenceTimings* timings=nullptr) {
+    const auto callStart = qai_timing::Clock::now();
     auto operation = RuntimeOperationGuard::acquire();
     if (!operation) {
         QNN_ERR("ModelInferenceEx: runtime is shutting down.\n");
@@ -1204,9 +1218,13 @@ bool ModelInferenceEx(std::string model_name, std::string proc_name, std::string
     const size_t outputsBefore      = outputBuffers.size();
     const size_t sizesBefore        = shareMemoryOutputs ? 0 : outputSize.size();  // the marker is consumed
 
-    if (qnn_app::StatusCode::SUCCESS != app->executeGraphsBuffers(inputBuffers, outputBuffers, outputSize, perfProfile, graphIndex, share_memory_size, pooledOutputs)) {
+    if (qnn_app::StatusCode::SUCCESS != app->executeGraphsBuffers(inputBuffers, outputBuffers, outputSize, perfProfile, graphIndex, share_memory_size, pooledOutputs, timings)) {
         app->reportError("Inference failure");
         result = false;
+    }
+
+    if (timings) {
+        timings->call_total_us = qai_timing::elapsedUs(callStart, qai_timing::Clock::now());
     }
 
     if (!putQnnApp(model_name, std::move(app))) {
@@ -1295,6 +1313,14 @@ bool LibAppBuilder::ModelInitialize(const std::string& model_name, const std::st
     return ModelInitializeEx(model_name, "", model_path, backend_lib_path, system_lib_path, lora_adapters, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs);
 }
 
+bool LibAppBuilder::ModelInitializeWithProfiling(const std::string& model_name, const std::string& model_path,
+                                                 const std::string& backend_lib_path, const std::string& system_lib_path,
+                                                 std::vector<LoraAdapter>& lora_adapters, int32_t profiling_level,
+                                                 bool async, const std::string& input_data_type, const std::string& output_data_type,
+                                                 uint32_t deviceID, std::string coreIdsStr, const std::vector<std::string>& enable_graphs) {
+    return ModelInitializeEx(model_name, "", model_path, backend_lib_path, system_lib_path, lora_adapters, async, input_data_type, output_data_type, deviceID, coreIdsStr, enable_graphs, profiling_level);
+}
+
 bool LibAppBuilder::ModelInference(std::string model_name, std::string proc_name, std::string share_memory_name,
                                    std::vector<uint8_t*>& inputBuffers, std::vector<size_t>& inputSize,
                                    std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
@@ -1317,6 +1343,13 @@ bool LibAppBuilder::ModelInferencePooled(std::string model_name, std::vector<uin
                                          std::string& perfProfile, size_t graphIndex){
     std::vector<size_t> inputSize;
     return ModelInferenceEx(model_name, "", "", inputBuffers, inputSize, outputBuffers, outputSize, perfProfile, graphIndex, 0, true);
+}
+
+bool LibAppBuilder::ModelInferencePooled(std::string model_name, std::vector<uint8_t*>& inputBuffers,
+                                         std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
+                                         std::string& perfProfile, size_t graphIndex, InferenceTimings* timings){
+    std::vector<size_t> inputSize;
+    return ModelInferenceEx(model_name, "", "", inputBuffers, inputSize, outputBuffers, outputSize, perfProfile, graphIndex, 0, true, timings);
 }
 
 std::string LibAppBuilder::ModelInferenceAsync(std::string model_name, std::string proc_name,

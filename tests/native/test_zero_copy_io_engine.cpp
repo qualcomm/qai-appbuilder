@@ -9,6 +9,7 @@
 // bound to an output tensor.
 //
 //   zero_copy_io_engine_test dynamic-output   outputs whose shape changes from call to call
+//   zero_copy_io_engine_test timings          per-call InferenceTimings and the QNN profile event walk
 //
 // The engine reads QAI_APPBUILDER_ZERO_COPY_IO once per process ("0" selects the copying path), so
 // the pytest wrapper runs every configuration in its own process. Exit code 0: all checks passed.
@@ -20,8 +21,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32) || defined(__linux__)
@@ -175,6 +178,8 @@ struct Backend {
                                                  // (QNN_DATATYPE_UNDEFINED or missing: unchanged)
   size_t calls = 0;
   std::vector<const void*> outputData;           // buffer each output was written to (last call)
+  unsigned executeDelayUs = 0;                   // graphExecute() takes at least this long
+  bool failExecute = false;                      // graphExecute() reports an error
 };
 Backend g_backend;
 
@@ -194,6 +199,10 @@ Qnn_ErrorHandle_t fakeGraphExecute(Qnn_GraphHandle_t, const Qnn_Tensor_t* inputs
     return QNN_GRAPH_ERROR_GENERAL;
   }
   const size_t call = g_backend.calls++;
+  if (g_backend.executeDelayUs != 0) {
+    std::this_thread::sleep_for(std::chrono::microseconds(g_backend.executeDelayUs));
+  }
+  if (g_backend.failExecute) return QNN_GRAPH_ERROR_GENERAL;
 
   // Inputs: what the caller passed for this call (bound in place or copied by the engine).
   for (uint32_t k = 0; k < numInputs; k++) {
@@ -257,13 +266,104 @@ Qnn_ErrorHandle_t fakeGraphExecute(Qnn_GraphHandle_t, const Qnn_Tensor_t* inputs
 // An engine on the fake backend, set up like LibAppBuilder sets up a model loaded from a model
 // library: composeGraphs(), then setupInputAndOutputTensors() (done by the tests).
 // -------------------------------------------------------------------------------------------------
-std::unique_ptr<QnnInferenceEngine> makeEngine(const ModelSpec& model, OutputDataType outputType) {
+std::unique_ptr<QnnInferenceEngine> makeEngine(const ModelSpec& model, OutputDataType outputType,
+                                               qnn_app::ProfilingLevel profiling = qnn_app::ProfilingLevel::OFF);
+
+// -------------------------------------------------------------------------------------------------
+// The fake profiling API: a made-up event tree that exercises the walk over sub-events. A real HTP
+// backend reported its timing events at the top level (QAIRT 2.51.40); this tree nests some of them to
+// make sure a backend that does so is read as well, and has NODE events (which a DETAILED profile holds
+// by the thousand) that carry sub-events the engine must not descend into.
+//
+//   1 EXECUTE 900us                     2 NODE (sub-event 99: HTP accel 7777us, must be ignored)
+//   |- 3 HTP host RPC 120us
+//   |- 4 HTP RPC 80us
+//   |  |- 5 HTP accel 55us
+//   |  |  `- 8 HTP host RPC 999us   (deeper duplicate: the first, shallower one wins)
+//   |  |     `- 9, 10, 11, 12 other events (type 5555): a walk that knows what to look for stops before them
+//   |  `- 6 HTP accel cycles 1000 (unit CYCLES)
+//   `- 7 EXECUTE_DEVICE 4 (unit CYCLES: not a time, must not be reported as microseconds)
+// -------------------------------------------------------------------------------------------------
+constexpr uint32_t kHtpHostRpc = 3001, kHtpRpc = 3002, kHtpAccelCycles = 3003, kHtpAccel = 3004;
+constexpr uint32_t kOtherEvent = 5555;
+size_t g_eventDataCalls = 0;  // profileGetEventData() calls: the cost of a walk
+
+struct FakeEvent {
+  QnnProfile_EventId_t id;
+  uint32_t type;
+  uint32_t unit;
+  uint64_t value;
+  std::vector<QnnProfile_EventId_t> children;
+};
+const std::vector<FakeEvent> g_events = {
+    {1, QNN_PROFILE_EVENTTYPE_EXECUTE, QNN_PROFILE_EVENTUNIT_MICROSEC, 900, {3, 4, 7}},
+    {2, QNN_PROFILE_EVENTTYPE_NODE, QNN_PROFILE_EVENTUNIT_MICROSEC, 5, {99}},
+    {3, kHtpHostRpc, QNN_PROFILE_EVENTUNIT_MICROSEC, 120, {}},
+    {4, kHtpRpc, QNN_PROFILE_EVENTUNIT_MICROSEC, 80, {5, 6}},
+    {5, kHtpAccel, QNN_PROFILE_EVENTUNIT_MICROSEC, 55, {8}},
+    {6, kHtpAccelCycles, QNN_PROFILE_EVENTUNIT_CYCLES, 1000, {}},
+    {7, QNN_PROFILE_EVENTTYPE_EXECUTE_DEVICE, QNN_PROFILE_EVENTUNIT_CYCLES, 4, {}},
+    {8, kHtpHostRpc, QNN_PROFILE_EVENTUNIT_MICROSEC, 999, {9, 10, 11, 12}},
+    {9, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 1, {}},
+    {10, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 2, {}},
+    {11, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 3, {}},
+    {12, kOtherEvent, QNN_PROFILE_EVENTUNIT_MICROSEC, 4, {}},
+    {99, kHtpAccel, QNN_PROFILE_EVENTUNIT_MICROSEC, 7777, {}},
+};
+const std::vector<QnnProfile_EventId_t> g_topLevel = {1, 2};
+
+const FakeEvent* findEvent(QnnProfile_EventId_t id) {
+  for (const auto& e : g_events) {
+    if (e.id == id) return &e;
+  }
+  return nullptr;
+}
+
+Qnn_ErrorHandle_t fakeProfileCreate(Qnn_BackendHandle_t, QnnProfile_Level_t, Qnn_ProfileHandle_t* handle) {
+  *handle = reinterpret_cast<Qnn_ProfileHandle_t>(static_cast<uintptr_t>(1));  // opaque
+  return QNN_PROFILE_NO_ERROR;
+}
+Qnn_ErrorHandle_t fakeProfileFree(Qnn_ProfileHandle_t) { return QNN_PROFILE_NO_ERROR; }
+Qnn_ErrorHandle_t fakeProfileGetEvents(Qnn_ProfileHandle_t, const QnnProfile_EventId_t** events, uint32_t* num) {
+  *events = g_topLevel.data();
+  *num    = static_cast<uint32_t>(g_topLevel.size());
+  return QNN_PROFILE_NO_ERROR;
+}
+Qnn_ErrorHandle_t fakeProfileGetSubEvents(QnnProfile_EventId_t id, const QnnProfile_EventId_t** events, uint32_t* num) {
+  const FakeEvent* e = findEvent(id);
+  if (e == nullptr) return QNN_PROFILE_ERROR_INVALID_ARGUMENT;
+  *events = e->children.empty() ? nullptr : e->children.data();
+  *num    = static_cast<uint32_t>(e->children.size());
+  return QNN_PROFILE_NO_ERROR;
+}
+Qnn_ErrorHandle_t fakeProfileGetEventData(QnnProfile_EventId_t id, QnnProfile_EventData_t* data) {
+  g_eventDataCalls++;
+  const FakeEvent* e = findEvent(id);
+  if (e == nullptr) return QNN_PROFILE_ERROR_INVALID_ARGUMENT;
+  data->type       = e->type;
+  data->unit       = e->unit;
+  data->value      = e->value;
+  data->identifier = "fake";
+  return QNN_PROFILE_NO_ERROR;
+}
+
+std::unique_ptr<QnnInferenceEngine> makeEngine(const ModelSpec& model, OutputDataType outputType,
+                                               qnn_app::ProfilingLevel profiling) {
   qnn_app::QnnFunctionPointers fp{};
-  fp.composeGraphsFnHandle     = fakeComposeGraphs;
-  fp.qnnInterface.graphExecute = fakeGraphExecute;
+  fp.composeGraphsFnHandle            = fakeComposeGraphs;
+  fp.qnnInterface.graphExecute        = fakeGraphExecute;
+  fp.qnnInterface.profileCreate       = fakeProfileCreate;
+  fp.qnnInterface.profileFree         = fakeProfileFree;
+  fp.qnnInterface.profileGetEvents    = fakeProfileGetEvents;
+  fp.qnnInterface.profileGetSubEvents = fakeProfileGetSubEvents;
+  fp.qnnInterface.profileGetEventData = fakeProfileGetEventData;
   std::unique_ptr<QnnInferenceEngine> engine(new QnnInferenceEngine(
       fp, "", "", nullptr, "", false, outputType, iotensor::InputDataType::FLOAT,
-      qnn_app::ProfilingLevel::OFF, false, "", "", {}, "", {}));
+      profiling, false, "", "", {}, "", {}));
+  if (profiling != qnn_app::ProfilingLevel::OFF && engine->initializeProfiling() != qnn_app::StatusCode::SUCCESS) {
+    fail("initializeProfiling() failed");
+    return nullptr;
+  }
   g_model = &model;
   if (engine->composeGraphs() != qnn_app::StatusCode::SUCCESS) {
     fail("composeGraphs() failed");
@@ -423,6 +523,126 @@ void testDynamicOutput() {
   for (const auto& c : cases) runDynamicCase(c);
 }
 
+// -------------------------------------------------------------------------------------------------
+// timings
+// -------------------------------------------------------------------------------------------------
+// InferenceTimings of a call: the stage times add up, are measured around the real graphExecute(),
+// and are not reported for a failed call; the profile events are only read when the caller asks for
+// them (want_profile) and profiling is on, are found at every level of the event tree (first and
+// shallowest of a type wins), and once the engine knows which events the backend reports, a walk stops
+// as soon as it has found them.
+void testTimings() {
+  const ModelSpec model{{{"x", QNN_DATATYPE_FLOAT_32, {1, 4}, false}},
+                        {{"z", QNN_DATATYPE_FLOAT_32, {1, 4}, false}}};
+  constexpr unsigned kDelayUs = 3000;
+
+  auto runOnce = [&](QnnInferenceEngine& engine, size_t call, InferenceTimings* timings, bool& ok) {
+    std::vector<float> in(4);
+    for (size_t i = 0; i < 4; i++) in[i] = inputValue(call, 0, i);
+    std::vector<uint8_t*> inputs{reinterpret_cast<uint8_t*>(in.data())};
+    std::vector<uint8_t*> outputs;
+    std::vector<size_t> sizes;
+    ok = engine.executeGraphsBuffers(inputs, outputs, sizes, "default", 0, 0, false, timings) ==
+         qnn_app::StatusCode::SUCCESS;
+    for (uint8_t* o : outputs) std::free(o);
+  };
+  auto expect = [&](bool cond, const char* what) {
+    if (!cond) fail("timings: %s", what);
+  };
+
+  // 1) Profiling off: stage times only.
+  {
+    auto engine = makeEngine(model, OutputDataType::FLOAT_ONLY);
+    if (!engine || engine->setupInputAndOutputTensors() != qnn_app::StatusCode::SUCCESS) {
+      fail("timings: engine setup failed");
+      return;
+    }
+    g_backend = Backend{};
+    g_backend.produced = {0, 0, 0, 0};
+    g_backend.executeDelayUs = kDelayUs;
+    InferenceTimings t;
+    t.execute_us = 777;  // stale values from an earlier call must not survive
+    bool ok = false;
+    runOnce(*engine, 0, &t, ok);
+    expect(ok, "inference failed");
+    expect(t.engine_valid, "engine_valid not set after a successful call");
+    expect(t.execute_us >= kDelayUs - 500 && t.execute_us < 2000000, "execute_us does not cover the graphExecute() call");
+    expect(t.input_prep_us + t.execute_us + t.output_post_us <= t.engine_total_us,
+           "stage times add up to more than the engine total");
+    expect(t.engine_total_us >= t.execute_us, "engine_total_us is smaller than execute_us");
+    expect(!t.profile.valid, "profile reported with profiling off");
+
+    // nullptr timings keep working.
+    runOnce(*engine, 1, nullptr, ok);
+    expect(ok, "inference without timings failed");
+
+    // A failed call reports no engine timings.
+    g_backend.failExecute = true;
+    InferenceTimings tf;
+    tf.execute_us = 5;
+    runOnce(*engine, 2, &tf, ok);
+    expect(!ok, "a failing graphExecute() was not reported");
+    expect(!tf.engine_valid && tf.execute_us == 0, "timings of a failed call must not look valid");
+  }
+
+  // 2) Profiling on: the events below the execute event are found, nothing else is invented.
+  {
+    auto engine = makeEngine(model, OutputDataType::FLOAT_ONLY, qnn_app::ProfilingLevel::BASIC);
+    if (!engine || engine->setupInputAndOutputTensors() != qnn_app::StatusCode::SUCCESS) {
+      fail("timings: profiled engine setup failed");
+      return;
+    }
+    g_backend = Backend{};
+    g_backend.produced = {0, 0, 0};
+    g_backend.executeDelayUs = 1000;
+    bool ok = false;
+
+    // Not asked for: the events are not read at all, even with profiling on.
+    InferenceTimings plain;
+    g_eventDataCalls = 0;
+    runOnce(*engine, 0, &plain, ok);
+    expect(ok && plain.engine_valid, "profiled inference without want_profile failed");
+    expect(!plain.profile.valid && g_eventDataCalls == 0, "profile events were read although nobody asked for them");
+
+    // Asked for: the first walk goes through the whole tree.
+    InferenceTimings t;
+    t.want_profile = true;
+    g_eventDataCalls = 0;
+    runOnce(*engine, 1, &t, ok);
+    const size_t fullWalk = g_eventDataCalls;
+    expect(ok && t.engine_valid, "profiled inference failed");
+    expect(t.want_profile, "the want_profile request was lost");
+    const QnnProfileSample& p = t.profile;
+    expect(p.valid, "profile not read with profiling on");
+    expect(p.execute_us == 900, "EXECUTE event (top level) not found");
+    expect(p.htp_host_rpc_us == 120, "HTP host RPC event: the shallowest one must win over the nested duplicate");
+    expect(p.htp_rpc_us == 80, "HTP RPC event (level 2) not found");
+    expect(p.htp_accel_us == 55, "HTP accelerator event (level 3) not found, or taken from below a NODE event");
+    expect(p.htp_accel_cycles == 1000, "HTP accelerator cycles not found");
+    expect(p.device_us == -1, "an event in cycles was reported as microseconds");
+    expect(p.queue_wait_us == -1 && p.htp_accel_excl_wait_us == -1, "an event the backend did not report was invented");
+    expect(fullWalk == 12, "the first walk must visit every event except those below a NODE event");
+
+    // The next walk knows which events the backend reports and stops once it has found them.
+    InferenceTimings t2;
+    t2.want_profile = true;
+    g_eventDataCalls = 0;
+    runOnce(*engine, 2, &t2, ok);
+    const QnnProfileSample& p2 = t2.profile;
+    expect(ok && p2.valid, "second profiled inference failed");
+    expect(g_eventDataCalls < fullWalk, "a walk with known events did not stop early");
+    expect(p2.execute_us == p.execute_us && p2.htp_host_rpc_us == p.htp_host_rpc_us && p2.htp_rpc_us == p.htp_rpc_us &&
+               p2.htp_accel_us == p.htp_accel_us && p2.htp_accel_cycles == p.htp_accel_cycles &&
+               p2.device_us == -1 && p2.queue_wait_us == -1 && p2.htp_accel_excl_wait_us == -1,
+           "the early-stopping walk reported other values than the complete one");
+
+    expect(engine->getProfilingEvent(kHtpAccel) == 55, "getProfilingEvent() does not look below the top level");
+    expect(engine->getProfilingEvent(QNN_PROFILE_EVENTTYPE_EXECUTE) == 900, "getProfilingEvent(EXECUTE)");
+    expect(engine->getProfilingEvent(424242) == 0, "getProfilingEvent() of an unknown type must be 0");
+  }
+  std::printf("timings: %s\n", g_failures == 0 ? "ok" : "FAILED");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -438,8 +658,10 @@ int main(int argc, char** argv) {
   std::printf("zero-copy I/O: %s\n", zeroCopyRequested() ? "on" : "off (QAI_APPBUILDER_ZERO_COPY_IO)");
   if (what == "dynamic-output") {
     testDynamicOutput();
+  } else if (what == "timings") {
+    testTimings();
   } else {
-    std::fprintf(stderr, "usage: %s dynamic-output\n", argc > 0 ? argv[0] : "test");
+    std::fprintf(stderr, "usage: %s dynamic-output | timings\n", argc > 0 ? argv[0] : "test");
     return 2;
   }
   if (g_failures != 0) {

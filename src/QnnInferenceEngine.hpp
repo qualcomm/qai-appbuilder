@@ -16,6 +16,7 @@
 #include "IOTensor.hpp"
 #include "DynamicLoadUtil.hpp"
 #include "Lora.hpp"
+#include "InferenceTimings.hpp"
 
 // zw: For supporting BackendExtensions.
 #include "HTP/QnnHtpPerfInfrastructure.h"
@@ -163,7 +164,11 @@ class QnnInferenceEngine {
   StatusCode executeGraphsBuffers(std::vector<uint8_t*>& inputBuffers,
                                   std::vector<uint8_t*>& outputBuffers, std::vector<size_t>& outputSize,
                                   std::string perfProfile, size_t graphIndex = 0, size_t share_memory_size = 0,
-                                  bool pooledOutputs = false);
+                                  bool pooledOutputs = false,
+                                  // Optional OUT parameter: per-call timing of this execution (see
+                                  // InferenceTimings.hpp). nullptr: nothing is reported. The profile
+                                  // events are only read when timings->want_profile is set.
+                                  InferenceTimings* timings = nullptr);
   // issue#24
   std::vector<std::vector<size_t>> getInputShapes(size_t graphIdx = 0);
   std::vector<std::string> getInputDataType(size_t graphIdx = 0);
@@ -172,7 +177,16 @@ class QnnInferenceEngine {
   std::string getGraphName(size_t graphIdx = 0);
   std::vector<std::string> getInputName(size_t graphIdx = 0);
   std::vector<std::string> getOutputName(size_t graphIdx = 0);
+  // Value of the first event of 'eventType' in the profile handle of the last execution. Looks at the
+  // top-level events first, then walks the sub-events level by level, in case a backend nests the event
+  // (the HTP backend of QAIRT 2.51.40 reported its RPC / accelerator events at the top level on the
+  // device this was checked on). 0 when not found.
   uint64_t getProfilingEvent(uint32_t eventType);
+  // Reads the timing events (execute / HTP RPC / accelerator) of the last execution into 'sample'.
+  // No-op when profiling is off. After one complete walk of the event tree it knows which of these
+  // events the backend reports, and later walks stop as soon as those are found (with DETAILED
+  // profiling this skips the per-node events). Public so that engine tests can drive it.
+  void readProfileSample(QnnProfileSample& sample);
   qnn_wrapper_api::GraphInfo_t **m_graphsInfo{nullptr};
   uint32_t m_graphsCount{0};
 
@@ -241,6 +255,10 @@ class QnnInferenceEngine {
   bool m_isBackendInitialized;
   bool m_isContextCreated;
   Qnn_ProfileHandle_t m_profileBackendHandle              = nullptr;
+  // Bit mask of the QnnProfileSample fields the backend reported in the last complete walk of the
+  // profile events (see readProfileSample()); 0 until then. Only used by the thread that runs the
+  // engine (the engine is checked out of the model map for every call).
+  uint32_t m_profileEventsReported                        = 0;
   qnn_wrapper_api::GraphConfigInfo_t **m_graphConfigsInfo = nullptr;
   uint32_t m_graphConfigsInfoCount;
   Qnn_LogHandle_t m_logHandle         = nullptr;

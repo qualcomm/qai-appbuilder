@@ -92,20 +92,28 @@ mel_filter = None
 
 # Encoder/Decoder class which inherited from the class QNNContext.
 class Encoder(QNNContext):
-    def Inference(self, input_data):
-        input_datas = [input_data]
-        output_data = super().Inference(input_datas)
+    @staticmethod
+    def _outputs(output_data):
         k_cache_cross = output_data[0]
         k_cache_cross = k_cache_cross.reshape(6, 8, 64, 1500)
         v_cache_cross = output_data[1]
         v_cache_cross = v_cache_cross.reshape(6, 8, 1500, 64)
         return k_cache_cross, v_cache_cross
 
+    def Inference(self, input_data):
+        input_datas = [input_data]
+        return self._outputs(super().Inference(input_datas))
+
+    def InferenceTimed(self, input_data):
+        """Inference() that also returns the timings of exactly this call: (outputs, timings)."""
+        input_datas = [input_data]
+        output_data, timings = super().InferenceTimed(input_datas)
+        return self._outputs(output_data), timings
+
 
 class Decoder(QNNContext):
-    def Inference(self, x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self):
-        input_datas = [x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self]
-        output_data = super().Inference(input_datas)
+    @staticmethod
+    def _outputs(output_data):
         logits = output_data[0]
         logits = logits.reshape(1, 1, 51864)
         k_cache = output_data[1]
@@ -113,6 +121,16 @@ class Decoder(QNNContext):
         v_cache = output_data[2]
         v_cache = v_cache.reshape(6, 8, 224, 64)
         return logits, k_cache, v_cache
+
+    def Inference(self, x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self):
+        input_datas = [x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self]
+        return self._outputs(super().Inference(input_datas))
+
+    def InferenceTimed(self, x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self):
+        """Inference() that also returns the timings of exactly this call: (outputs, timings)."""
+        input_datas = [x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self]
+        output_data, timings = super().InferenceTimed(input_datas)
+        return self._outputs(output_data), timings
 
 
 @CollectionModel.add_component(WhisperEncoderInf)
@@ -193,17 +211,49 @@ def Inference(audio_path):
     print("Transcription:", result)
 
 
+def _format_timings(label, t, full=False):
+    if not t:
+        return []
+    prof = t.get("profile") or {}
+    htp = prof.get("htp") or {}
+    qnn = prof.get("qnn") or {}
+    lines = [
+        f"[Timings] {label} (#{t.get('request_id')}): "
+        f"wall={t.get('wall_us')}us total={t.get('total_us')}us py_overhead={t.get('py_overhead_us')}us | "
+        f"arg_prep={t.get('arg_prepare_us')}us in_prep={t.get('input_prep_us')}us "
+        f"execute={t.get('execute_us')}us out_post={t.get('output_post_us')}us "
+        f"out_wrap={t.get('out_wrap_us')}us other={t.get('other_us')}us | "
+        f"qnn_exec={qnn.get('execute_us')}us "
+        f"htp(host_rpc={htp.get('host_rpc_us')}us rpc={htp.get('rpc_us')}us "
+        f"accel={htp.get('accel_us')}us accel_excl_wait={htp.get('accel_excl_wait_us')}us)"
+    ]
+    if full:
+        lines.append(f"[Timings] {label} raw: {t}")
+    return lines
+
+
+def _timed(ctx, *args):
+    """(outputs, timings) of one inference of exactly this call. The QNN profile events (qnn_exec, htp(...))
+    are only read by InferenceTimed(), not by Inference(). timings is None with a qai_appbuilder that has
+    no InferenceTimed()."""
+    if hasattr(QNNContext, "InferenceTimed"):
+        return ctx.InferenceTimed(*args)
+    return ctx.Inference(*args), None
+
+
 def transcribe_single_chunk(audio: np.ndarray):
     # Preprocess: compute log mel spectrogram using shared utility
     mel_input = log_mel_spectrogram(
         mel_filter, audio, MAX_AUDIO_SAMPLES, N_FFT, HOP_LENGTH
     )
 
-    time_start = time.time()
     print("mel_input", mel_input.dtype)
-    k_cache_cross, v_cache_cross = encoder.Inference(mel_input)
+    time_start = time.time()
+    (k_cache_cross, v_cache_cross), encoder_timings = _timed(encoder, mel_input)
     time_end = time.time()
     print("time consumes for encoder {:.2f}(ms)".format((time_end - time_start) * 1000))
+    for line in _format_timings("encoder", encoder_timings, full=True):
+        print(line)
 
     print("Decoder Inference k_cache_cross type", type(k_cache_cross), "shape ", k_cache_cross.shape, "type ", k_cache_cross.dtype)
     print("Decoder Inference v_cache_cross type", type(v_cache_cross), "shape ", v_cache_cross.shape, "type ", v_cache_cross.dtype)
@@ -219,6 +269,8 @@ def transcribe_single_chunk(audio: np.ndarray):
     # decoded_tokens tracks all tokens including prefix for apply_timestamp_rules.
     decoded_tokens = [TOKEN_SOT]
     sample_len = whisper_base_en.mean_decode_len  # mean # of tokens to sample
+    prefix_timings = []
+    decode_records = []
 
     logits = np.zeros((1, 1, 51864,)).astype(np.float32)
     k_cache_self = np.zeros((6, 8, 64, 224,)).astype(np.float16)
@@ -229,9 +281,10 @@ def transcribe_single_chunk(audio: np.ndarray):
     for pi, prefix_tok in enumerate(prefix_tokens):
         x = np.array([[prefix_tok]], dtype=np.int32)
         index = np.array([[pi]], dtype=np.int32)
-        logits, k_cache_self, v_cache_self = decoder.Inference(
-            x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self
+        (logits, k_cache_self, v_cache_self), timings = _timed(
+            decoder, x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self
         )
+        prefix_timings.append((pi, timings))
         decoded_tokens.append(prefix_tok)
 
     sum_logprobs = 0
@@ -240,14 +293,14 @@ def transcribe_single_chunk(audio: np.ndarray):
         # index continues after prefix tokens
         index = np.array([[len(prefix_tokens) + i]], dtype=np.int32)
         x = np.array([[decoded_tokens[-1]]], dtype=np.int32)
+        step_dtypes = (x.dtype, index.dtype, k_cache_cross.dtype, v_cache_cross.dtype, k_cache_self.dtype, v_cache_self.dtype)
 
         time_start = time.time()
-        print(x.dtype, index.dtype, k_cache_cross.dtype, v_cache_cross.dtype, k_cache_self.dtype, v_cache_self.dtype)
-        logits, k_cache_self, v_cache_self = decoder.Inference(
-            x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self
+        (logits, k_cache_self, v_cache_self), timings = _timed(
+            decoder, x, index, k_cache_cross, v_cache_cross, k_cache_self, v_cache_self
         )
         time_end = time.time()
-        print("time consumes for decoder {:.2f}(ms)".format((time_end - time_start) * 1000))
+        decode_records.append((i, step_dtypes, (time_end - time_start) * 1000, timings))
 
         # logit has shape (51864,)
         logits = logits[0, -1]  # consider only the last token
@@ -276,6 +329,15 @@ def transcribe_single_chunk(audio: np.ndarray):
 
         sum_logprobs += logprobs[next_token]
         decoded_tokens.append(int(next_token))
+
+    for pi, t in prefix_timings:
+        for line in _format_timings(f"decoder prefix[{pi}]", t, full=(pi == 0)):
+            print(line)
+    for i, step_dtypes, elapsed_ms, t in decode_records:
+        print(*step_dtypes)
+        print("time consumes for decoder {:.2f}(ms)".format(elapsed_ms))
+        for line in _format_timings(f"decoder step[{i}]", t):
+            print(line)
 
     tokenizer = get_whisper_tokenizer(
         multilingual=False, language="en", task="transcribe"

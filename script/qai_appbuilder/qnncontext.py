@@ -19,6 +19,7 @@ import os
 import sys
 import functools
 import time
+import copy
 import numpy as np
 from qai_appbuilder import appbuilder
 
@@ -152,6 +153,92 @@ def release_all():
             print(f"[WARN] release_all: failed to release a context: {e}")
 
 
+# ---------------------------------------------------------------------------
+# Per-call timing snapshots (GetLastTimings / Benchmark)
+# ---------------------------------------------------------------------------
+def _elapsed_us(t0_ns: int, t1_ns: int) -> int:
+    """Microseconds between two time.perf_counter_ns() readings."""
+    return max(0, int((t1_ns - t0_ns) // 1000))
+
+
+class _TimingStore:
+    """Per-context store of timing snapshots, one per finished call.
+
+    A snapshot is a plain dict that is never modified after ``commit()``; ``last()`` hands out a deep
+    copy, so a caller can neither change what is stored nor see a half-written entry. Every call gets
+    a ``request_id`` from ``begin()``; when calls finish out of order the one that started last is kept.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._started = 0
+        self._last = None
+
+    def begin(self) -> int:
+        with self._lock:
+            self._started += 1
+            return self._started
+
+    @property
+    def calls_started(self) -> int:
+        with self._lock:
+            return self._started
+
+    def commit(self, snapshot: dict) -> None:
+        with self._lock:
+            if self._last is None or snapshot["request_id"] > self._last["request_id"]:
+                self._last = snapshot
+
+    def last(self):
+        with self._lock:
+            return copy.deepcopy(self._last) if self._last is not None else None
+
+
+def _flatten_timings(snap: dict) -> dict:
+    """Numeric metrics of one snapshot as a flat {name: value} dict (profile events get a prefix)."""
+    flat = {}
+    for key, value in snap.items():
+        if key in ("request_id", "ok") or isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            flat[key] = value
+    profile = snap.get("profile")
+    if isinstance(profile, dict):
+        for group in ("qnn", "htp"):
+            for key, value in (profile.get(group) or {}).items():
+                if isinstance(value, (int, float)):
+                    flat[f"{group}_{key}"] = value
+        if isinstance(profile.get("read_us"), (int, float)):
+            flat["profile_read_us"] = profile["read_us"]
+    return flat
+
+
+def _distribution(values) -> dict:
+    a = np.asarray(values, dtype=np.float64)
+    return {
+        "n": int(a.size),
+        "mean": float(a.mean()),
+        "std": float(a.std()),
+        "min": float(a.min()),
+        "p50": float(np.percentile(a, 50)),
+        "p90": float(np.percentile(a, 90)),
+        "p99": float(np.percentile(a, 99)),
+        "max": float(a.max()),
+    }
+
+
+def _new_qnn_context(args, profiling):
+    """``appbuilder.QNNContext(*args)``, with a QNN profiling level of its own when ``profiling`` is not None.
+
+    The level is a constructor argument of the native context and applies to that model only. The
+    process-wide level (``QNNConfig.Config(profiling_level=...)`` / ``ProfilingLevel.SetProfilingLevel()``)
+    is neither read nor changed, so contexts that other threads create at the same time cannot pick it up.
+    """
+    if profiling is None:
+        return appbuilder.QNNContext(*args)
+    return appbuilder.QNNContext(*args, ProfilingLevel.Parse(profiling))
+
+
 
 def timer(func):
     @functools.wraps(func)
@@ -254,6 +341,7 @@ class OnnxRuntimeContext:
         self.model_path = model_path
         self._provider_mode = "cpu"
         self._provider_options = {}
+        self._timings = _TimingStore()
 
         ortq = None
         if not use_cpu:
@@ -504,7 +592,10 @@ class OnnxRuntimeContext:
 
         return np.ascontiguousarray(arr)
 
-    def Inference(self, input, *args):
+    def _run(self, input):
+        """One inference: (outputs, timing snapshot of exactly this call); the snapshot is also recorded."""
+        rid = self._timings.begin()
+        t0 = time.perf_counter_ns()
         if isinstance(input, dict):
             feed = {}
             for i in self._inputs:
@@ -524,7 +615,35 @@ class OnnxRuntimeContext:
                 dt = _onnx_dtype_to_simple(i.type)
                 feed[i.name] = self._prepare_input(input[idx], shp, dt)
 
-        return self.session.run([o.name for o in self._outputs], feed)
+        t1 = time.perf_counter_ns()
+        output = self.session.run([o.name for o in self._outputs], feed)
+        t2 = time.perf_counter_ns()
+        # ORT does not break the run down further: session_run_us covers input binding, execution on
+        # the selected provider and output allocation.
+        snap = {
+            "request_id": rid,
+            "ok": True,
+            "mode": "onnxruntime",
+            "provider_mode": self._provider_mode,
+            "wall_us": _elapsed_us(t0, t2),
+            "input_prep_us": _elapsed_us(t0, t1),
+            "session_run_us": _elapsed_us(t1, t2),
+        }
+        self._timings.commit(snap)
+        return output, snap
+
+    def Inference(self, input, *args):
+        return self._run(input)[0]
+
+    def InferenceTimed(self, input, *args):
+        """Inference() that also returns the timing snapshot of exactly this call: ``(outputs, timings)``."""
+        output, snap = self._run(input)
+        return output, copy.deepcopy(snap)
+
+    def GetLastTimings(self):
+        """Timing snapshot (dict) of the most recently finished Inference(), or None (one calling thread;
+        with several use InferenceTimed())."""
+        return self._timings.last()
 
     def getInputShapes(self, graph_index: int = 0):
         return [self._shape_list(i.shape) for i in self._inputs]
@@ -592,7 +711,29 @@ class ProfilingLevel:
 
     @staticmethod
     def SetProfilingLevel(profiling_level):
+        """Process-wide QNN profiling level of the contexts created afterwards without their own ``profiling=``.
+
+        It is read once, when a model is loaded; a context created with ``profiling=`` neither reads nor
+        changes it. Set it before creating those contexts: a model that another thread loads at the same
+        moment gets either the old or the new level.
+        """
         appbuilder.set_profiling_level(profiling_level)
+
+    @staticmethod
+    def Parse(value) -> int:
+        """Level from a name ("off" / "basic" / "detailed", any case), a ProfilingLevel value, or None (off)."""
+        if value is None:
+            return ProfilingLevel.OFF
+        if isinstance(value, str):
+            names = {"off": ProfilingLevel.OFF, "none": ProfilingLevel.OFF,
+                     "basic": ProfilingLevel.BASIC, "detailed": ProfilingLevel.DETAILED}
+            key = value.strip().lower()
+            if key not in names:
+                raise ValueError(f"unknown profiling level {value!r}; use 'off', 'basic' or 'detailed'")
+            return names[key]
+        if isinstance(value, bool) or int(value) not in (ProfilingLevel.OFF, ProfilingLevel.BASIC, ProfilingLevel.DETAILED):
+            raise ValueError(f"unknown profiling level {value!r}; use 'off', 'basic' or 'detailed'")
+        return int(value)
 
 
 class Runtime:
@@ -726,7 +867,8 @@ class QNNConfig:
         log_level : int
             Log verbosity, see :class:`LogLevel`.
         profiling_level : int
-            Profiling verbosity, see :class:`ProfilingLevel`.
+            Profiling verbosity, see :class:`ProfilingLevel`: the process-wide level of the contexts
+            created afterwards without their own ``profiling=`` (see :meth:`ProfilingLevel.SetProfilingLevel`).
         log_path : str
             Optional log file path; ``"None"`` disables file logging.
         """
@@ -779,6 +921,8 @@ class _QNNContextBase:
         # issue#97: record the PID that created this context so we can detect
         # inherited instances in fork()ed children and skip C++ teardown.
         self._creator_pid = os.getpid()
+        # Timing snapshots of finished calls, see GetLastTimings().
+        self._timings = _TimingStore()
 
     def _validate_model_path(self):
         if self.model_path == "None":
@@ -842,6 +986,150 @@ class _QNNContextBase:
     def getProfilingEvent(self, eventType):
         self._ensure_live("getProfilingEvent")
         return self.m_context.getProfilingEvent(eventType)
+
+    # ------------------------------------------------------------------
+    # Timing: GetLastTimings() / Benchmark()
+    # ------------------------------------------------------------------
+    def _timing_store(self):
+        """The _TimingStore that holds the snapshots of this context's calls."""
+        return self._timings
+
+    def GetLastTimings(self):
+        """Where the time of the most recently finished ``Inference()`` went, or None before the first call.
+
+        Returns an independent snapshot (a dict that is never changed afterwards) with its own
+        ``request_id``. All durations are wall-clock microseconds (integers). Meant for code that calls the
+        context from one thread: when several threads share it, the most recent call (the one that started
+        last) may be another thread's, so use ``InferenceTimed()``, which returns the snapshot of exactly
+        that call.
+
+        Keys of a context that runs a QNN model in this process (``mode == "in_process"``):
+
+        - ``wall_us``: the whole ``Inference()`` call as the application sees it (end to end).
+        - ``total_us``: the part spent in the native binding; ``py_overhead_us = wall_us - total_us`` is the
+          Python wrapper (input/output reshape, metadata look-ups).
+        - ``arg_prepare_us``: validate / convert the numpy inputs.  ``input_prep_us``: bind or copy the inputs
+          and prepare the output buffers.  ``execute_us``: ``QnnGraph_execute()`` only.  ``output_post_us``:
+          read back / convert the outputs.  ``out_wrap_us``: build the numpy outputs.  ``other_us``: the rest
+          (engine check-out, locks, GIL hand-over).  ``native_call_us`` / ``engine_total_us``: the enclosing
+          native call and the engine part of it.
+        - ``profile`` (only for calls made with ``InferenceTimed()`` or ``Benchmark()`` on a context with
+          profiling on, i.e. created with ``profiling="basic"`` / ``"detailed"`` or after
+          ``QNNConfig.Config(profiling_level=...)``, and only the events the backend reported): ``qnn``
+          (execute, queue_wait, preprocess, device, postprocess) and ``htp`` (host_rpc, rpc, accel,
+          accel_excl_wait, accel_cycles), plus ``read_us``, the cost of reading the events. Plain
+          ``Inference()`` does not read them, because walking the events costs time on every call. HTP
+          profiling costs time itself, so measure latency with profiling off and use it to explain a latency.
+
+        Other contexts report what they can measure: ``mode == "process"`` (QNNContextProc: ``wall_us`` and
+        the native ``total_us``), ``"onnxruntime"`` (``wall_us``, ``input_prep_us``, ``session_run_us``),
+        ``"python_wall"`` (``wall_us`` only).
+        """
+        return self._timing_store().last()
+
+    def _native_inference(self, input, perf_profile, graph_index, read_profile=False):
+        """Run one in-process QNN inference: ``(outputs, timing snapshot of exactly this call)``; the snapshot
+        is also recorded for GetLastTimings(). No race: it comes back with the outputs of this call.
+        ``read_profile``: also read the QNN profile events (InferenceTimed() / Benchmark() only)."""
+        self._ensure_live("Inference")
+        rid = self._timings.begin()
+        t0 = time.perf_counter_ns()
+        native = {}
+
+        def infer(_in):
+            timed = getattr(self.m_context, "InferenceTimed", None)
+            if timed is None:  # native module older than this Python layer: no breakdown
+                return self.m_context.Inference(_in, perf_profile, graph_index, self.input_data_type, self.output_data_type)
+            out, native_timings = timed(_in, perf_profile, graph_index, self.input_data_type, self.output_data_type,
+                                        read_profile)
+            native.update(native_timings)
+            return out
+
+        output = self._inference_and_reshape(input, infer, graph_index=graph_index)
+        wall_us = _elapsed_us(t0, time.perf_counter_ns())
+        snap = dict(native) if native else {"mode": "python_wall", "ok": bool(output)}
+        snap["request_id"] = rid
+        snap["wall_us"] = wall_us
+        if "total_us" in snap:
+            snap["py_overhead_us"] = max(0, wall_us - snap["total_us"])
+        self._timings.commit(snap)
+        return output, snap
+
+    def _wall_timed(self, fn):
+        """Run fn() and record only its wall time (contexts without a finer breakdown): ``(outputs, snapshot)``."""
+        rid = self._timings.begin()
+        t0 = time.perf_counter_ns()
+        output = fn()
+        snap = {"request_id": rid, "ok": True, "mode": "python_wall",
+                "wall_us": _elapsed_us(t0, time.perf_counter_ns())}
+        self._timings.commit(snap)
+        return output, snap
+
+    def _benchmark(self, timed_call, warmup, runs, gap_ms):
+        """Time ``timed_call()`` ``warmup + runs`` times and summarize the runs. ``timed_call()`` runs one
+        complete inference and returns ``(outputs, timing snapshot of exactly that call)``.
+
+        The first call is reported on its own (``first_call``; ``cold`` is True when it is also the
+        first inference of this context, i.e. it may include one-time costs); it counts as one of the
+        ``warmup`` calls, or as the first measured run when ``warmup`` is 0. The ``warmup`` calls are
+        left out of ``steady_state``, which summarizes the ``runs`` calls after them per metric
+        (n, mean, std, min, p50, p90, p99, max). ``gap_ms`` sleeps between calls, which shows what a
+        paced workload (not a back-to-back loop) sees after the clocks and caches cool down.
+
+        Every sample is the snapshot that its own call returned (never ``GetLastTimings()``), so calls that
+        other threads make meanwhile cannot take its place. The numbers still only mean something when the
+        benchmark has the context, and the NPU, to itself: call it from one thread and do not use the same
+        context from other threads while it runs.
+        """
+        warmup, runs = int(warmup), int(runs)
+        if warmup < 0:
+            raise ValueError("warmup must be >= 0")
+        if runs < 1:
+            raise ValueError("runs must be >= 1")
+        gap_s = float(gap_ms) / 1000.0
+        if gap_s < 0:
+            raise ValueError("gap_ms must be >= 0")
+
+        store = self._timing_store()
+        cold = store.calls_started == 0
+        first = None
+        warm_wall = []
+        samples = []   # flat metrics of each measured run
+        profiled = False
+        failed = 0
+        total = warmup + runs
+        for i in range(total):
+            _, snap = timed_call()
+            if i == 0:
+                first = copy.deepcopy(snap)
+            if i < warmup:
+                warm_wall.append(snap["wall_us"])
+            else:
+                if snap.get("ok") is False:
+                    failed += 1
+                else:
+                    samples.append(_flatten_timings(snap))
+                    profiled = profiled or isinstance(snap.get("profile"), dict)
+            if gap_s > 0 and i < total - 1:
+                time.sleep(gap_s)
+
+        steady = {}
+        for name in sorted({k for smp in samples for k in smp}):
+            values = [smp[name] for smp in samples if name in smp]
+            steady[name] = _distribution(values)
+        mean_wall_us = steady["wall_us"]["mean"] if "wall_us" in steady else None
+        return {
+            "warmup": warmup,
+            "runs": runs,
+            "gap_ms": float(gap_ms),
+            "failed_runs": failed,
+            "profiling": profiled,
+            "first_call": {"cold": cold, "timings": first},
+            "warmup_wall_us": warm_wall,
+            "steady_state": steady,
+            # Back-to-back throughput of the measured runs; meaningless as a rate when gap_ms > 0.
+            "busy_throughput_per_s": (1e6 / mean_wall_us) if mean_wall_us else None,
+        }
 
     def _inference_and_reshape(self, input, infer_fn, graph_index: int = 0):
         self._ensure_live("Inference")
@@ -914,11 +1202,19 @@ class QNNContext(_QNNContextBase):
                  output_data_type: str = DataType.FLOAT,
                  deviceID: int = 0,
                  coreIdsStr: str = "None",
-                 enable_graphs=None
+                 enable_graphs=None,
+                 profiling=None
                  ) -> None:
         """Load a QNN model from `model_path`
         Args:
             model_path (str): model path
+            profiling: QNN profiling level for this context only: ``"off"``, ``"basic"`` or
+                ``"detailed"`` (or a :class:`ProfilingLevel` value). It makes the backend collect its own
+                timing events (``profile`` of :meth:`InferenceTimed` / :meth:`Benchmark`) at the cost of
+                some latency. It is passed to the native context when the model is loaded; the
+                process-wide level of ``QNNConfig.Config(profiling_level=...)`` is not changed, so
+                contexts created by other threads at the same time are not affected. ``None`` (default):
+                the process-wide level. Applies to QNN models; ignored for .onnx / .tflite / .pte models.
         """
         super().__init__()
         self.model_path = model_path
@@ -987,10 +1283,16 @@ class QNNContext(_QNNContextBase):
 
         backend_lib_path, system_lib_path = self._resolve_lib_paths(backend_lib_path, system_lib_path)
 
-
-        self.m_context = appbuilder.QNNContext(model_name, model_path, backend_lib_path, system_lib_path,
-                                              is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else [])
+        self.m_context = _new_qnn_context(
+            (model_name, model_path, backend_lib_path, system_lib_path,
+             is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else []),
+            profiling)
         _register_context(self)
+
+    def _timing_store(self):
+        if self._is_onnx_model:
+            return self.m_context._timings
+        return self._timings
 
     @staticmethod
     def _validate_tflite_options(*, is_async, deviceID, coreIdsStr, enable_graphs):
@@ -1024,37 +1326,67 @@ class QNNContext(_QNNContextBase):
                 ".pte models do not support QNN-only options: " + ", ".join(unsupported)
             )
 
-    #@timer
-    def Inference(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+    def _timed_inference(self, input, perf_profile, graphIndex, read_profile):
+        """One inference: ``(outputs, timing snapshot of exactly this call)``."""
         if self._is_onnx_model:
             self._ensure_live("Inference")
-            return self.m_context.Inference(input)
+            return self.m_context._run(input)
 
         if self._is_tflite_model:
             if perf_profile != PerfProfile.DEFAULT:
                 raise ValueError(".tflite models do not support performance profiles")
             if graphIndex != 0:
                 raise ValueError(".tflite models expose a single graph; graphIndex must be 0")
-            return self._inference_and_reshape(
+            return self._wall_timed(lambda: self._inference_and_reshape(
                 input,
                 lambda _in: self.m_context.Inference(_in, graphIndex),
                 graph_index=graphIndex,
-            )
+            ))
 
         if self._is_executorch_model:
             if perf_profile != PerfProfile.DEFAULT:
                 raise ValueError(".pte models do not support performance profiles")
-            return self._inference_and_reshape(
+            return self._wall_timed(lambda: self._inference_and_reshape(
                 input,
                 lambda _in: self.m_context.Inference(_in, graphIndex),
                 graph_index=graphIndex,
-            )
+            ))
 
-        return self._inference_and_reshape(
-            input,
-            lambda _in: self.m_context.Inference(_in, perf_profile, graphIndex, self.input_data_type, self.output_data_type),
-            graph_index=graphIndex
-        )
+        return self._native_inference(input, perf_profile, graphIndex, read_profile)
+
+    #@timer
+    def Inference(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        return self._timed_inference(input, perf_profile, graphIndex, read_profile=False)[0]
+
+    def InferenceTimed(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """``Inference()`` that also returns where the time of exactly this call went: ``(outputs, timings)``.
+
+        ``timings`` has the keys described in :meth:`GetLastTimings`. Unlike ``GetLastTimings()`` it cannot
+        belong to another thread's call, so use it when several threads share a context. On a context with
+        profiling on it also reads the QNN profile events of the call (``profile``); plain ``Inference()``
+        does not, because walking the events costs time on every call.
+        """
+        output, snap = self._timed_inference(input, perf_profile, graphIndex, read_profile=True)
+        return output, copy.deepcopy(snap)
+
+    def GetLastTimings(self):
+        if self._is_onnx_model:
+            self._ensure_live("GetLastTimings")
+            return self.m_context.GetLastTimings()
+        return super().GetLastTimings()
+
+    def Benchmark(self, input, warmup=10, runs=100, gap_ms=0.0, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """Run the inference of ``input`` ``warmup + runs`` times and return the timing statistics.
+
+        See :meth:`_QNNContextBase._benchmark` for the report layout: ``first_call`` (cold start when it is
+        the first inference of this context), the discarded warm-up calls, and the ``steady_state``
+        distribution of every metric of :meth:`GetLastTimings` (``wall_us`` is the end-to-end latency,
+        ``execute_us`` the graph execution). ``gap_ms`` pauses between calls. Each call is timed like
+        :meth:`InferenceTimed`, so a context created with ``profiling="basic"`` also gets the HTP RPC /
+        accelerator times (this slows each call). Call it from one thread, with the context to itself.
+        """
+        return self._benchmark(lambda: self._timed_inference(input, perf_profile, graphIndex, read_profile=True),
+                               warmup, runs, gap_ms)
 
     def isOnnxModel(self):
         """True when the loaded model is a *.onnx file served by onnxruntime(-qnn)."""
@@ -1115,18 +1447,50 @@ class QNNContextProc(_QNNContextBase):
                                               is_async, input_data_type, output_data_type, deviceID, coreIdsStr)
         _register_context(self)
 
-    #@timer
-    def Inference(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+    def _timed_inference(self, shareMemory, input, perf_profile, graphIndex):
+        """One inference in the model's process: ``(outputs, timing snapshot of exactly this call)``."""
         self._ensure_live("Inference")
         total_input_bytes = sum(arr.nbytes for arr in input)
         if total_input_bytes > shareMemory.share_memory_size:
             raise ValueError(f"Input data size {total_input_bytes} exceeds share memory size {shareMemory.share_memory_size}, you need to create a larger share memory for model {self.model_name} @ process {self.proc_name}.")
 
-        return self._inference_and_reshape(
-            input,
-            lambda _in: self.m_context.Inference(shareMemory.m_memory, _in, perf_profile, graphIndex,
-                                                 self.input_data_type, self.output_data_type)
-        )
+        rid = self._timings.begin()
+        t0 = time.perf_counter_ns()
+        native = {}
+
+        def infer(_in):
+            args = (shareMemory.m_memory, _in, perf_profile, graphIndex, self.input_data_type, self.output_data_type)
+            timed = getattr(self.m_context, "InferenceTimed", None)
+            if timed is None:  # native module older than this Python layer: wall time only
+                return self.m_context.Inference(*args)
+            out, native_timings = timed(*args)
+            native.update(native_timings)
+            return out
+
+        output = self._inference_and_reshape(input, infer)
+        wall_us = _elapsed_us(t0, time.perf_counter_ns())
+        snap = {"request_id": rid, "ok": bool(output), "mode": "process", "wall_us": wall_us}
+        if native.get("mode") == "process" and "total_us" in native:
+            snap["total_us"] = native["total_us"]   # the whole call incl. the IPC round trip
+            snap["py_overhead_us"] = max(0, wall_us - native["total_us"])
+        self._timings.commit(snap)
+        return output, snap
+
+    #@timer
+    def Inference(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        return self._timed_inference(shareMemory, input, perf_profile, graphIndex)[0]
+
+    def InferenceTimed(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """``Inference()`` that also returns the timing snapshot of exactly this call: ``(outputs, timings)``
+        (``wall_us``, and ``total_us`` including the IPC round trip)."""
+        output, snap = self._timed_inference(shareMemory, input, perf_profile, graphIndex)
+        return output, copy.deepcopy(snap)
+
+    def Benchmark(self, shareMemory, input, warmup=10, runs=100, gap_ms=0.0, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """Like :meth:`QNNContext.Benchmark`, for a model in a separate process (``wall_us`` includes the IPC).
+        Call it from one thread, with the context to itself."""
+        return self._benchmark(lambda: self._timed_inference(shareMemory, input, perf_profile, graphIndex),
+                               warmup, runs, gap_ms)
 
     def InferenceAsync(self, shareMemory, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
         """Launch inference asynchronously on the Svc side.
@@ -1163,13 +1527,16 @@ class QNNLoraContext(_QNNContextBase):
                  output_data_type: str = DataType.FLOAT,
                  deviceID: int = 0,
                  coreIdsStr: str = "None",
-                 enable_graphs=None
+                 enable_graphs=None,
+                 profiling=None
                  ) -> None:
         """Load a QNN model from `model_path`
         Args:
             model_name: name of the model
             model_path (str): model path
             bin_files (str) : List of LoraAdapter class objects.
+            profiling: QNN profiling level for this context only (``None``: the process-wide level), see
+                :class:`QNNContext`.
         """
         super().__init__()
         self.model_name = model_name
@@ -1186,17 +1553,25 @@ class QNNLoraContext(_QNNContextBase):
         self._validate_model_path()
         backend_lib_path, system_lib_path = self._resolve_lib_paths(backend_lib_path, system_lib_path)
 
-        self.m_context = appbuilder.QNNContext(model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters,
-                                              is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else [])
+        self.m_context = _new_qnn_context(
+            (model_name, model_path, backend_lib_path, system_lib_path, m_lora_adapters,
+             is_async, input_data_type, output_data_type, deviceID, coreIdsStr, list(enable_graphs) if enable_graphs else []),
+            profiling)
         _register_context(self)
 
     #@timer
     def Inference(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
-        return self._inference_and_reshape(
-            input,
-            lambda _in: self.m_context.Inference(_in, perf_profile, graphIndex, self.input_data_type, self.output_data_type),
-            graph_index=graphIndex
-        )
+        return self._native_inference(input, perf_profile, graphIndex)[0]
+
+    def InferenceTimed(self, input, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """Like :meth:`QNNContext.InferenceTimed`: ``(outputs, timings)`` of exactly this call."""
+        output, snap = self._native_inference(input, perf_profile, graphIndex, read_profile=True)
+        return output, copy.deepcopy(snap)
+
+    def Benchmark(self, input, warmup=10, runs=100, gap_ms=0.0, perf_profile=PerfProfile.DEFAULT, graphIndex=0):
+        """Like :meth:`QNNContext.Benchmark` (one calling thread, with the context to itself)."""
+        return self._benchmark(lambda: self._native_inference(input, perf_profile, graphIndex, read_profile=True),
+                               warmup, runs, gap_ms)
 
     def apply_binary_update(self, lora_adapters=None):
         self._ensure_live("apply_binary_update")

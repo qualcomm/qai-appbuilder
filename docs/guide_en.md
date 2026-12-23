@@ -35,6 +35,7 @@
    - 3.9 [PerfProfile - Performance Mode Management](#39-perfprofile---performance-mode-management)
    - 3.10 [Native Mode Explained (High Performance)](#310-native-mode-explained-high-performance)
    - 3.11 [Model Lifecycle & Process-Exit Cleanup](#311-model-lifecycle--process-exit-cleanup)
+   - 3.12 [Timing and Benchmark](#312-timing-and-benchmark)
 
 4. [C++ API Reference](#4-c-api-reference)
    
@@ -1495,6 +1496,51 @@ use `_shutdown_all_models()`.
 
 ---
 
+### 3.12 Timing and Benchmark
+
+**Where did the time go?** `QNNContext.InferenceTimed(inputs)` runs one inference and returns `(outputs, timings)`, where
+`timings` is a snapshot (a `dict`) of exactly that call. `GetLastTimings()` returns the snapshot of the most recent call
+(`None` before the first one); it is meant for code that calls the context from one thread: when several threads share a
+context, the most recent call may be another thread's, so use `InferenceTimed()` there. All durations are wall-clock
+microseconds; every snapshot has its own `request_id` and is never changed afterwards.
+
+```python
+from qai_appbuilder import QNNContext
+
+ctx = QNNContext("model", "model.bin", profiling="basic")   # profiling: None (process-wide level) / "off" / "basic" / "detailed"
+outputs, t = ctx.InferenceTimed(inputs)
+# t["wall_us"]         whole call as the application sees it
+# t["total_us"]        the part inside the native binding   (py_overhead_us = wall_us - total_us)
+# t["arg_prepare_us"]  validate / convert the numpy inputs
+# t["input_prep_us"]   bind or copy inputs, prepare output buffers
+# t["execute_us"]      QnnGraph_execute() only
+# t["output_post_us"]  read back / convert outputs;  t["out_wrap_us"]: build the numpy outputs
+# t["other_us"]        engine check-out, locks, GIL hand-over
+# t["profile"]         only from InferenceTimed() / Benchmark() with profiling on, only events the backend reported:
+#                      {"qnn": {execute_us, ...}, "htp": {host_rpc_us, rpc_us, accel_us, accel_excl_wait_us, accel_cycles},
+#                       "read_us": cost of reading the events}
+```
+
+* `profiling=` makes the QNN backend collect its own timing events, for this context only: the level is passed to the
+  native context when the model is loaded, and the process-wide level of `QNNConfig.Config(profiling_level=...)` is not
+  changed, so contexts that other threads create at the same time are not affected. `profiling=None` (default) uses the
+  process-wide level as it is when the model is loaded, so set that before creating contexts. Profiling costs time:
+  measure latency with profiling off and use a profiled run to explain a latency. `accel_cycles` is only reported at
+  `"detailed"`.
+* Plain `Inference()` records the stage times (a few clock reads) but never reads the profile events; `InferenceTimed()`
+  and `Benchmark()` do. After its first read a context knows which events the backend reports and stops walking the
+  event tree once it has found them, which skips the per-node events of a `"detailed"` profile.
+* `ctx.Benchmark(inputs, warmup=10, runs=100, gap_ms=0)` runs the inference repeatedly and returns `first_call` (`cold`
+  is true when it was the first inference of the context), the discarded warm-up times and the `steady_state`
+  distribution (n / mean / std / min / p50 / p90 / p99 / max) of every metric above. `gap_ms` pauses between calls to
+  show what a paced workload sees rather than a back-to-back loop. Every sample is the snapshot its own call returned,
+  but the numbers only mean something when the benchmark has the context (and the NPU) to itself: call it from one
+  thread and do not use the same context from other threads while it runs.
+* `QNNContextProc` reports `wall_us` and `total_us` (including the IPC round trip; `InferenceTimed(share_memory, inputs)`);
+  `.onnx` models report `wall_us`, `input_prep_us` and `session_run_us`; `.tflite` / `.pte` models report `wall_us`.
+
+---
+
 ## 4. C++ API Reference
 
 ### 4.1 LibAppBuilder Class
@@ -1651,9 +1697,15 @@ bool SetPerfProfileGlobal(const std::string& perf_profile);
 // Release global performance mode
 bool RelPerfProfileGlobal();
 
-// Set profiling level
+// Set the process-wide profiling level (models loaded afterwards without a level of their own)
 bool SetProfilingLevel(int32_t profiling_level);
 ```
+
+To give one model its own level without touching the process-wide one, load it with
+`LibAppBuilder::ModelInitializeWithProfiling(model_name, model_path, backend_lib_path, system_lib_path, lora_adapters, profiling_level, ...)`
+(the parameters of `ModelInitialize`; `lora_adapters` may be empty; `profiling_level` `-1` means the process-wide level).
+`ModelInferencePooled(..., InferenceTimings* timings)` reports the times of one call; set `timings->want_profile = true`
+to also read the QNN profile events of that call.
 
 **Profiling Levels**:
 
