@@ -26,16 +26,18 @@
  */
 import { computed, reactive, ref } from "vue";
 
+import type { ExtensionSettingOption, SettingType } from "@/api/extensions";
 import { apiJson } from "@/api/http";
 import { syncExtensionFrontends } from "@/composables/useExtensionFrontend";
 
 export interface ExtensionUiField {
   key: string;
-  type: "text" | "secret" | "bool" | "number" | "select";
+  type: SettingType;
   label: string;
-  description: string;
+  labels?: Record<string, string>;
+  placeholder?: string;
   required: boolean;
-  options?: string[];
+  options?: ExtensionSettingOption[];
   min?: number | null;
   max?: number | null;
   default?: unknown;

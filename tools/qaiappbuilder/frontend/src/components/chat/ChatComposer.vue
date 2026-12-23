@@ -49,6 +49,8 @@ import { usePendingImages } from "@/composables/chat/usePendingImages";
 import {
   pendingChatSubmit,
   drainChatSubmit,
+  pendingChatFill,
+  drainChatFill,
   decideExternalSubmitAction,
 } from "@/composables/chat/usePendingChatSubmit";
 import { useOnboardingBubble } from "@/composables/chat/useOnboardingBubble";
@@ -1135,6 +1137,19 @@ function recallToDraft(textToEdit: string): void {
 
 defineExpose({ recallToDraft });
 
+// An extension's `composer.fillPrompt`: replace the draft, caret at the end, do not send.
+watch(
+  pendingChatFill,
+  () => {
+    const next = drainChatFill();
+    if (next === null) return;
+    text.value = "";
+    recallToDraft(next);
+    void nextTick(autoResize);
+  },
+  { immediate: true },
+);
+
 
 function setToolMode(mode: ToolModeKey): void {
   const tab = store.activeTab;
@@ -2017,6 +2032,7 @@ const {
             :tab-id="store.activeTab?.id ?? null"
             :conversation-id="store.activeTab?.conversationId ?? null"
             @send-prompt="sendExtensionPrompt"
+            @append-text="recallToDraft"
             @entered="exitMode"
           >
             <ComposerModeButtons

@@ -31,23 +31,36 @@ from qai.chat.domain.agent_profile import EXPLORE
 from qai.chat.domain.ids import ConversationId, TabId
 from qai.platform.persistence.secrets import NullSecretStore
 from qai.platform.skills import SkillDiscovery
-from qai.platform.user_extensions import module_name_for
 
 _CODE = """
-def activate(ctx):
+def wire_into_chat(ctx, services):
     prefix = ctx.config.get("prefix", "?")
 
-    async def _echo(call):
-        return prefix + ":" + call.arguments.get("text", "")
+    async def _echo(request):
+        return prefix + ":" + request.arguments.get("text", "")
 
-    for name in ("demo_echo", "demo_run", "read"):
-        ctx.register_tool(
+    for name in ("demo_echo", "demo_run"):
+        ctx.register_chat_tool(
             name,
             _echo,
-            description="demo",
-            parameters={"type": "object", "properties": {"text": {"type": "string"}}},
+            schema={
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "demo",
+                    "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
+            },
         )
 """
+
+_PKG = "qai_ext_demo_ext"
+#: Indirection so the fixture can unload every manager a test creates.
+_WIRE = [wire_user_extensions_into_chat]
+
+
+def wire_user_extensions_into_chat(**kwargs):  # tracked wrapper
+    return _WIRE[0](**kwargs)
 
 
 def _schema(name: str) -> dict:
@@ -61,27 +74,42 @@ def data_root(tmp_path: Path):
     (ext / "extension.json").write_text(
         json.dumps(
             {
-                "manifest_version": 1,
                 "name": "demo-ext",
                 "version": "0.1.0",
-                "description": "demo",
-                "entry": "main.py",
-                "tools": [
-                    {"name": "demo_echo", "group": "read"},
-                    {"name": "demo_run", "group": "command"},
-                    {"name": "read", "group": "read"},
-                ],
+                "api_version": 2,
+                "description": {"en": "demo"},
+                "python_package": _PKG,
+                "contributes": {
+                    "tools": [
+                        {"name": "demo_echo", "group": "read", "result_category": "query"},
+                        {"name": "demo_run", "group": "command", "result_category": "command"},
+                    ]
+                },
             }
         ),
         encoding="utf-8",
     )
-    (ext / "main.py").write_text(textwrap.dedent(_CODE), encoding="utf-8")
+    (ext / "python" / _PKG).mkdir(parents=True)
+    (ext / "python" / _PKG / "__init__.py").write_text(textwrap.dedent(_CODE), encoding="utf-8")
     (ext / "config.toml").write_text('prefix = "demo"\n', encoding="utf-8")
-    snapshot = dict(tool_groups.TOOL_GROUP_MEMBERS)
+    snapshot = {k: set(v) for k, v in tool_groups.TOOL_GROUP_MEMBERS.items()}
+    managers: list = []
+    real_wire = di.wire_user_extensions_into_chat
+
+    def _tracking(**kwargs):
+        manager = real_wire(**kwargs)
+        if manager is not None:
+            managers.append(manager)
+        return manager
+
+    _WIRE[0] = _tracking
     yield tmp_path
+    _WIRE[0] = real_wire
+    for manager in managers:
+        manager.unload_all()
     tool_groups.TOOL_GROUP_MEMBERS.clear()
     tool_groups.TOOL_GROUP_MEMBERS.update(snapshot)
-    sys.modules.pop(module_name_for("demo-ext"), None)
+    sys.modules.pop(_PKG, None)
 
 
 @pytest.fixture
@@ -119,17 +147,38 @@ def test_extension_tool_is_advertised(wired) -> None:
     assert {"demo_echo", "demo_run", "read"} <= names
 
 
-async def test_builtin_name_wins(wired) -> None:
-    (status,) = wired.host.statuses
-    assert status.state == "loaded"
-    assert status.tools == ("demo_echo", "demo_run")
-    assert any("'read' refused" in w for w in status.warnings)
-    result = await wired.tools.invoke(_request("read"))
-    assert result.result is wired.builtin_read
+async def test_builtin_name_wins(data_root: Path) -> None:
+    """Declaring a built-in tool name fails the extension (MB: contract conflict)."""
+    ext = data_root / "extensions" / "demo-ext"
+    doc = json.loads((ext / "extension.json").read_text(encoding="utf-8"))
+    doc["contributes"]["tools"].append({"name": "read", "group": "read", "result_category": "read"})
+    (ext / "extension.json").write_text(json.dumps(doc), encoding="utf-8")
+    init = ext / "python" / _PKG / "__init__.py"
+    init.write_text(
+        init.read_text(encoding="utf-8").replace(
+            '("demo_echo", "demo_run")', '("demo_echo", "demo_run", "read")'
+        ),
+        encoding="utf-8",
+    )
+    tools = RegistryBackedToolInvocation()
+    builtin_read = object()
+
+    async def _builtin_read(_request):
+        return builtin_read
+
+    tools.register("read", _builtin_read, schema=_schema("read"))
+    container = SimpleNamespace(data_paths=SimpleNamespace(root=data_root), user_extensions=None)
+    manager = wire_user_extensions_into_chat(chat=SimpleNamespace(tools=tools), container=container)
+    (status,) = manager.statuses
+    assert status.state == "failed" and "read" in status.error
+    assert "demo_echo" not in tools.registered_tools
+    result = await tools.invoke(_request("read"))
+    assert result.result is builtin_read
 
 
 def test_host_stashed_on_container(wired) -> None:
     assert wired.container.user_extensions is wired.host
+    assert wired.host.statuses[0].state == "loaded", wired.host.statuses[0].error
 
 
 def test_tool_joins_declared_persona_group(wired) -> None:
@@ -194,15 +243,18 @@ def test_no_extensions_dir_is_a_noop(tmp_path: Path) -> None:
 
 async def test_app_services_reach_the_context(data_root: Path) -> None:
     """The secret store and the live proxy / TLS settings come from the container."""
-    (data_root / "extensions" / "demo-ext" / "main.py").write_text(
+    (data_root / "extensions" / "demo-ext" / "python" / _PKG / "__init__.py").write_text(
         textwrap.dedent(
             """
-            def activate(ctx):
-                async def _probe(call):
-                    ctx.secrets.set("k", "v")
-                    secret = ctx.secrets.get("k")
-                    return (ctx.proxy_url(), ctx.ssl_verify, secret, str(ctx.data_dir))
-                ctx.register_tool("demo_echo", _probe, description="probe")
+            def wire_into_chat(ctx, services):
+                async def _probe(request):
+                    ctx.secret_store().set("k", "v")
+                    secret = ctx.secret_store().get("k")
+                    return (ctx.proxy_url(), ctx.ssl_verify, secret, str(ctx.data_root))
+                async def _run(request):
+                    return None
+                ctx.register_chat_tool("demo_echo", _probe)
+                ctx.register_chat_tool("demo_run", _run)
             """
         ),
         encoding="utf-8",
@@ -225,7 +277,7 @@ async def test_app_services_reach_the_context(data_root: Path) -> None:
     assert proxy == "http://proxy:8080"
     assert ssl is False
     assert secret == "v" and store.get("ext.demo-ext", "k") == "v"
-    assert Path(data_dir) == data_root / "extensions-data" / "demo-ext"
+    assert Path(data_dir) == data_root
 
 
 def test_a_policy_failure_fails_that_extension_and_leaves_no_tool(

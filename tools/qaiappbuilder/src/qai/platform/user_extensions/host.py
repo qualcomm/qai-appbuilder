@@ -3,34 +3,46 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Discover, import and activate user extensions.
+"""Discover, import and run user extensions with MB's backend contract.
 
-Lifecycle, per extension directory under the scan root:
+appbuilder implements a SUBSET of ModelBuilder's (MB) extension backend
+(design doc ``docs/extension-compat/x_appbuilder-mb-extension-compat.md`` §4),
+with MB's phase rules, so an extension that loads here does not fail on MB for
+a phase / contract reason.
 
-1. :func:`~.manifest.load_manifest` validates ``extension.json``;
-2. the ``entry`` (a ``.py`` file or a package directory) is imported under
-   the private module name ``qai_user_ext_<name>`` (registered in
-   :data:`sys.modules`, no ``sys.path`` change);
-3. its ``activate(ctx)`` runs (synchronously, once);
-4. tool registrations are STAGED on the context and committed to the
-   :class:`ToolSink` only after ``activate`` returned, so a failing extension
-   leaves nothing behind; its ``on_unload`` callbacks run (newest first).
+Lifecycle, per extension directory:
 
-Name policy (design doc §5.2): a tool keeps the name its manifest declares;
-a name already taken -- by a built-in tool, an MCP tool or an earlier
-extension -- is REFUSED for that one tool with a reason, the rest loads.
+1. :func:`~.manifest.load_manifest` + :func:`~.package_check.check_package`;
+2. ``<ext>/python`` goes on ``sys.path`` and ``python_package`` is imported;
+3. BUILD: ``services = build_services(ctx)`` (synchronous);
+4. WIRE: ``wire_into_chat(ctx, services)`` (synchronous) -- the only phase
+   ``ctx.register_chat_tool`` is allowed in;
+5. tools / actions / skills / prompts / MCP servers are committed; routers
+   recorded by ``ctx.register_router`` are mounted (``factory(services, ctx)``)
+   once the app is bound (:meth:`UserExtensionHost.bind_router_host`);
+6. STARTUP: ``on_startup(ctx, is_primary=True)`` once the host is started
+   (:meth:`UserExtensionHost.start`, from the API lifespan); then RUNTIME.
 
-Stdlib-only; knows nothing about the chat context. The composition root
-adapts the chat tool registry to :class:`ToolSink` and passes the app
-services the context exposes (secret store, proxy, TLS setting).
+Unload (reload / disable / uninstall / shutdown): routers are drained and
+removed, tools unregistered, ``on_shutdown(ctx)`` runs (if STARTUP ran), then
+the modules and the ``sys.path`` entry are dropped. A failure anywhere rolls
+everything back and is reported in the extension's status; it never raises.
+
+Stdlib only; knows nothing about FastAPI or the chat context. The composition
+root adapts the chat tool registry (:class:`ToolSink`) and the app's router
+table (:class:`RouterHost`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextlib
+import enum
+import functools
+import importlib
 import importlib.abc
 import importlib.machinery
-import importlib.util
 import inspect
 import json
 import logging
@@ -38,16 +50,17 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import tomllib
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, TypeVar
 
+from .config_values import CONFIG_DIRNAME, ConfigValuesLike, JsonConfigValues, resolved_values
 from .manifest import (
-    DEFAULT_SKILLS_DIR,
     MCP_TRANSPORTS,
     PROMPT_MAX_CHARS,
     ExtensionManifest,
@@ -55,71 +68,138 @@ from .manifest import (
     ToolDeclaration,
     load_manifest,
 )
+from .package_check import PYTHON_DIRNAME, PackageError, check_package
 
 __all__ = [
     "CONFIG_FILENAME",
     "DATA_DIRNAME",
+    "HOST_NAME",
     "ActionCall",
     "ActionResult",
     "ActionValidationError",
     "BuiltinExtensionError",
     "ExtensionContext",
     "ExtensionError",
-    "ExtensionSecrets",
+    "ExtensionPhase",
+    "ExtensionPhaseError",
     "ExtensionSkillRoot",
     "ExtensionStatus",
     "PromptFragment",
     "RegisteredTool",
     "ResolvedMcpServer",
-    "RouteRequest",
-    "RouteResponse",
+    "RouterHost",
+    "ScopedSecrets",
     "SecretStoreLike",
-    "ToolCall",
     "ToolSink",
     "UnknownExtensionError",
+    "UnsupportedMemberError",
     "UserExtensionHost",
     "call_handler",
     "discover_extension_dirs",
-    "module_name_for",
     "run_action",
 ]
 
 logger = logging.getLogger("qai.platform.user_extensions")
 
-#: Same rule as a manifest ``mcp_servers[].name`` (the app name is ``<ext>-<name>``).
+#: ``ctx.host_name`` / front-end ``api.host_name`` on appbuilder (absent on MB).
+HOST_NAME: Final[str] = "x_appbuilder"
+#: ``<ext>/config.toml``: the extension's own read-only defaults (MB ``ctx.config``).
+CONFIG_FILENAME: Final[str] = "config.toml"
+#: ``<data>/ext_data/<name>/``: the per-extension data directory convention (design doc D6).
+DATA_DIRNAME: Final[str] = "ext_data"
 _MCP_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _MCP_NAME_MAX: Final[int] = 64
 _MCP_TIMEOUT_MAX: Final[float] = 600.0
-#: Start of the status warning for a slash command another extension already owns.
 _LOST_COMMAND: Final[str] = "slash command "
-
-#: ``<ext>/config.toml``: the extension's own read-only defaults.
-CONFIG_FILENAME: Final[str] = "config.toml"
-#: ``<data>/extensions-data/<name>/``: per-extension writable data, kept apart
-#: from the code directory so removing / replacing the code keeps the data.
-DATA_DIRNAME: Final[str] = "extensions-data"
-_MODULE_PREFIX: Final[str] = "qai_user_ext_"
+#: Max seconds an unload waits for in-flight requests of the extension's routes (MB: 5).
+ROUTE_DRAIN_TIMEOUT_S: Final[float] = 5.0
+_STARTUP_TIMEOUT_S: Final[float] = 30.0
+_ROUTER_PREFIX: Final[str] = "/api/ext/"
 
 #: ``disabled``: the user switched the extension off; nothing of it is loaded.
 State = Literal["loaded", "failed", "disabled"]
+_T = TypeVar("_T")
 
 
-class ExtensionError(Exception):
-    """Raised by the extension API when it is misused or cannot do what was asked.
+# -- errors ----------------------------------------------------------------------
 
-    Public (``qai.ext``). Examples: registering an undeclared tool, an invalid
-    ``config.toml``, a disallowed secret key, no secret store available. Raised
-    during ``activate`` it fails the extension's load; raised later (from a
-    tool handler) the extension may catch it.
+
+class ExtensionError(RuntimeError):
+    """Raised by the extension API when it is misused or cannot do what was asked."""
+
+
+class ExtensionPhaseError(ExtensionError):
+    """A ``ctx`` method was called in a phase where it is not allowed (MB wording)."""
+
+    def __init__(
+        self, method: str, phase: ExtensionPhase, allowed: frozenset[ExtensionPhase]
+    ) -> None:
+        self.method = method
+        self.phase = phase
+        self.allowed = frozenset(allowed)
+        names = ", ".join(p.value for p in ExtensionPhase if p in self.allowed)
+        super().__init__(
+            f"ctx.{method}() is not callable in phase {phase.value!r} (allowed: {names or 'none'})"
+        )
+
+
+class UnsupportedMemberError(ExtensionError, AttributeError):
+    """An MB ``ctx`` member appbuilder does not implement.
+
+    Also an :class:`AttributeError`, so ``getattr(ctx, "database", None)`` is
+    ``None`` (feature detection) while a direct access explains itself.
     """
+
+    def __init__(self, member: str) -> None:
+        super().__init__(
+            f"appbuilder 不支持 ctx.{member} (appbuilder does not support ctx.{member})"
+        )
+
+
+class UnknownExtensionError(LookupError):
+    """No extension directory (and no loaded extension) has this name."""
+
+
+class BuiltinExtensionError(PermissionError):
+    """The extension ships with the app: it can be disabled, not uninstalled or replaced."""
+
+
+class ExtensionPhase(enum.Enum):
+    """MB ``qai.platform.extensions.sdk.ExtensionPhase`` (same values)."""
+
+    BUILD = "build"
+    WIRE = "wire"
+    STARTUP = "startup"
+    RUNTIME = "runtime"
+    SHUTDOWN = "shutdown"
+
+
+_ANY_PHASE: Final[frozenset[ExtensionPhase]] = frozenset(ExtensionPhase)
+
+
+def _phases(*allowed: ExtensionPhase) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
+    """Gate an :class:`ExtensionContext` method to ``allowed`` phases (checked first)."""
+    allowed_set = frozenset(allowed)
+
+    def decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
+        @functools.wraps(fn)
+        def wrapper(self: ExtensionContext, *args: Any, **kwargs: Any) -> _T:
+            if self._phase not in allowed_set:
+                raise ExtensionPhaseError(fn.__name__, self._phase, allowed_set)
+            return fn(self, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
+
+
+# -- ports -------------------------------------------------------------------------
 
 
 class ToolSink(Protocol):
     """What the host needs from the chat tool registry."""
 
-    def tool_names(self) -> frozenset[str]:
-        """Every tool name currently registered (built-in, MCP, extensions)."""
-        ...
+    def tool_names(self) -> frozenset[str]: ...
 
     def register(
         self,
@@ -127,12 +207,24 @@ class ToolSink(Protocol):
         handler: Callable[[Any], Awaitable[Any]],
         *,
         schema: Mapping[str, Any] | None,
-    ) -> None: ...
+    ) -> Any:
+        """Register; returns the object now held by the registry (for ``handler_for``)."""
+        ...
 
     def unregister(self, name: str) -> None: ...
 
-    def handler_for(self, name: str) -> Any:
-        """The handler currently registered under ``name``, or ``None``."""
+    def handler_for(self, name: str) -> Any: ...
+
+
+class RouterHost(Protocol):
+    """What the host needs from the web app to serve ``ctx.register_router`` routers."""
+
+    def mount(self, extension: str, routers: Sequence[tuple[Any, str]]) -> None:
+        """Mount ``(router, prefix)`` pairs of ``extension`` (all or nothing)."""
+        ...
+
+    def unmount(self, extension: str, *, drain_timeout: float) -> None:
+        """Refuse new requests (503), wait up to ``drain_timeout`` for running ones, remove."""
         ...
 
 
@@ -146,33 +238,16 @@ class SecretStoreLike(Protocol):
     def exists(self, service: str, key: str) -> bool: ...
 
 
-@dataclass(frozen=True, slots=True)
-class ToolCall:
-    """What a tool handler receives. Public (``qai.ext``).
-
-    ``arguments``: the arguments the model passed (a fresh dict per call).
-    ``tool_name``: the tool being called. ``conversation_id`` / ``tab_id``:
-    where the call comes from (opaque strings; use them as keys only).
-    """
-
-    arguments: dict[str, Any]
-    tool_name: str
-    conversation_id: str
-    tab_id: str
+# -- value types ---------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class ActionCall:
-    """What an action handler receives (a button in the extension's mode was
-    submitted). Public (``qai.ext``).
+    """What an ``x_appbuilder.ui.actions`` handler receives (appbuilder only).
 
-    ``values``: the dialog's fields, validated against the manifest (secret
-    fields included -- they are never stored by the host). ``conversation_id``
-    / ``tab_id``: where the user clicked (may be empty). ``lang``: the UI language
-    (``en`` / ``zh-CN`` / ``zh-TW``) for a message the handler writes itself; empty
-    when the caller did not say. ``arg``: when the action was started by a slash command
-    (``ui.commands[]``), the text the user typed after the command name (trimmed, may be
-    empty); always empty for a button.
+    ``values``: the dialog's fields, validated. ``lang``: the UI language for a
+    message the handler writes itself. ``arg``: for a slash command, the text
+    after the command name (empty for a button).
     """
 
     action_id: str
@@ -185,14 +260,11 @@ class ActionCall:
 
 @dataclass(frozen=True, slots=True)
 class ActionResult:
-    """What an action handler may return (or return a plain ``str`` = message).
-    Public (``qai.ext``).
+    """What an action handler may return (or a plain ``str`` = message).
 
-    ``message``: shown to the user. ``prompt``: if set, sent as the user's
-    next chat message in the current conversation ("do X with what I just
-    entered"). ``open_panel``: the id of one of the extension's front-end panels
-    (``api.panel``); the app selects this extension and opens it (an unknown id or an
-    extension without a front end is ignored). ``ok=False`` shows ``message`` as an error.
+    ``prompt``: sent as the user's next chat message. ``open_panel``: id of one
+    of the extension's front-end panels to open. ``ok=False`` shows ``message``
+    as an error.
     """
 
     message: str = ""
@@ -202,59 +274,17 @@ class ActionResult:
 
 
 @dataclass(frozen=True, slots=True)
-class RouteRequest:
-    """What a route handler receives. Public (``qai.ext``).
-
-    ``params``: ``{name}`` path parameters. ``query``: query string (last value
-    per key). ``body``: the decoded JSON body (``None`` when empty / not JSON).
-    ``raw_body``: the body bytes as sent (an upload, a file); ``content_type``
-    its type. ``headers``: lower-cased request headers, without cookies /
-    authorization.
-    """
-
-    method: str
-    path: str
-    params: dict[str, str]
-    query: dict[str, str]
-    body: Any
-    headers: dict[str, str]
-    raw_body: bytes = b""
-    content_type: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class RouteResponse:
-    """What a route handler may return for full control. Public (``qai.ext``).
-
-    Otherwise return any JSON-serialisable value (sent as ``200`` JSON), or
-    ``None`` (``204``). ``body`` here: JSON value, or ``str`` / ``bytes`` sent
-    as-is with ``content_type``.
-    """
-
-    body: Any = None
-    status: int = 200
-    content_type: str = "application/json"
-    headers: Mapping[str, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
 class RegisteredTool:
     name: str
     extension: str
     declaration: ToolDeclaration
-    #: The exact handler object put into the sink: unregistering checks the
-    #: sink still holds it, so a tool registered over ours is never removed.
+    #: What the sink holds: unregistering checks it is still ours.
     handler: Any = None
 
 
 @dataclass(frozen=True, slots=True)
 class ExtensionSkillRoot:
-    """One loaded extension's skills directory, as the skill scanner needs it.
-
-    ``excluded``: absolute sub-paths the scanner must skip -- skill
-    directories that escape the root through a link, and skills refused
-    because their id was already taken.
-    """
+    """One loaded extension's skills directory, as the skill scanner needs it."""
 
     extension: str
     path: Path
@@ -275,24 +305,19 @@ class ExtensionStatus:
     tools: tuple[str, ...] = ()
     skills: tuple[str, ...] = ()
     warnings: list[str] = field(default_factory=list)
-    #: Number of prompt fragments per condition (``always`` / ``active``).
     prompts: dict[str, int] = field(default_factory=dict)
-    #: App-wide names (``<extension>-<server>``) of its resolved MCP servers.
     mcp_servers: tuple[str, ...] = ()
-    #: Shipped with the app (``factory/extensions``): can be disabled, never
-    #: uninstalled, and its name always wins over a user extension's.
     builtin: bool = False
+    #: ``ctx.report_availability``: ``False`` -> its routes answer 503.
+    available: bool = True
+    unavailable_detail: str = ""
+    #: Route prefixes currently mounted.
+    routes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedMcpServer:
-    """A loaded extension's MCP server with every placeholder filled in.
-
-    ``name`` is the app-wide server name ``<extension>-<server>``. Values
-    that came from ``${secret:...}`` are listed in ``secret_env_keys`` /
-    ``secret_header_keys`` so they are masked wherever the config is shown.
-    Never persisted: it lives as long as the extension is loaded.
-    """
+    """A loaded extension's MCP server (``name`` = ``<extension>-<server>``)."""
 
     name: str
     extension: str
@@ -309,8 +334,6 @@ class ResolvedMcpServer:
 
 @dataclass(frozen=True, slots=True)
 class PromptFragment:
-    """A loaded extension's prompt text, ready to inject."""
-
     extension: str
     when: str
     text: str
@@ -320,18 +343,18 @@ class PromptFragment:
 class _PendingTool:
     name: str
     handler: Callable[[Any], Awaitable[Any]]
-    schema: Mapping[str, Any]
+    schema: Mapping[str, Any] | None
     declaration: ToolDeclaration
 
 
-class ExtensionSecrets:
-    """``ctx.secrets``: the extension's own credential space. Public (``qai.ext``).
+# -- secrets -----------------------------------------------------------------------
 
-    Backed by the app's secret store (OS keyring or encrypted file) under the
-    service name ``ext.<extension name>``; another extension's secrets are not
-    reachable. Keys must be non-empty and contain no ``/``, ``\\`` or ``..``.
-    Every method raises :class:`ExtensionError` on a disallowed key or when no
-    secret store is available.
+
+class ScopedSecrets:
+    """``ctx.secret_store()``: the extension's ``ext.<name>`` secret space (MB ``ScopedSecrets``).
+
+    ``get`` raises the store's not-found error for a missing key (as on MB): call
+    ``exists`` first. Keys must be non-empty, without ``/``, ``\\`` or ``..``.
     """
 
     def __init__(self, store: SecretStoreLike | None, extension: str) -> None:
@@ -347,39 +370,104 @@ class ExtensionSecrets:
             raise ExtensionError(f"secret key {key!r} is not allowed (no '/', '\\', '..')")
         return self._store
 
-    def get(self, key: str) -> str | None:
-        """The stored value, or ``None`` when absent."""
-        store = self._require(key)
-        return store.get(self._service, key) if store.exists(self._service, key) else None
+    def get(self, key: str) -> str:
+        return self._require(key).get(self._service, key)
 
     def set(self, key: str, value: str) -> None:
-        """Store ``value`` (a string) under ``key``, replacing any previous value."""
         if not isinstance(value, str):
             raise ExtensionError("secret values must be strings")
         self._require(key).set(self._service, key, value)
 
     def delete(self, key: str) -> None:
-        """Remove ``key``; absent is not an error."""
         store = self._require(key)
         if store.exists(self._service, key):
             store.delete(self._service, key)
 
-    def keys(self) -> list[str]:
-        """The stored keys (never the values), sorted."""
+    def list_keys(self) -> list[str]:
         return sorted(self._require().list_keys(self._service))
+
+    def exists(self, key: str) -> bool:
+        return self._require(key).exists(self._service, key)
+
+
+# -- the context ---------------------------------------------------------------------
+
+#: MB ``ctx`` members appbuilder deliberately does not implement (design doc §4.4).
+_UNSUPPORTED_MEMBERS: Final[frozenset[str]] = frozenset(
+    {
+        "data_paths",
+        "edition",
+        "ids",
+        "clock",
+        "register_search_provider",
+        "register_search_tool",
+        "register_curated_mcp_entry",
+        "register_mcp_registry_source",
+        "register_skill_market_source",
+        "register_login_claims",
+        "register_query_mapper",
+        "register_query_transport",
+        "register_workspace_provider",
+        "register_cli_result_renderer",
+        "register_cli_retired_config_key",
+        "register_mode",
+        "register_prompt_fragment",
+        "on_rollback",
+        "static_dir",
+        "provide_service",
+        "get_service",
+        "is_extension_available",
+        "usage",
+        "events",
+        "auth",
+        "startup_complete",
+        "wait_for_startup",
+        "task_registry",
+        "spawn_background",
+        "settings",
+        "forge_prefs",
+        "http_client_verify",
+        "conversation_meta",
+        "install_root",
+        "models_root",
+        "qairt_env_file",
+        "package_mutation_lock",
+        "progress_broadcaster",
+        "file_guard",
+        "protected_paths",
+        "database",
+        "process_runner",
+        "background_process",
+        "edition_config",
+        "subprocess_env",
+        "trace_skipped",
+        "workspace_root",
+        "qairt_switch_in_progress",
+        "qairt_env",
+        "provide_chat_port",
+        "register_qairt_participant",
+        "register_read_only_root",
+        "register_cli_command",
+        "image_upload_store",
+        "document_upload_store",
+        "user_confirmation",
+    }
+)
 
 
 class ExtensionContext:
-    """The ``ctx`` passed to ``activate(ctx)``. Public (``qai.ext``).
+    """The ``ctx`` passed to the extension's hooks: a subset of MB's ``ExtensionContext``.
 
-    Created by the host only; an extension never constructs one. Its public
-    members are the whole runtime API (design doc §4.4): ``name``,
-    ``version``, ``root``, ``data_dir``, ``config``, ``settings``, ``logger``,
-    ``secrets``, ``proxy_url()``, ``ssl_verify``, ``register_tool()``,
-    ``on_unload()``.
+    MB members: ``name``, ``extension_root``, ``data_root``, ``logger``,
+    ``config``, ``load_config()``, ``secret_store()``, ``proxy_url()``,
+    ``ssl_verify``, ``register_chat_tool()`` (WIRE), ``register_router()``
+    (BUILD / WIRE), ``report_availability()`` (WIRE / STARTUP).
 
-    ``register_tool`` / ``on_unload`` are valid only while ``activate`` runs;
-    everything else may also be used later, from tool handlers.
+    appbuilder-only (check ``getattr(ctx, "host_name", None) == "x_appbuilder"``):
+    ``host_name``, ``host_settings()``, ``register_action()`` (WIRE),
+    ``set_mcp_servers()``, ``apply_mcp()``.
+
+    Any other MB member raises :class:`UnsupportedMemberError`.
     """
 
     def __init__(
@@ -387,60 +475,64 @@ class ExtensionContext:
         manifest: ExtensionManifest,
         *,
         data_root: Path,
-        taken_names: Callable[[], frozenset[str]],
         secret_store: SecretStoreLike | None = None,
         proxy_url: Callable[[], str | None] | None = None,
         ssl_verify: Callable[[], bool] | None = None,
-        stored_settings: Callable[[str], Mapping[str, Any]] | None = None,
+        config_values: ConfigValuesLike | None = None,
+        mcp_apply: Callable[[], Awaitable[None]] | None = None,
+        on_mcp_changed: Callable[[str], None] | None = None,
+        on_availability: Callable[[str, bool, str], None] | None = None,
     ) -> None:
         self._manifest = manifest
-        self._stored_settings = stored_settings or (lambda _n: {})
-        self._data_dir = data_root / DATA_DIRNAME / manifest.name
-        self._taken_names = taken_names
+        self._data_root = data_root
+        self._secret_store = secret_store
         self._proxy_url = proxy_url or (lambda: None)
         self._ssl_verify = ssl_verify or (lambda: True)
+        self._config_values = config_values or JsonConfigValues(data_root.joinpath(*CONFIG_DIRNAME))
+        self._mcp_apply = mcp_apply
+        self._on_mcp_changed = on_mcp_changed or (lambda _n: None)
+        self._on_availability = on_availability or (lambda _n, _a, _d: None)
+        self._phase = ExtensionPhase.BUILD
         self._pending: dict[str, _PendingTool] = {}
         self._actions: dict[str, Callable[[ActionCall], Any]] = {}
-        self._routes: dict[tuple[str, str], Callable[[RouteRequest], Any]] = {}
+        self._routers: list[tuple[Callable[[Any, Any], Any], str]] = []
         self._dynamic_mcp: dict[str, ResolvedMcpServer] = {}
-        self._unload: list[Callable[[], None]] = []
         self._config: Mapping[str, Any] | None = None
-        self._active = True
-        #: The extension's own credential space (:class:`ExtensionSecrets`).
-        self.secrets = ExtensionSecrets(secret_store, manifest.name)
-        #: Logger ``qai.user_extension.<name>``; records go to the app log,
-        #: each message starting with ``[<name>] ``.
-        self.logger = logging.getLogger(f"qai.user_extension.{manifest.name}")
-        self._log_filter = _attach_prefix_filter(self.logger, manifest.name)
-        #: Host-side notes for the extension's status; not part of the extension API.
         self._warnings: list[str] = []
+        self.logger = logging.getLogger(f"qai.ext.{manifest.name}")
+        self._log_filter = _attach_prefix_filter(self.logger, manifest.name)
 
-    # -- identity / environment ------------------------------------------
+    def __getattr__(self, name: str) -> Any:
+        # Only reached for attributes not defined on the class.
+        if name in _UNSUPPORTED_MEMBERS:
+            raise UnsupportedMemberError(name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    # -- read-only attributes (any phase) ---------------------------------------
 
     @property
     def name(self) -> str:
-        """The manifest ``name``."""
         return self._manifest.name
 
     @property
-    def version(self) -> str:
-        """The manifest ``version``."""
-        return self._manifest.version
-
-    @property
-    def root(self) -> Path:
+    def extension_root(self) -> Path:
         """The extension's own directory (treat as read-only)."""
         return self._manifest.root
 
     @property
-    def data_dir(self) -> Path:
-        """Writable per-extension data directory, created on first access."""
-        self._data_dir.mkdir(parents=True, exist_ok=True)
-        return self._data_dir
+    def data_root(self) -> Path:
+        """The application's ``data/`` root (NOT per extension). Convention: keep your files
+        in ``data_root / "ext_data" / ctx.name`` (create it yourself)."""
+        return self._data_root
+
+    @property
+    def host_name(self) -> str:
+        """``"x_appbuilder"`` (appbuilder only; MB has no such member)."""
+        return HOST_NAME
 
     @property
     def config(self) -> Mapping[str, Any]:
-        """``<ext>/config.toml`` parsed (read-only); ``{}`` when absent."""
+        """``<ext>/config.toml`` parsed, recursively read-only; ``{}`` when absent."""
         if self._config is None:
             path = self._manifest.root / CONFIG_FILENAME
             try:
@@ -450,23 +542,23 @@ class ExtensionContext:
             self._config = _freeze(data)
         return self._config
 
-    @property
-    def settings(self) -> Mapping[str, Any]:
-        """The user's values for the manifest's ``settings[]`` (read-only).
+    def load_config(self, model: Any, *, section: str | None = None) -> Any:
+        """``config.toml`` (or one top-level ``section``) validated by a pydantic ``model``."""
+        data = _thaw(self.config)
+        if section is not None:
+            if not isinstance(section, str) or not section:
+                raise ExtensionError("load_config: section must be a non-empty string")
+            data = data.get(section, {})
+        validate = getattr(model, "model_validate", None)
+        if not callable(validate):
+            raise ExtensionError("load_config: model must be a pydantic model class")
+        return validate(data)
 
-        Every declared non-secret key is present: the user's value, else the
-        declared ``default``, else ``None``. Read live on every access, so a
-        change on the settings card takes effect without a reload. Secret
-        settings are not here -- read them with ``ctx.secrets.get(key)``.
-        """
-        stored = self._stored_settings(self._manifest.name)
-        return MappingProxyType(
-            {
-                s.key: stored.get(s.key, s.default)
-                for s in self._manifest.settings
-                if s.type != "secret"
-            }
-        )
+    def secret_store(self, namespace: str | None = None) -> ScopedSecrets:
+        """The extension's own ``ext.<name>`` secret space (``namespace`` must be ``None``)."""
+        if namespace is not None:
+            raise UnsupportedMemberError("secret_store(namespace=...)")
+        return ScopedSecrets(self._secret_store, self._manifest.name)
 
     def proxy_url(self) -> str | None:
         """The app's current proxy URL (may embed credentials -- never log it)."""
@@ -477,73 +569,100 @@ class ExtensionContext:
         """The app's current TLS-verification setting; read it per request."""
         return self._ssl_verify()
 
-    # -- registrations (only during activate) ----------------------------
+    def host_settings(self) -> dict[str, Any]:
+        """appbuilder only: the non-secret ``settings_schema`` values (stored, else default,
+        else ``None``), read live. Secrets: ``ctx.secret_store().get(key)``."""
+        return resolved_values(self._manifest, self._config_values.read(self._manifest.name))
 
-    def register_tool(
+    # -- registrations -------------------------------------------------------------
+
+    @_phases(ExtensionPhase.WIRE)
+    def register_chat_tool(
         self,
         name: str,
-        handler: Callable[[ToolCall], Any],
+        handler: Callable[[Any], Awaitable[Any]],
         *,
-        description: str,
-        parameters: Mapping[str, Any] | None = None,
+        schema: Mapping[str, Any] | None = None,
+        descriptor: Any = None,
+        validate_arguments: bool = True,
     ) -> None:
-        """Register chat tool ``name`` (declared in the manifest's ``tools``).
+        """Register the chat tool ``name`` declared in ``contributes.tools`` (MB contract).
 
-        ``handler(call: ToolCall)`` may be sync or async; its return value is
-        the tool result. ``parameters`` is a JSON-schema object (default: no
-        arguments). Misuse raises :class:`ExtensionError` and fails the load;
-        a name already used by another tool only refuses this tool (warning).
+        ``handler`` must be ``async def handler(request)``; ``request`` has
+        ``arguments`` (dict), ``conversation_id``, ``tab_id``, ``tool_name``. A
+        plain return value is a success; ``{"ok": False, "error_code",
+        "error_message"}`` is a failure; raising is ``handler_failed``. ``schema``
+        is the OpenAI function schema; without it the tool is not advertised.
         """
-        self._require_active("register_tool")
-        decl = self._manifest.tool(name)
+        del validate_arguments  # appbuilder always validates the same way
+        where = f"register_chat_tool({name!r})"
+        if descriptor is not None:
+            raise UnsupportedMemberError("register_chat_tool(descriptor=...)")
+        decl = self._manifest.tool(name) if isinstance(name, str) else None
         if decl is None:
-            raise ExtensionError(f"register_tool({name!r}): not declared in the manifest's tools")
+            raise ExtensionError(f"{where}: not declared in the manifest's contributes.tools")
         if name in self._pending:
-            raise ExtensionError(f"register_tool({name!r}): registered twice")
-        if not callable(handler):
-            raise ExtensionError(f"register_tool({name!r}): handler is not callable")
-        if not isinstance(description, str) or not description.strip():
-            raise ExtensionError(f"register_tool({name!r}): description must be a non-empty string")
-        params = (
-            dict(parameters) if parameters is not None else {"type": "object", "properties": {}}
-        )
-        if params.get("type") != "object":
+            raise ExtensionError(f"{where}: registered twice")
+        if not _is_async_callable(handler):
             raise ExtensionError(
-                f"register_tool({name!r}): parameters must be a JSON schema object"
+                f"{where}: handler must be an async function (async def handler(request))"
             )
-        try:  # sent to the model on every turn: must serialise
-            json.dumps(params)
-        except (TypeError, ValueError) as exc:
-            raise ExtensionError(
-                f"register_tool({name!r}): parameters is not JSON-serialisable: {exc}"
-            ) from exc
-        if name in self._taken_names():
-            self._warnings.append(
-                f"tool {name!r} refused: the name is already used by another tool"
-            )
-            return
+        if schema is not None:
+            schema = _check_tool_schema(name, schema)
         self._pending[name] = _PendingTool(
-            name=name,
-            handler=_adapt_handler(handler),
-            schema={
-                "type": "function",
-                "function": {"name": name, "description": description, "parameters": params},
-            },
-            declaration=decl,
+            name=name, handler=handler, schema=schema, declaration=decl
         )
 
-    def register_action(self, action_id: str, handler: Callable[[ActionCall], Any]) -> None:
-        """Handle action ``action_id`` (declared in the manifest's ``ui.actions``).
+    @_phases(ExtensionPhase.BUILD, ExtensionPhase.WIRE)
+    def register_router(
+        self,
+        router_factory: Callable[[Any, Any], Any],
+        *,
+        prefix: str,
+        public_prefixes: tuple[str, ...] = (),
+        csrf_exempt_prefixes: tuple[str, ...] = (),
+    ) -> None:
+        """Serve ``router_factory(services, ctx)`` (a FastAPI ``APIRouter``) under ``prefix``.
 
-        ``handler(call: ActionCall)`` may be sync (runs in a worker thread) or
-        async; it returns an :class:`ActionResult`, a ``str`` (a message) or
-        ``None``. Raising shows the error to the user.
+        ``prefix`` must be ``/api/ext/<name>`` or below it. The routes are behind the
+        app's login and CSRF protection and are removed (after in-flight requests
+        finish, at most 5 s) when the extension is unloaded.
         """
-        self._require_active("register_action")
+        if public_prefixes:
+            raise UnsupportedMemberError("register_router(public_prefixes=...)")
+        if csrf_exempt_prefixes:
+            raise UnsupportedMemberError("register_router(csrf_exempt_prefixes=...)")
+        if not callable(router_factory):
+            raise ExtensionError("register_router: router_factory is not callable")
+        own = _ROUTER_PREFIX + self._manifest.name
+        if (
+            not isinstance(prefix, str)
+            or prefix.endswith("/")
+            or not (prefix == own or prefix.startswith(own + "/"))
+            or "//" in prefix
+            or any(s in (".", "..") for s in prefix.split("/"))
+        ):
+            raise ExtensionError(f"register_router: prefix {prefix!r} must be {own!r} or below it")
+        if any(p == prefix for _f, p in self._routers):
+            raise ExtensionError(f"register_router: prefix {prefix!r} registered twice")
+        self._routers.append((router_factory, prefix))
+
+    @_phases(ExtensionPhase.WIRE, ExtensionPhase.STARTUP)
+    def report_availability(self, available: bool, detail: str | None = None) -> None:
+        """Report runtime availability (``False``: its routes answer 503 until reported back)."""
+        self._on_availability(self._manifest.name, bool(available), str(detail or ""))
+
+    @_phases(ExtensionPhase.WIRE)
+    def register_action(self, action_id: str, handler: Callable[[ActionCall], Any]) -> None:
+        """appbuilder only: handle ``x_appbuilder.ui.actions[].id`` ``action_id``.
+
+        ``handler(call: ActionCall)`` may be sync (worker thread) or async; it
+        returns an :class:`ActionResult`, a ``str`` (a message) or ``None``.
+        """
         ui = self._manifest.ui
         if ui is None or ui.action(action_id) is None:
             raise ExtensionError(
-                f"register_action({action_id!r}): not declared in the manifest's ui.actions"
+                f"register_action({action_id!r}): not declared in x_appbuilder.ui.actions"
             )
         if action_id in self._actions:
             raise ExtensionError(f"register_action({action_id!r}): registered twice")
@@ -551,129 +670,69 @@ class ExtensionContext:
             raise ExtensionError(f"register_action({action_id!r}): handler is not callable")
         self._actions[action_id] = handler
 
-    def register_route(
-        self, method: str, path: str, handler: Callable[[RouteRequest], Any]
-    ) -> None:
-        """Serve ``method /api/ext/<name>/<path>`` (declared in the manifest's ``routes``).
+    @_phases(*_ANY_PHASE)
+    def set_mcp_servers(self, specs: Iterable[Mapping[str, Any]]) -> None:
+        """appbuilder only: the COMPLETE set of MCP servers the code wants now (desired state).
 
-        ``handler(req: RouteRequest)`` may be sync (worker thread) or async.
-        The route is behind the app's login and CSRF protection like every
-        other ``/api`` route, and disappears when the extension is unloaded.
+        Needs ``x_appbuilder.dynamic_mcp_servers: true``. Each spec: ``name``
+        (kebab-case; the app-wide name is ``<extension>-<name>``), ``transport``
+        (``stdio`` default / ``http`` / ``sse``), ``command`` + ``args`` + ``env`` +
+        ``cwd`` (stdio) or ``url`` + ``headers``, ``timeout_s``, ``secret_env``
+        (env keys holding credentials). Takes effect after ``await ctx.apply_mcp()``
+        (or the next extension change); servers whose config did not change keep
+        their session.
         """
-        self._require_active("register_route")
-        method = method.upper() if isinstance(method, str) else method
-        if self._manifest.route(method, path) is None:
-            raise ExtensionError(
-                f"register_route({method!r}, {path!r}): not declared in the manifest's routes"
-            )
-        if (method, path) in self._routes:
-            raise ExtensionError(f"register_route({method!r}, {path!r}): registered twice")
-        if not callable(handler):
-            raise ExtensionError(f"register_route({method!r}, {path!r}): handler is not callable")
-        self._routes[(method, path)] = handler
-
-    def register_mcp_server(
-        self,
-        name: str,
-        *,
-        command: str | None = None,
-        args: Sequence[str] = (),
-        env: Mapping[str, str] | None = None,
-        cwd: str | None = None,
-        url: str | None = None,
-        headers: Mapping[str, str] | None = None,
-        transport: str = "stdio",
-        timeout_s: float = 30.0,
-        secret_env: Sequence[str] = (),
-    ) -> None:
-        """Add an MCP server decided at run time (the manifest must say
-        ``"dynamic_mcp_servers": true``).
-
-        Same rules as a ``mcp_servers[]`` entry, but values are literal (no
-        ``${...}`` placeholders: the code knows the paths). The app-wide name
-        is ``<extension>-<name>``; it is shown read-only in the MCP panel and
-        goes away when the extension is unloaded. ``secret_env``: env keys whose
-        values are credentials (masked wherever the config is shown).
-        """
-        self._require_active("register_mcp_server")
-        where = f"register_mcp_server({name!r})"
         if not self._manifest.dynamic_mcp_servers:
-            raise ExtensionError(f'{where}: the manifest must declare "dynamic_mcp_servers": true')
-        if not isinstance(name, str) or len(name) > _MCP_NAME_MAX or not _MCP_NAME_RE.match(name):
-            raise ExtensionError(f"{where}: name must match ^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
-        if name in self._dynamic_mcp or any(d.name == name for d in self._manifest.mcp_servers):
-            raise ExtensionError(f"{where}: registered twice (or declared in mcp_servers)")
-        if transport not in MCP_TRANSPORTS:
-            raise ExtensionError(f"{where}: transport must be one of {sorted(MCP_TRANSPORTS)}")
-        if transport == "stdio":
-            if not isinstance(command, str) or not command.strip() or url is not None or headers:
-                raise ExtensionError(f"{where}: stdio needs command (and no url / headers)")
-        elif not isinstance(url, str) or not url.strip() or command is not None or args or env:
-            raise ExtensionError(f"{where}: {transport} needs url (and no command / args / env)")
-        if (
-            not isinstance(timeout_s, (int, float))
-            or isinstance(timeout_s, bool)
-            or not (0 < timeout_s <= _MCP_TIMEOUT_MAX)
-        ):
-            raise ExtensionError(f"{where}: timeout_s must be in (0, 600]")
-        env_map = {str(k): str(v) for k, v in (env or {}).items()}
-        hidden = tuple(k for k in secret_env if k in env_map)
-        self._dynamic_mcp[name] = ResolvedMcpServer(
-            name=f"{self._manifest.name}-{name}",
-            extension=self._manifest.name,
-            transport=transport,
-            command=command,
-            args=tuple(str(a) for a in args),
-            env=env_map,
-            cwd=cwd,
-            url=url,
-            headers={str(k): str(v) for k, v in (headers or {}).items()},
-            timeout_s=float(timeout_s),
-            secret_env_keys=hidden,
-        )
+            raise ExtensionError(
+                "set_mcp_servers: the manifest must declare "
+                '"x_appbuilder.dynamic_mcp_servers": true'
+            )
+        resolved: dict[str, ResolvedMcpServer] = {}
+        static = {d.name for d in self._manifest.mcp_servers}
+        for index, spec in enumerate(specs):
+            server = _resolve_dynamic_mcp(
+                self._manifest.name, spec, where=f"set_mcp_servers[{index}]"
+            )
+            short = server.name[len(self._manifest.name) + 1 :]
+            if short in resolved or short in static:
+                raise ExtensionError(
+                    f"set_mcp_servers[{index}]: {short!r} is given twice "
+                    "(or declared in x_appbuilder.mcp_servers)"
+                )
+            resolved[short] = server
+        self._dynamic_mcp = resolved
+        if self._phase in (ExtensionPhase.STARTUP, ExtensionPhase.RUNTIME):
+            self._on_mcp_changed(self._manifest.name)
 
-    def on_unload(self, callback: Callable[[], None]) -> None:
-        """Run ``callback`` when the extension is unloaded or fails to load (newest first)."""
-        self._require_active("on_unload")
-        if not callable(callback):
-            raise ExtensionError("on_unload: callback is not callable")
-        self._unload.append(callback)
+    async def apply_mcp(self) -> None:
+        """appbuilder only: wait until the MCP registry matches the current servers (removed
+        ones disconnected and their processes ended). Call it from a route handler."""
+        if self._phase not in (ExtensionPhase.STARTUP, ExtensionPhase.RUNTIME):
+            raise ExtensionPhaseError(
+                "apply_mcp",
+                self._phase,
+                frozenset({ExtensionPhase.STARTUP, ExtensionPhase.RUNTIME}),
+            )
+        self._on_mcp_changed(self._manifest.name)
+        if self._mcp_apply is not None:
+            await self._mcp_apply()
 
-    # -- host side --------------------------------------------------------
+    # -- host side ---------------------------------------------------------------------
 
-    def _require_active(self, what: str) -> None:
-        if not self._active:
-            raise ExtensionError(f"{what}: only allowed while activate() runs")
+    def _enter(self, phase: ExtensionPhase) -> None:
+        self._phase = phase
 
-    def _finish(self) -> list[_PendingTool]:
-        self._active = False
-        return list(self._pending.values())
-
-    def _run_unload(self) -> None:
-        self._active = False
+    def _close(self) -> None:
+        self._phase = ExtensionPhase.SHUTDOWN
         self.logger.removeFilter(self._log_filter)
         self._pending.clear()
         self._actions.clear()
-        self._routes.clear()
+        self._routers.clear()
         self._dynamic_mcp.clear()
-        callbacks, self._unload = self._unload, []
-        for callback in reversed(callbacks):
-            try:
-                callback()
-            except KeyboardInterrupt:
-                raise
-            except BaseException:
-                logger.warning(
-                    "user_extensions.unload_callback_failed extension=%s", self.name, exc_info=True
-                )
 
 
 class _PrefixFilter(logging.Filter):
-    """Start every record's message with ``[<extension name>] `` (once).
-
-    Only ``msg`` is rewritten; ``args`` stay, so ``%s`` formatting is
-    untouched. A message that already starts with the tag is left alone.
-    """
+    """Start every record's message with ``[<extension name>] `` (once)."""
 
     def __init__(self, name: str) -> None:
         super().__init__()
@@ -687,7 +746,6 @@ class _PrefixFilter(logging.Filter):
 
 
 def _attach_prefix_filter(log: logging.Logger, name: str) -> _PrefixFilter:
-    """Attach a fresh prefix filter, dropping any left by an earlier load."""
     for old in [f for f in log.filters if isinstance(f, _PrefixFilter)]:
         log.removeFilter(old)
     new = _PrefixFilter(name)
@@ -695,31 +753,31 @@ def _attach_prefix_filter(log: logging.Logger, name: str) -> _PrefixFilter:
     return new
 
 
-class UnknownExtensionError(LookupError):
-    """No extension directory (and no loaded extension) has this name."""
+# -- the host ------------------------------------------------------------------------
 
-
-class BuiltinExtensionError(PermissionError):
-    """The extension ships with the app: it can be disabled, not uninstalled
-    or replaced."""
-
-
-#: ``on_tool_added(name, group)`` / ``on_tool_removed(name)``: let the
-#: composition root keep per-tool policy (permission groups) in step with the
-#: registry. ``on_tool_added`` runs BEFORE the tool is registered and
-#: ``on_tool_removed`` AFTER it is unregistered, so the tool is never callable
-#: without its policy.
 ToolAddedHook = Callable[[str, "str | None"], None]
 ToolRemovedHook = Callable[[str], None]
 
 
-class UserExtensionHost:
-    """Loads the extensions under ``scan_root`` into a :class:`ToolSink`.
+@dataclass(slots=True)
+class _Loaded:
+    """Runtime state of one loaded extension."""
 
-    Mutations (load / reload / unload) are not thread-safe: the composition
-    root serialises them with one lock. The read accessors (``statuses``,
-    ``skill_roots``, ``tools``, ``skill_default_modes``) may run concurrently
-    with a mutation on another thread: they work on snapshots.
+    manifest: ExtensionManifest
+    ctx: ExtensionContext | None = None
+    module: ModuleType | None = None
+    services: Any = None
+    sys_path_entry: str | None = None
+    started: bool = False
+    routers_mounted: bool = False
+
+
+class UserExtensionHost:
+    """Loads the extensions under ``scan_root`` (and ``builtin_root``).
+
+    Mutations (load / reload / unload / start) are not thread-safe: the
+    composition root serialises them with one lock and runs them in a worker
+    thread. Read accessors work on snapshots and may run concurrently.
     """
 
     def __init__(
@@ -734,29 +792,15 @@ class UserExtensionHost:
         on_tool_added: ToolAddedHook | None = None,
         on_tool_removed: ToolRemovedHook | None = None,
         is_disabled: Callable[[str], bool] | None = None,
-        stored_settings: Callable[[str], Mapping[str, Any]] | None = None,
         secret_store: SecretStoreLike | None = None,
         proxy_url: Callable[[], str | None] | None = None,
         ssl_verify: Callable[[], bool] | None = None,
+        config_values: ConfigValuesLike | None = None,
+        edition: str = "internal",
+        requirement_checker: Callable[[str], str | None] | None = None,
     ) -> None:
-        """``stored_settings(name)``: the user's saved values for an
-        extension's ``settings[]`` (read live by ``ctx.settings``).
-
-        ``taken_skill_ids`` returns the ids of the app's own skills; an
-        extension skill with one of those ids is refused (same rule as tools).
-
-        ``reserved_tool_names``: built-in tool names an extension may never
-        take, even when that built-in is not registered right now (disabled by
-        configuration, or registered later than the extensions).
-
-        ``is_disabled(name)``: the user's switch, read on every load; a
-        disabled extension is recorded with state ``disabled`` and nothing of
-        it (code, tools, skills) is loaded.
-
-        ``builtin_root``: the app's own extensions (``factory/extensions``),
-        loaded first and read in place (never copied). A user extension with a
-        built-in's name is refused; built-ins cannot be uninstalled.
-        """
+        """``requirement_checker(req)``: ``None`` when the PEP 508 requirement is
+        satisfied, else the reason (default: :func:`check_requirement`)."""
         self._scan_root = scan_root
         self._builtin_root = builtin_root
         self._sink = sink
@@ -766,36 +810,48 @@ class UserExtensionHost:
         self._on_tool_added = on_tool_added or (lambda _n, _g: None)
         self._on_tool_removed = on_tool_removed or (lambda _n: None)
         self._is_disabled = is_disabled or (lambda _n: False)
-        self._stored_settings: Callable[[str], Mapping[str, Any]] = stored_settings or (
-            lambda _n: {}
+        self._secret_store = secret_store
+        self._proxy_url = proxy_url
+        self._ssl_verify = ssl_verify
+        self._config_values: ConfigValuesLike = config_values or JsonConfigValues(
+            data_root.joinpath(*CONFIG_DIRNAME)
         )
-        self._services = {
-            "secret_store": secret_store,
-            "proxy_url": proxy_url,
-            "ssl_verify": ssl_verify,
-            "stored_settings": stored_settings,
-        }
+        self._edition = edition
+        self._check_requirement = requirement_checker or check_requirement
         self._statuses: dict[str, ExtensionStatus] = {}
+        self._loaded: dict[str, _Loaded] = {}
         self._tools: dict[str, RegisteredTool] = {}
         self._skill_roots: dict[str, ExtensionSkillRoot] = {}
         self._prompts: dict[str, tuple[PromptFragment, ...]] = {}
-        #: name -> how many times it has been loaded (the cache-busting ``v``).
         self._load_tokens: dict[str, int] = {}
         self._mcp: dict[str, tuple[ResolvedMcpServer, ...]] = {}
-        self._contexts: dict[str, ExtensionContext] = {}
-        self._modules: dict[str, list[str]] = {}
+        self._router_host: RouterHost | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._started = False
+        #: ``report_availability`` calls made during WIRE (before the status is recorded).
+        self._pending_availability: dict[str, tuple[bool, str]] = {}
+        #: Bound by the composition root: bring the MCP registry in line (async).
+        self.mcp_apply: Callable[[], Awaitable[None]] | None = None
+
+    # -- read accessors --------------------------------------------------------------
 
     @property
     def scan_root(self) -> Path:
-        """The user extensions' directory (installs and uninstalls happen here)."""
         return self._scan_root
 
     @property
     def builtin_root(self) -> Path | None:
         return self._builtin_root
 
+    @property
+    def data_root(self) -> Path:
+        return self._data_root
+
+    @property
+    def config_values(self) -> ConfigValuesLike:
+        return self._config_values
+
     def builtin_names(self) -> frozenset[str]:
-        """Names of the built-in extensions on disk (enabled or not)."""
         if self._builtin_root is None:
             return frozenset()
         return frozenset(p.name for p in discover_extension_dirs(self._builtin_root))
@@ -804,8 +860,6 @@ class UserExtensionHost:
         return name in self.builtin_names()
 
     def _all_dirs(self) -> list[Path]:
-        """Built-in directories first, then user ones; a user directory whose
-        name a built-in uses is still listed (it is refused when loaded)."""
         builtin = discover_extension_dirs(self._builtin_root) if self._builtin_root else []
         return builtin + discover_extension_dirs(self._scan_root)
 
@@ -814,21 +868,23 @@ class UserExtensionHost:
         snap = dict(self._statuses)
         return tuple(snap[k] for k in sorted(snap))
 
+    def status(self, name: str) -> ExtensionStatus | None:
+        return self._statuses.get(name)
+
     @property
     def tools(self) -> Mapping[str, RegisteredTool]:
         return dict(self._tools)
 
     def tools_of_group(self, group: str) -> frozenset[str]:
-        tools = list(dict(self._tools).values())
-        return frozenset(t.name for t in tools if t.declaration.group == group)
+        return frozenset(
+            t.name for t in list(dict(self._tools).values()) if t.declaration.group == group
+        )
 
     def skill_roots(self) -> tuple[ExtensionSkillRoot, ...]:
-        """Skill roots of loaded extensions, sorted by extension name."""
         snap = dict(self._skill_roots)
         return tuple(snap[k] for k in sorted(snap))
 
     def skill_default_modes(self) -> dict[str, str]:
-        """``skill id -> default mode`` across loaded extensions (visible skills only)."""
         out: dict[str, str] = {}
         for root in self.skill_roots():
             for skill_id, mode in root.default_modes.items():
@@ -836,31 +892,22 @@ class UserExtensionHost:
                     out.setdefault(skill_id, mode)
         return out
 
-    def status(self, name: str) -> ExtensionStatus | None:
-        return self._statuses.get(name)
-
     def manifest(self, name: str) -> ExtensionManifest:
-        """Read ``name``'s manifest from disk (works for a disabled or failed
-        extension too, as long as its ``extension.json`` is valid).
-
-        :class:`UnknownExtensionError` when there is no such directory;
-        :class:`ManifestError` when its manifest is invalid.
-        """
-        for ext_dir in self._all_dirs():  # built-in first: it owns the name
+        """``name``'s manifest from disk (works for a disabled / failed extension too)."""
+        for ext_dir in self._all_dirs():
             if ext_dir.name == name:
                 return load_manifest(ext_dir)
         raise UnknownExtensionError(name)
 
-    def secrets_of(self, name: str) -> ExtensionSecrets:
-        """``name``'s secret space (the same one its ``ctx.secrets`` uses)."""
-        return ExtensionSecrets(self._services["secret_store"], name)  # type: ignore[arg-type]
+    def secrets_of(self, name: str) -> ScopedSecrets:
+        return ScopedSecrets(self._secret_store, name)
+
+    def data_dir_of(self, name: str) -> Path:
+        return self._data_root / DATA_DIRNAME / name
 
     def prompt_fragments(
         self, when: str, *, extensions: frozenset[str] | None = None
     ) -> tuple[PromptFragment, ...]:
-        """Loaded fragments with condition ``when``, sorted by extension name
-        (stable order: the ``always`` block must be byte-identical turn to
-        turn). ``extensions`` restricts to those extension names."""
         snap = dict(self._prompts)
         return tuple(
             f
@@ -870,12 +917,30 @@ class UserExtensionHost:
             if f.when == when
         )
 
-    def load_all(self) -> tuple[ExtensionStatus, ...]:
-        """Load every extension directory not loaded yet (sorted by name).
+    # -- app binding ----------------------------------------------------------------
 
-        A directory whose previous attempt failed is tried again. Built-in
-        extensions come first, so a user extension can never take their name.
+    def bind_router_host(self, router_host: RouterHost) -> None:
+        """The web app exists: mount the routers of every loaded extension (a failure
+        fails that extension)."""
+        self._router_host = router_host
+        for name in sorted(self._loaded):
+            self._mount_or_fail(name)
+
+    def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        """The API lifespan started: run ``on_startup`` of every loaded extension.
+
+        ``loop``: the app's event loop; coroutine hooks run on it (call this from
+        a worker thread, never on the loop itself). Extensions loaded later start
+        at once.
         """
+        self._loop = loop
+        self._started = True
+        for name in sorted(self._loaded):
+            self._start_or_fail(name)
+
+    # -- load / unload -----------------------------------------------------------------
+
+    def load_all(self) -> tuple[ExtensionStatus, ...]:
         builtin = self.builtin_names()
         for ext_dir in self._all_dirs():
             if self._loaded_from(ext_dir):
@@ -883,24 +948,15 @@ class UserExtensionHost:
             if ext_dir.parent == self._scan_root and ext_dir.name in builtin:
                 logger.warning("user_extensions.name_taken_by_builtin dir=%s (ignored)", ext_dir)
                 continue
-            self._statuses.pop(ext_dir.name, None)  # a previous failure
+            self._statuses.pop(ext_dir.name, None)
             self._record(self.load(ext_dir))
         return self.statuses
 
     def reload_all(self) -> tuple[ExtensionStatus, ...]:
-        """Unload everything, then load the scan root again (picks up new,
-        changed and removed extension directories)."""
         self.unload_all()
         return self.load_all()
 
     def reload(self, name: str) -> ExtensionStatus:
-        """Unload extension ``name`` (if loaded) and load its directory again.
-
-        ``name`` is the extension's directory name (the manifest requires the
-        two to be equal). Raises :class:`UnknownExtensionError` when there is
-        neither such a directory nor such a loaded extension. A failed reload
-        leaves the extension unloaded, with the failure in its status.
-        """
         ext_dir = self._ext_dir(name)
         self.unload(name)
         status = self.load(ext_dir)
@@ -908,96 +964,47 @@ class UserExtensionHost:
         return status
 
     def remove(self, name: str, *, purge_data: bool = False) -> None:
-        """Uninstall: unload ``name`` and delete its directory under the scan root.
-
-        ``purge_data`` also deletes ``<data>/extensions-data/<name>`` and every
-        secret in its namespace. Raises :class:`UnknownExtensionError` when
-        there is no such directory, :class:`BuiltinExtensionError` for a
-        built-in one. The directory must sit directly in the scan root (a link
-        pointing elsewhere is unlinked, not followed).
-        """
+        """Uninstall: unload and delete the directory; ``purge_data`` also deletes
+        ``<data>/ext_data/<name>``, the stored settings and every ``ext.<name>`` secret."""
         if self.is_builtin(name):
             raise BuiltinExtensionError(name)
         ext_dir = self._scan_root / name
-        if not ext_dir.exists() and not ext_dir.is_symlink() and name not in self._statuses:
+        if name in {"", ".", ".."} or "/" in name or "\\" in name:
             raise UnknownExtensionError(name)
-        if (
-            ext_dir.parent != self._scan_root
-            or name in {"", ".", ".."}
-            or "/" in name
-            or "\\" in name
-        ):
+        if not ext_dir.exists() and not ext_dir.is_symlink() and name not in self._statuses:
             raise UnknownExtensionError(name)
         self.unload(name)
         _remove_tree(ext_dir)
         if purge_data:
-            _remove_tree(self._data_root / DATA_DIRNAME / name)
+            _remove_tree(self.data_dir_of(name))
+            try:
+                self._config_values.forget(name)
+            except (OSError, ValueError):
+                logger.warning(
+                    "user_extensions.config_forget_failed extension=%s", name, exc_info=True
+                )
             secrets = self.secrets_of(name)
             try:
-                for key in secrets.keys():  # noqa: SIM118 - ExtensionSecrets, not a dict
+                for key in secrets.list_keys():
                     secrets.delete(key)
             except ExtensionError:
                 pass  # no secret store in this host
 
     def unload(self, name: str) -> bool:
-        """Unload one extension: tools first, then ``on_unload``, then modules.
-
-        Returns ``False`` when nothing was known under ``name``. Its status is
-        dropped; its skills disappear from the next scan.
-        """
+        """Unload one extension. ``False`` when nothing was known under ``name``."""
         known = name in self._statuses
-        for tool in [t for t in list(self._tools.values()) if t.extension == name]:
-            self._unregister_tool(tool)
-        ctx = self._contexts.pop(name, None)
-        if ctx is not None:
-            ctx._run_unload()
-        self._skill_roots.pop(name, None)
-        self._prompts.pop(name, None)
-        self._mcp.pop(name, None)
-        self._modules.pop(name, None)
-        # Every module under the extension's private name, including submodules
-        # first imported later (from a tool handler), so a reload never reuses one.
-        _forget_modules(_own_modules(module_name_for(name)))
+        loaded = self._loaded.pop(name, None)
+        if loaded is not None:
+            self._teardown(name, loaded)
         self._statuses.pop(name, None)
-        return known or ctx is not None
+        return known or loaded is not None
 
-    def _record(self, status: ExtensionStatus) -> None:
-        self._statuses[status.name] = status
-        _log_status(status)
-
-    def _loaded_from(self, ext_dir: Path) -> bool:
-        return any(s.root == ext_dir and s.state != "failed" for s in list(self._statuses.values()))
-
-    def _ext_dir(self, name: str) -> Path:
-        for ext_dir in self._all_dirs():  # built-in first: it owns the name
-            if ext_dir.name == name:
-                return ext_dir
-        # Not on disk any more, but still loaded: reload == unload.
-        known = self._statuses.get(name)
-        if known is not None:
-            return known.root
-        raise UnknownExtensionError(name)
-
-    def _unregister_tool(self, tool: RegisteredTool) -> None:
-        """Remove ``tool`` from the sink only if the sink still holds OUR handler."""
-        self._tools.pop(tool.name, None)
-        if tool.handler is None or self._sink.handler_for(tool.name) is tool.handler:
-            self._sink.unregister(tool.name)
-            self._on_tool_removed(tool.name)
-        else:
-            logger.warning(
-                "user_extensions.tool_replaced extension=%s tool=%s "
-                "(another registrant owns the name now; left in place)",
-                tool.extension,
-                tool.name,
-            )
+    def unload_all(self) -> None:
+        for name in sorted(set(self._statuses) | set(self._loaded), reverse=True):
+            self.unload(name)
 
     def load(self, ext_dir: Path) -> ExtensionStatus:
-        """Load one extension directory. Never raises.
-
-        A host-side failure after tools were committed (e.g. the skill scan)
-        unloads the extension again and is reported in its status.
-        """
+        """Load one extension directory. Never raises."""
         builtin = self._builtin_root is not None and ext_dir.parent == self._builtin_root
         try:
             status = self._load(ext_dir)
@@ -1005,7 +1012,9 @@ class UserExtensionHost:
             raise
         except BaseException as exc:
             logger.warning("user_extensions.load_failed dir=%s", ext_dir, exc_info=True)
-            self.unload(ext_dir.name)
+            loaded = self._loaded.pop(ext_dir.name, None)
+            if loaded is not None:
+                self._teardown(ext_dir.name, loaded)
             status = ExtensionStatus(
                 name=ext_dir.name,
                 root=ext_dir,
@@ -1015,138 +1024,457 @@ class UserExtensionHost:
         status.builtin = builtin
         return status
 
-    def _load(self, ext_dir: Path) -> ExtensionStatus:  # noqa: PLR0911, PLR0912, PLR0915 - one exit per outcome
-        if not ext_dir.is_dir():
+    def _load(self, ext_dir: Path) -> ExtensionStatus:  # noqa: PLR0911 - one exit per outcome
+        def failed(error: str, **kw: Any) -> ExtensionStatus:
             return ExtensionStatus(
-                name=ext_dir.name,
-                root=ext_dir,
-                state="failed",
-                error="the extension directory no longer exists",
+                name=ext_dir.name, root=ext_dir, state="failed", error=error, **kw
             )
+
+        if not ext_dir.is_dir():
+            return failed("the extension directory no longer exists")
         try:
             manifest = load_manifest(ext_dir)
         except ManifestError as exc:
-            return ExtensionStatus(name=ext_dir.name, root=ext_dir, state="failed", error=str(exc))
+            return failed(str(exc))
         status = ExtensionStatus(
             name=manifest.name, root=ext_dir, state="failed", version=manifest.version
         )
-        if manifest.name in self._statuses and self._statuses[manifest.name].state == "loaded":
+        if manifest.name in self._loaded:
             status.error = "an extension with this name is already loaded"
             return status
         if self._is_disabled(manifest.name):
             status.state = "disabled"
             return status
         try:
+            check_package(manifest)
+            missing = [
+                r for r in manifest.requires_python if self._check_requirement(r) is not None
+            ]
+            if missing:
+                reasons = "; ".join(f"{r}: {self._check_requirement(r)}" for r in missing)
+                raise ExtensionError(f"requires.python not satisfied ({reasons})")  # noqa: TRY301
             fragments = _read_prompts(manifest)
-        except ExtensionError as exc:
-            status.error = f"ExtensionError: {exc}"
-            return status
-        if manifest.entry is None:
-            status.state = "loaded"
-            self._commit_skills(manifest, status)
-            self._commit_prompts(manifest.name, fragments, status)
-            self._commit_mcp(manifest, status)
-            self._load_tokens[manifest.name] = self._load_tokens.get(manifest.name, 0) + 1
+        except (PackageError, ExtensionError) as exc:
+            status.error = str(exc)
             return status
 
-        ctx = ExtensionContext(
-            manifest,
-            data_root=self._data_root,
-            taken_names=self._taken_tool_names,
-            **self._services,  # type: ignore[arg-type]
-        )
-        module_name = module_name_for(manifest.name)
-        try:
-            _activate(_import_entry(manifest, module_name), ctx)
-        except KeyboardInterrupt:
-            raise
-        except BaseException as exc:  # noqa: BLE001 - untrusted code; incl. SystemExit
-            ctx._run_unload()
-            _forget_modules(_own_modules(module_name))
-            status.warnings.extend(ctx._warnings)
-            status.error = f"{type(exc).__name__}: {exc}"
-            return status
-
-        self._modules[manifest.name] = _own_modules(module_name)
-        self._contexts[manifest.name] = ctx
-        committed: list[str] = []
-        for pending in ctx._finish():
-            # Re-check: another tool may have taken the name meanwhile.
-            if pending.name in self._taken_tool_names():
-                ctx._warnings.append(
-                    f"tool {pending.name!r} refused: the name is already used by another tool"
-                )
-                continue
-            # Policy first: the tool must never be callable without its group.
-            self._on_tool_added(pending.name, pending.declaration.group)
-            self._sink.register(pending.name, pending.handler, schema=pending.schema)
-            self._tools[pending.name] = RegisteredTool(
-                name=pending.name,
-                extension=manifest.name,
-                declaration=pending.declaration,
-                handler=pending.handler,
-            )
-            committed.append(pending.name)
-        for name in sorted(manifest.tool_names - set(committed)):
-            if not any(repr(name) in w for w in ctx._warnings):
-                ctx._warnings.append(f"tool {name!r} is declared but was never registered")
-        for route in manifest.routes:
-            if (route.method, route.path) not in ctx._routes:
-                ctx._warnings.append(
-                    f"route {route.method} {route.path} is declared but has no handler"
-                )
-        for action in manifest.ui.actions if manifest.ui is not None else ():
-            if action.id not in ctx._actions:
-                ctx._warnings.append(
-                    f"action {action.id!r} is declared but has no handler (its button is hidden)"
-                )
+        loaded = _Loaded(manifest=manifest)
+        self._loaded[manifest.name] = loaded
+        if manifest.python_package is not None:
+            error = self._run_code(loaded, status)
+            if error:
+                self._loaded.pop(manifest.name, None)
+                self._teardown(manifest.name, loaded)
+                status.error = error
+                return status
         status.state = "loaded"
-        status.tools = tuple(committed)
-        status.warnings.extend(ctx._warnings)
+        status.tools = tuple(t for t, r in self._tools.items() if r.extension == manifest.name)
         self._commit_skills(manifest, status)
         self._commit_prompts(manifest.name, fragments, status)
         self._commit_mcp(manifest, status)
         self._load_tokens[manifest.name] = self._load_tokens.get(manifest.name, 0) + 1
+        available, detail = self._pending_availability.pop(manifest.name, (True, ""))
+        status.available, status.unavailable_detail = available, ("" if available else detail)
+        self._statuses[manifest.name] = status
+        if self._router_host is not None:
+            error = self._mount(manifest.name)
+            if error:
+                return self._fail_loaded(manifest.name, status, error)
+        if self._started:
+            error = self._start(manifest.name)
+            if error:
+                return self._fail_loaded(manifest.name, status, error)
         return status
 
-    # -- UI (modes, action buttons) -----------------------------------------
+    def _fail_loaded(self, name: str, status: ExtensionStatus, error: str) -> ExtensionStatus:
+        loaded = self._loaded.pop(name, None)
+        if loaded is not None:
+            self._teardown(name, loaded)
+        status.state = "failed"
+        status.error = error
+        status.tools = ()
+        status.skills = ()
+        status.mcp_servers = ()
+        status.prompts = {}
+        status.routes = ()
+        return status
+
+    def _run_code(self, loaded: _Loaded, status: ExtensionStatus) -> str:
+        """Import + BUILD + WIRE + commit tools. ``""`` on success, else the error."""
+        manifest = loaded.manifest
+        ctx = ExtensionContext(
+            manifest,
+            data_root=self._data_root,
+            secret_store=self._secret_store,
+            proxy_url=self._proxy_url,
+            ssl_verify=self._ssl_verify,
+            config_values=self._config_values,
+            mcp_apply=self._apply_mcp,
+            on_mcp_changed=self._mcp_changed,
+            on_availability=self._set_availability,
+        )
+        loaded.ctx = ctx
+        try:
+            loaded.module, loaded.sys_path_entry = _import_package(manifest)
+            build = _hook(loaded.module, "build_services")
+            if build is not None:
+                loaded.services = _require_sync("build_services", build(ctx))
+            ctx._enter(ExtensionPhase.WIRE)
+            wire = _hook(loaded.module, "wire_into_chat")
+            if wire is not None:
+                _require_sync("wire_into_chat", wire(ctx, loaded.services))
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - untrusted code; incl. SystemExit
+            status.warnings.extend(ctx._warnings)
+            return f"{type(exc).__name__}: {exc}"
+        # WIRE is over: registrations are closed; STARTUP is entered by _start.
+        ctx._enter(ExtensionPhase.RUNTIME)
+        registered = set(ctx._pending)
+        undeclared_missing = sorted(manifest.tool_names - registered)
+        if undeclared_missing:
+            return (
+                "declared in contributes.tools but never registered with ctx.register_chat_tool: "
+                + ", ".join(undeclared_missing)
+            )
+        taken = self._sink.tool_names() | self._reserved | set(self._tools)
+        clash = sorted(registered & taken)
+        if clash:
+            return f"tool name(s) already used by another tool: {', '.join(clash)}"
+        for pending in ctx._pending.values():
+            self._on_tool_added(pending.name, pending.declaration.group)
+            held = self._sink.register(pending.name, pending.handler, schema=pending.schema)
+            self._tools[pending.name] = RegisteredTool(
+                name=pending.name,
+                extension=manifest.name,
+                declaration=pending.declaration,
+                handler=held if held is not None else self._sink.handler_for(pending.name),
+            )
+        ctx._pending.clear()
+        for action in manifest.ui.actions if manifest.ui is not None else ():
+            if action.id not in ctx._actions:
+                status.warnings.append(
+                    f"action {action.id!r} is declared but has no handler (its button is hidden)"
+                )
+        status.warnings.extend(ctx._warnings)
+        return ""
+
+    def _mount_or_fail(self, name: str) -> None:
+        status = self._statuses.get(name)
+        error = self._mount(name)
+        if error and status is not None:
+            self._record(self._fail_loaded(name, status, error))
+
+    def _start_or_fail(self, name: str) -> None:
+        status = self._statuses.get(name)
+        error = self._start(name)
+        if error and status is not None:
+            self._record(self._fail_loaded(name, status, error))
+
+    def _mount(self, name: str) -> str:
+        loaded = self._loaded.get(name)
+        if (
+            loaded is None
+            or loaded.ctx is None
+            or loaded.routers_mounted
+            or not loaded.ctx._routers
+        ):
+            return ""
+        assert self._router_host is not None
+        routers: list[tuple[Any, str]] = []
+        try:
+            for factory, prefix in loaded.ctx._routers:
+                router = factory(loaded.services, loaded.ctx)
+                if inspect.isawaitable(router):
+                    if inspect.iscoroutine(router):
+                        router.close()
+                    raise ExtensionError(  # noqa: TRY301
+                        f"router factory for {prefix!r} must be synchronous"
+                    )
+                routers.append((router, prefix))
+            self._router_host.mount(name, routers)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:
+            logger.warning("user_extensions.router_mount_failed extension=%s", name, exc_info=True)
+            return f"router: {type(exc).__name__}: {exc}"
+        loaded.routers_mounted = True
+        status = self._statuses.get(name)
+        if status is not None:
+            status.routes = tuple(p for _r, p in routers)
+        return ""
+
+    def _start(self, name: str) -> str:
+        loaded = self._loaded.get(name)
+        if loaded is None or loaded.started:
+            return ""
+        ctx = loaded.ctx
+        if ctx is None:
+            loaded.started = True
+            return ""
+        ctx._enter(ExtensionPhase.STARTUP)
+        hook = _hook(loaded.module, "on_startup")
+        loaded.started = True
+        try:
+            if hook is not None:
+                self._call_hook(hook, ctx, is_primary=True, timeout=_STARTUP_TIMEOUT_S)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:
+            logger.warning("user_extensions.startup_failed extension=%s", name, exc_info=True)
+            return f"on_startup: {type(exc).__name__}: {exc}"
+        finally:
+            ctx._enter(ExtensionPhase.RUNTIME)
+        # Servers set during STARTUP are picked up by the caller's MCP sync.
+        status = self._statuses.get(name)
+        if status is not None:
+            self._commit_mcp(loaded.manifest, status)
+        return ""
+
+    def _teardown(self, name: str, loaded: _Loaded) -> None:
+        """Routers, tools, ``on_shutdown``, registrations, modules -- each step isolated."""
+        if loaded.routers_mounted and self._router_host is not None:
+            try:
+                self._router_host.unmount(name, drain_timeout=ROUTE_DRAIN_TIMEOUT_S)
+            except Exception:
+                logger.warning(
+                    "user_extensions.router_unmount_failed extension=%s", name, exc_info=True
+                )
+            loaded.routers_mounted = False
+        for tool in [t for t in list(self._tools.values()) if t.extension == name]:
+            self._unregister_tool(tool)
+        ctx = loaded.ctx
+        if ctx is not None:
+            hook = _hook(loaded.module, "on_shutdown")
+            if loaded.started and hook is not None:
+                ctx._enter(ExtensionPhase.SHUTDOWN)
+                try:
+                    self._call_hook(hook, ctx, timeout=loaded.manifest.shutdown_timeout_s)
+                except KeyboardInterrupt:
+                    raise
+                except BaseException:
+                    logger.warning(
+                        "user_extensions.shutdown_failed extension=%s", name, exc_info=True
+                    )
+            ctx._close()
+        self._skill_roots.pop(name, None)
+        self._prompts.pop(name, None)
+        self._mcp.pop(name, None)
+        self._pending_availability.pop(name, None)
+        if loaded.manifest.python_package is not None and loaded.sys_path_entry is not None:
+            _forget_package(loaded.manifest.python_package, loaded.sys_path_entry)
+
+    def _unregister_tool(self, tool: RegisteredTool) -> None:
+        self._tools.pop(tool.name, None)
+        if tool.handler is None or self._sink.handler_for(tool.name) is tool.handler:
+            self._sink.unregister(tool.name)
+            self._on_tool_removed(tool.name)
+        else:
+            logger.warning(
+                "user_extensions.tool_replaced extension=%s tool=%s (left in place)",
+                tool.extension,
+                tool.name,
+            )
+
+    def _call_hook(
+        self, fn: Callable[..., Any], *args: Any, timeout: float | None, **kwargs: Any
+    ) -> None:
+        result = fn(*args, **kwargs)
+        if inspect.isawaitable(result):
+            _await_blocking(result, self._loop, timeout)
+
+    def _record(self, status: ExtensionStatus) -> None:
+        self._statuses[status.name] = status
+        _log_status(status)
+
+    def _loaded_from(self, ext_dir: Path) -> bool:
+        return any(s.root == ext_dir and s.state != "failed" for s in list(self._statuses.values()))
+
+    def _ext_dir(self, name: str) -> Path:
+        for ext_dir in self._all_dirs():
+            if ext_dir.name == name:
+                return ext_dir
+        known = self._statuses.get(name)
+        if known is not None:
+            return known.root
+        raise UnknownExtensionError(name)
+
+    # -- conversation hook ----------------------------------------------------------------
+
+    async def close_conversation(self, conversation_id: str, *, reason: str = "deleted") -> None:
+        """Call ``on_conversation_close(ctx, conversation_id, reason=...)`` of every loaded
+        extension (on the event loop; a failure is logged, never raised)."""
+        for name, loaded in sorted(dict(self._loaded).items()):
+            hook = _hook(loaded.module, "on_conversation_close")
+            if hook is None or loaded.ctx is None or not loaded.started:
+                continue
+            try:
+                result = hook(loaded.ctx, conversation_id, reason=reason)
+                if inspect.isawaitable(result):
+                    await asyncio.wait_for(
+                        _as_coroutine(result), timeout=loaded.manifest.shutdown_timeout_s
+                    )
+            except Exception:
+                logger.warning(
+                    "user_extensions.conversation_close_failed extension=%s", name, exc_info=True
+                )
+
+    # -- availability / MCP ---------------------------------------------------------------
+
+    def _set_availability(self, name: str, available: bool, detail: str) -> None:
+        status = self._statuses.get(name)
+        if status is not None:
+            status.available = available
+            status.unavailable_detail = "" if available else detail
+        else:  # during WIRE the status is not recorded yet: remember on the side
+            self._pending_availability[name] = (available, detail)
+
+    def is_available(self, name: str) -> bool:
+        status = self._statuses.get(name)
+        return status is not None and status.state == "loaded" and status.available
+
+    def mcp_servers(self) -> tuple[ResolvedMcpServer, ...]:
+        snap = dict(self._mcp)
+        return tuple(sorted((s for v in snap.values() for s in v), key=lambda s: s.name))
+
+    def refresh_mcp(self, name: str) -> None:
+        """Re-resolve a loaded extension's servers (its settings or dynamic set changed)."""
+        loaded = self._loaded.get(name)
+        status = self._statuses.get(name)
+        if loaded is None or status is None or status.state != "loaded":
+            return
+        status.warnings = [w for w in status.warnings if not w.startswith("mcp server ")]
+        self._commit_mcp(loaded.manifest, status)
+
+    def _mcp_changed(self, name: str) -> None:
+        self.refresh_mcp(name)
+
+    async def _apply_mcp(self) -> None:
+        if self.mcp_apply is not None:
+            await self.mcp_apply()
+
+    def _commit_mcp(self, manifest: ExtensionManifest, status: ExtensionStatus) -> None:
+        resolved: list[ResolvedMcpServer] = []
+        for decl in manifest.mcp_servers:
+            try:
+                resolved.append(self._resolve_mcp(manifest, decl))
+            except ExtensionError as exc:
+                status.warnings.append(f"mcp server {decl.name!r} not started: {exc}")
+        loaded = self._loaded.get(manifest.name)
+        if loaded is not None and loaded.ctx is not None:
+            dyn = loaded.ctx._dynamic_mcp
+            resolved.extend(dyn[k] for k in sorted(dyn))
+        if resolved:
+            self._mcp[manifest.name] = tuple(resolved)
+        else:
+            self._mcp.pop(manifest.name, None)
+        status.mcp_servers = tuple(s.name for s in resolved)
+
+    def _resolve_mcp(self, manifest: ExtensionManifest, decl: Any) -> ResolvedMcpServer:
+        name = manifest.name
+        settings = resolved_values(manifest, self._config_values.read(name))
+        secrets = self.secrets_of(name)
+        used_secret = False
+
+        def one(match: re.Match[str]) -> str:
+            nonlocal used_secret
+            ph = match.group(1)
+            if ph == "root":
+                return str(manifest.root)
+            if ph == "data_dir":
+                data_dir = self.data_dir_of(name)
+                data_dir.mkdir(parents=True, exist_ok=True)
+                return str(data_dir)
+            if ph == "python":
+                return sys.executable
+            kind, _, key = ph.partition(":")
+            if kind == "setting":
+                v = settings.get(key)
+                return "" if v is None else (str(v).lower() if isinstance(v, bool) else str(v))
+            try:
+                present = secrets.exists(key)
+                secret = secrets.get(key) if present else None
+            except Exception as exc:
+                raise ExtensionError(f"secret {key!r} cannot be read: {exc}") from exc
+            if secret is None:
+                raise ExtensionError(f"secret setting {key!r} is not set")
+            used_secret = True
+            return secret
+
+        def fill(value: str) -> str:
+            return _PLACEHOLDER.sub(one, value)
+
+        env: dict[str, str] = {}
+        secret_env: list[str] = []
+        for key, value in decl.env.items():
+            used_secret = False
+            env[key] = fill(value)
+            if used_secret:
+                secret_env.append(key)
+        return ResolvedMcpServer(
+            name=f"{name}-{decl.name}",
+            extension=name,
+            transport=decl.transport,
+            command=fill(decl.command) if decl.command is not None else None,
+            args=tuple(fill(a) for a in decl.args),
+            env=env,
+            # No default cwd: a process sitting in the extension directory would keep
+            # Windows from deleting it on uninstall.
+            cwd=fill(decl.cwd) if decl.cwd is not None else None,
+            url=fill(decl.url) if decl.url is not None else None,
+            headers={k: fill(v) for k, v in decl.headers.items()},
+            timeout_s=decl.timeout_s,
+            secret_env_keys=tuple(secret_env),
+        )
+
+    # -- prompts / skills -----------------------------------------------------------------
+
+    def _commit_prompts(
+        self, name: str, fragments: tuple[PromptFragment, ...], status: ExtensionStatus
+    ) -> None:
+        if fragments:
+            self._prompts[name] = fragments
+        counts: dict[str, int] = {}
+        for f in fragments:
+            counts[f.when] = counts.get(f.when, 0) + 1
+        status.prompts = counts
+
+    def _commit_skills(self, manifest: ExtensionManifest, status: ExtensionStatus) -> None:
+        claimed = {sid for r in self._skill_roots.values() for sid in r.skill_ids}
+        root = _collect_skills(
+            manifest,
+            edition=self._edition,
+            taken=self._taken_skill_ids(),
+            claimed=frozenset(claimed),
+            warnings=status.warnings,
+        )
+        if root is not None:
+            self._skill_roots[manifest.name] = root
+            status.skills = root.skill_ids
+
+    # -- UI (actions, commands, front end) ---------------------------------------------------
 
     def ui_entries(self) -> list[dict[str, Any]]:
-        """The Extension menu: loaded extensions that declare ``ui`` (by name).
-
-        Only actions with a registered handler are listed, and not the ones that
-        belong to the settings form (``in_settings``: those are listed by
-        :meth:`settings_actions`). Field values are never included (a dialog
-        always starts from the declared defaults).
-
-        ``commands``: the extension's slash commands (``ui.commands[]``) that it OWNS: its
-        action has a registered handler, and no extension that sorts before it by name
-        declared the same command name (the first one keeps it; the others get a warning
-        in their status and the command is left out). Built-in chat commands cannot be
-        declared at all (the manifest is refused).
-        """
+        """The Extension menu: loaded extensions with ``x_appbuilder.ui`` or a ``frontend``."""
         out: list[dict[str, Any]] = []
         owners = self._command_owners()
         for status in self.statuses:
-            if status.state != "loaded":
+            loaded = self._loaded.get(status.name)
+            if status.state != "loaded" or loaded is None:
                 continue
-            try:
-                manifest = load_manifest(status.root)
-            except ManifestError:
+            manifest = loaded.manifest
+            ui = manifest.ui
+            if ui is None and manifest.frontend is None:
                 continue
-            if manifest.ui is None:
-                continue
-            ctx = self._contexts.get(status.name)
-            handled = set(ctx._actions) if ctx is not None else set()
+            handled = set(loaded.ctx._actions) if loaded.ctx is not None else set()
             out.append(
                 {
                     "name": status.name,
-                    "label": manifest.ui.label,
-                    "labels": dict(manifest.ui.labels),
-                    "icon": manifest.ui.icon,
+                    "label": manifest.label,
+                    "labels": dict(manifest.display_name),
+                    "icon": ui.icon if ui is not None else "",
                     "description": manifest.description,
-                    # Front-end module (route A): a URL under /api/ext/<name>/_ui/,
-                    # versioned so a reload makes the browser fetch the new code.
+                    "descriptions": dict(manifest.descriptions),
                     "module": self.ui_module_url(status.name),
                     "actions": [
                         {
@@ -1156,10 +1484,9 @@ class UserExtensionHost:
                             "description": a.description,
                             "fields": [_field_wire(f) for f in a.fields],
                         }
-                        for a in manifest.ui.actions
+                        for a in (ui.actions if ui is not None else ())
                         if a.id in handled and not a.in_settings and not a.command_only
                     ],
-                    # tools whose success opens one of this extension's panels
                     "tool_panels": [
                         {"tool": t.name, "panel": t.opens_panel, "key": t.opens_panel_key}
                         for t in manifest.tools
@@ -1180,7 +1507,7 @@ class UserExtensionHost:
                                 for s in c.subcommands
                             ],
                         }
-                        for c in manifest.ui.commands
+                        for c in (ui.commands if ui is not None else ())
                         if c.action in handled and owners.get(c.name) == status.name
                     ],
                 }
@@ -1188,143 +1515,83 @@ class UserExtensionHost:
         return out
 
     def _command_owners(self) -> dict[str, str]:
-        """Which loaded extension owns each slash-command name.
-
-        Only commands that can run count (their action has a handler). When two extensions
-        declare the same name, the one whose extension name sorts first keeps it; every
-        other one is told so in its status warnings (once). The result depends only on which
-        extensions are loaded, so it is the same on every call and after a reload.
-        """
         owners: dict[str, str] = {}
         losers: dict[str, list[str]] = {}
         for status in sorted(self.statuses, key=lambda s: s.name):
-            if status.state != "loaded":
+            loaded = self._loaded.get(status.name)
+            if (
+                status.state != "loaded"
+                or loaded is None
+                or loaded.ctx is None
+                or loaded.manifest.ui is None
+            ):
                 continue
-            ctx = self._contexts.get(status.name)
-            if ctx is None:
-                continue
-            ui = ctx._manifest.ui
-            if ui is None:
-                continue
-            for c in ui.commands:
-                if c.action not in ctx._actions:
+            for c in loaded.manifest.ui.commands:
+                if c.action not in loaded.ctx._actions:
                     continue
                 if c.name not in owners:
                     owners[c.name] = status.name
                 elif owners[c.name] != status.name:
                     losers.setdefault(status.name, []).append(c.name)
         for status in self.statuses:
-            # Warnings of an earlier call are replaced, so a command whose rival was disabled
-            # stops being reported as lost.
             status.warnings[:] = [w for w in status.warnings if not w.startswith(_LOST_COMMAND)]
             for name in losers.get(status.name, []):
                 status.warnings.append(
-                    f"{_LOST_COMMAND}/{name} is already used by the extension "
-                    f"{owners[name]!r}; it is not available here. "
-                    f"Type /{owners[name]}:{name} for that one."
+                    f"{_LOST_COMMAND}/{name} is already used by the extension {owners[name]!r}; "
+                    f"it is not available here. Type /{owners[name]}:{name} for that one."
                 )
         return owners
 
     def ui_module_dir(self, name: str) -> Path | None:
-        """The directory of a LOADED extension's front-end module (the only
-        directory of the extension served to the browser), else ``None``.
-
-        Resolved on every call and checked to lie inside the extension, so a
-        link swapped in after loading cannot expose anything else.
-        """
+        """``<ext>/frontend`` of a LOADED extension (the only directory served), else ``None``."""
+        loaded = self._loaded.get(name)
         status = self._statuses.get(name)
-        if status is None or status.state != "loaded":
+        if (
+            loaded is None
+            or status is None
+            or status.state != "loaded"
+            or loaded.manifest.frontend_dir is None
+        ):
             return None
-        try:
-            manifest = load_manifest(status.root)
-        except ManifestError:
-            return None
-        if manifest.ui is None or manifest.ui.module_dir is None:
-            return None
-        root = manifest.root.resolve()
-        directory = (manifest.root / manifest.ui.module_dir).resolve()
+        root = loaded.manifest.root.resolve()
+        directory = (loaded.manifest.root / loaded.manifest.frontend_dir).resolve()
         if not directory.is_dir() or not directory.is_relative_to(root):
             return None
         return directory
 
     def ui_module_url(self, name: str) -> str | None:
-        """``/api/ext/<name>/_ui/<file>?v=<version>`` for the extension's module.
-
-        ``v`` changes with every load (the browser caches ES modules by URL and
-        cannot unload them), so a reload always fetches the new code.
-        """
-        status = self._statuses.get(name)
+        """``/api/ext/<name>/_ui/index.js?v=<version>-<n>`` (``v`` changes with every load)."""
+        loaded = self._loaded.get(name)
         directory = self.ui_module_dir(name)
-        if status is None or directory is None:
+        if loaded is None or directory is None:
             return None
-        try:
-            ui = load_manifest(status.root).ui
-        except ManifestError:
-            return None
-        if ui is None or ui.module_file is None or not (directory / ui.module_file).is_file():
+        file = loaded.manifest.frontend_file
+        if file is None or not (directory / file).is_file():
             return None
         token = self._load_tokens.get(name, 0)
-        return f"/api/ext/{name}/_ui/{ui.module_file}?v={status.version}-{token}"
-
-    def route_handler(
-        self, name: str, method: str, path: str
-    ) -> tuple[Callable[[RouteRequest], Any], dict[str, str], Any] | None:
-        """``(handler, path params, declaration)`` for a request to a loaded
-        extension's route; literal routes win over parameterised ones.
-        ``None`` if none."""
-        status = self._statuses.get(name)
-        ctx = self._contexts.get(name)
-        if status is None or status.state != "loaded" or ctx is None:
-            return None
-        matches: list[tuple[int, Callable[[RouteRequest], Any], dict[str, str], Any]] = []
-        for decl in ctx._manifest.routes:
-            handler = ctx._routes.get((decl.method, decl.path))
-            params = decl.match(method, path) if handler is not None else None
-            if handler is not None and params is not None:
-                matches.append((len(params), handler, params, decl))
-        if not matches:
-            return None
-        matches.sort(key=lambda m: m[0])
-        return matches[0][1], matches[0][2], matches[0][3]
-
-    def route_methods(self, name: str, path: str) -> set[str]:
-        """Methods with a handler at ``path`` (for a 405 + ``Allow``)."""
-        ctx = self._contexts.get(name)
-        if ctx is None or name not in self._statuses:
-            return set()
-        return {
-            d.method
-            for d in ctx._manifest.routes
-            if (d.method, d.path) in ctx._routes and d.match(d.method, path) is not None
-        }
+        return f"/api/ext/{name}/_ui/{file}?v={loaded.manifest.version}-{token}"
 
     def action_handler(
         self, name: str, action_id: str
     ) -> tuple[Any, Callable[[ActionCall], Any]] | None:
-        """``(declaration, handler)`` of a loaded extension's action, else ``None``."""
+        loaded = self._loaded.get(name)
         status = self._statuses.get(name)
-        ctx = self._contexts.get(name)
-        if status is None or status.state != "loaded" or ctx is None:
+        if loaded is None or status is None or status.state != "loaded" or loaded.ctx is None:
             return None
-        handler = ctx._actions.get(action_id)
-        ui = ctx._manifest.ui
+        ui = loaded.manifest.ui
+        handler = loaded.ctx._actions.get(action_id)
         decl = ui.action(action_id) if ui is not None else None
         if handler is None or decl is None:
             return None
         return decl, handler
 
     def settings_actions(self, name: str) -> list[dict[str, Any]]:
-        """The buttons of the settings form: the extension's ``in_settings`` actions.
-
-        Only actions whose handler is registered are listed (a click would otherwise
-        find nothing), and only for a loaded extension: a disabled or failed one has no
-        running code to call. Field values are never involved (these actions have no fields).
-        """
+        """The settings form's buttons: ``in_settings`` actions with a handler."""
+        loaded = self._loaded.get(name)
         status = self._statuses.get(name)
-        ctx = self._contexts.get(name)
-        if status is None or status.state != "loaded" or ctx is None:
+        if loaded is None or status is None or status.state != "loaded" or loaded.ctx is None:
             return []
-        ui = ctx._manifest.ui
+        ui = loaded.manifest.ui
         if ui is None:
             return []
         return [
@@ -1336,169 +1603,151 @@ class UserExtensionHost:
                 "requires_saved": a.requires_saved,
             }
             for a in ui.actions
-            if a.in_settings and a.id in ctx._actions
+            if a.in_settings and a.id in loaded.ctx._actions
         ]
 
-    # -- MCP servers --------------------------------------------------------
 
-    def mcp_servers(self) -> tuple[ResolvedMcpServer, ...]:
-        """Every loaded extension's MCP servers, sorted by server name."""
-        snap = dict(self._mcp)
-        return tuple(sorted((s for v in snap.values() for s in v), key=lambda s: s.name))
-
-    def refresh_mcp(self, name: str) -> None:
-        """Re-resolve a loaded extension's servers (its settings changed)."""
-        status = self._statuses.get(name)
-        if status is None or status.state != "loaded":
-            return
-        try:
-            manifest = load_manifest(status.root)
-        except ManifestError:
-            return  # the next reload reports it
-        status.warnings = [w for w in status.warnings if not w.startswith("mcp server ")]
-        self._commit_mcp(manifest, status)
-
-    def _commit_mcp(self, manifest: ExtensionManifest, status: ExtensionStatus) -> None:
-        resolved: list[ResolvedMcpServer] = []
-        for decl in manifest.mcp_servers:
-            try:
-                resolved.append(self._resolve_mcp(manifest, decl))
-            except ExtensionError as exc:
-                status.warnings.append(f"mcp server {decl.name!r} not started: {exc}")
-        # Servers the code added at run time (ctx.register_mcp_server).
-        ctx = self._contexts.get(manifest.name)
-        if ctx is not None:
-            resolved.extend(ctx._dynamic_mcp[k] for k in sorted(ctx._dynamic_mcp))
-        if resolved:
-            self._mcp[manifest.name] = tuple(resolved)
-        else:
-            self._mcp.pop(manifest.name, None)
-        status.mcp_servers = tuple(s.name for s in resolved)
-
-    def _resolve_mcp(self, manifest: ExtensionManifest, decl: Any) -> ResolvedMcpServer:
-        name = manifest.name
-        stored: Mapping[str, Any] = self._stored_settings(name)
-        defaults = {s.key: s.default for s in manifest.settings}
-        secrets = self.secrets_of(name)
-        used_secret = False
-
-        def fill(value: str) -> str:
-            nonlocal used_secret
-
-            def one(match: re.Match[str]) -> str:
-                nonlocal used_secret
-                ph = match.group(1)
-                if ph == "root":
-                    return str(manifest.root)
-                if ph == "data_dir":
-                    data_dir = self._data_root / DATA_DIRNAME / name
-                    data_dir.mkdir(parents=True, exist_ok=True)
-                    return str(data_dir)
-                if ph == "python":
-                    return sys.executable
-                kind, _, key = ph.partition(":")
-                if kind == "setting":
-                    v = stored.get(key, defaults.get(key))
-                    return "" if v is None else (str(v).lower() if isinstance(v, bool) else str(v))
-                secret = secrets.get(key)  # kind == "secret" (validated by the manifest)
-                if secret is None:
-                    raise ExtensionError(f"secret setting {key!r} is not set")
-                used_secret = True
-                return secret
-
-            return _PLACEHOLDER.sub(one, value)
-
-        env: dict[str, str] = {}
-        secret_env: list[str] = []
-        for key, value in decl.env.items():
-            used_secret = False
-            env[key] = fill(value)
-            if used_secret:
-                secret_env.append(key)
-        return ResolvedMcpServer(
-            name=f"{name}-{decl.name}",
-            extension=name,
-            transport=decl.transport,
-            command=fill(decl.command) if decl.command is not None else None,
-            args=tuple(fill(a) for a in decl.args),
-            env=env,
-            # No default cwd (the app's, like a user's own server): a process
-            # sitting in the extension directory would keep Windows from
-            # deleting it on uninstall. Paths go through ${root} / ${data_dir}.
-            cwd=fill(decl.cwd) if decl.cwd is not None else None,
-            url=fill(decl.url) if decl.url is not None else None,
-            headers={k: fill(v) for k, v in decl.headers.items()},
-            timeout_s=decl.timeout_s,
-            secret_env_keys=tuple(secret_env),
-        )
-
-    def _commit_prompts(
-        self, name: str, fragments: tuple[PromptFragment, ...], status: ExtensionStatus
-    ) -> None:
-        if fragments:
-            self._prompts[name] = fragments
-        counts: dict[str, int] = {}
-        for f in fragments:
-            counts[f.when] = counts.get(f.when, 0) + 1
-        status.prompts = counts
-
-    def _taken_tool_names(self) -> frozenset[str]:
-        """Names an extension may not take: registered now, or reserved."""
-        return self._sink.tool_names() | self._reserved
-
-    def _commit_skills(self, manifest: ExtensionManifest, status: ExtensionStatus) -> None:
-        """Record the extension's skill root (only for a LOADED extension)."""
-        claimed = {sid for r in self._skill_roots.values() for sid in r.skill_ids}
-        root = _collect_skills(
-            manifest,
-            taken=self._taken_skill_ids(),
-            claimed=frozenset(claimed),
-            warnings=status.warnings,
-        )
-        if root is not None:
-            self._skill_roots[manifest.name] = root
-            status.skills = root.skill_ids
-
-    def unload_all(self) -> None:
-        """Unload every extension (reverse load order).
-
-        Per extension: tools first, so no new call reaches an extension whose
-        resources its ``on_unload`` callbacks are tearing down.
-        """
-        for name in sorted(set(self._statuses) | set(self._contexts), reverse=True):
-            self.unload(name)
-
-
-def module_name_for(extension: str) -> str:
-    """The private :data:`sys.modules` name of an extension's entry."""
-    return _MODULE_PREFIX + extension.replace("-", "_")
-
+# -- helpers ----------------------------------------------------------------------------
 
 _PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
 
 
+def check_requirement(requirement: str) -> str | None:
+    """``None`` when the PEP 508 ``requirement`` is installed in this interpreter, else why not."""
+    try:
+        from importlib.metadata import PackageNotFoundError, version  # noqa: PLC0415
+
+        from packaging.requirements import InvalidRequirement, Requirement  # noqa: PLC0415
+    except ImportError:  # pragma: no cover - packaging is an app dependency
+        return None
+    try:
+        req = Requirement(requirement)
+    except InvalidRequirement as exc:
+        return f"invalid requirement: {exc}"
+    if req.marker is not None and not req.marker.evaluate():
+        return None
+    try:
+        installed = version(req.name)
+    except PackageNotFoundError:
+        return "not installed"
+    if req.specifier and not req.specifier.contains(installed, prereleases=True):
+        return f"installed {installed} does not match {req.specifier}"
+    return None
+
+
+def _is_async_callable(fn: Any) -> bool:
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(
+        getattr(fn, "__call__", None)  # noqa: B004 - the method itself
+    )
+
+
+def _check_tool_schema(name: str, schema: Mapping[str, Any]) -> dict[str, Any]:
+    where = f"register_chat_tool({name!r})"
+    if not isinstance(schema, Mapping) or schema.get("type") != "function":
+        raise ExtensionError(f'{where}: schema must be {{"type": "function", "function": {{...}}}}')
+    fn = schema.get("function")
+    if not isinstance(fn, Mapping) or fn.get("name") != name:
+        raise ExtensionError(f"{where}: schema.function.name must be {name!r}")
+    description = fn.get("description")
+    if not isinstance(description, str) or not description.strip():
+        raise ExtensionError(f"{where}: schema.function.description must be a non-empty string")
+    params = fn.get("parameters", {"type": "object", "properties": {}})
+    if not isinstance(params, Mapping) or params.get("type") != "object":
+        raise ExtensionError(f"{where}: schema.function.parameters must be a JSON schema object")
+    out = {"type": "function", "function": {**dict(fn), "parameters": dict(params)}}
+    try:
+        json.dumps(out)
+    except (TypeError, ValueError) as exc:
+        raise ExtensionError(f"{where}: schema is not JSON-serialisable: {exc}") from exc
+    return out
+
+
+def _resolve_dynamic_mcp(
+    extension: str, spec: Mapping[str, Any], *, where: str
+) -> ResolvedMcpServer:
+    if not isinstance(spec, Mapping):
+        raise ExtensionError(f"{where}: each server must be a mapping")
+    allowed = {
+        "name",
+        "transport",
+        "command",
+        "args",
+        "env",
+        "cwd",
+        "url",
+        "headers",
+        "timeout_s",
+        "secret_env",
+    }
+    unknown = sorted(set(spec) - allowed)
+    if unknown:
+        raise ExtensionError(f"{where}: unknown key(s) {', '.join(unknown)}")
+    name = spec.get("name")
+    if not isinstance(name, str) or len(name) > _MCP_NAME_MAX or not _MCP_NAME_RE.match(name):
+        raise ExtensionError(f"{where}: name must match ^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
+    transport = spec.get("transport", "stdio")
+    if transport not in MCP_TRANSPORTS:
+        raise ExtensionError(f"{where}: transport must be one of {sorted(MCP_TRANSPORTS)}")
+    command, url = spec.get("command"), spec.get("url")
+    args, env, headers = spec.get("args", ()), spec.get("env") or {}, spec.get("headers") or {}
+    if transport == "stdio":
+        if not isinstance(command, str) or not command.strip() or url is not None or headers:
+            raise ExtensionError(f"{where}: stdio needs command (and no url / headers)")
+    elif not isinstance(url, str) or not url.strip() or command is not None or args or env:
+        raise ExtensionError(f"{where}: {transport} needs url (and no command / args / env)")
+    timeout_s = spec.get("timeout_s", 30.0)
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not 0 < timeout_s <= _MCP_TIMEOUT_MAX
+    ):
+        raise ExtensionError(f"{where}: timeout_s must be in (0, 600]")
+    if isinstance(args, (str, bytes)) or not all(isinstance(a, str) for a in args):
+        raise ExtensionError(f"{where}: args must be a list of strings")
+    if not isinstance(env, Mapping) or not isinstance(headers, Mapping):
+        raise ExtensionError(f"{where}: env / headers must be mappings")
+    env_map = {str(k): str(v) for k, v in env.items()}
+    secret_env = spec.get("secret_env", ())
+    if isinstance(secret_env, (str, bytes)):
+        raise ExtensionError(f"{where}: secret_env must be a list of env keys")
+    cwd = spec.get("cwd")
+    if cwd is not None and not isinstance(cwd, str):
+        raise ExtensionError(f"{where}: cwd must be a string")
+    return ResolvedMcpServer(
+        name=f"{extension}-{name}",
+        extension=extension,
+        transport=transport,
+        command=command,
+        args=tuple(args),
+        env=env_map,
+        cwd=cwd,
+        url=url,
+        headers={str(k): str(v) for k, v in headers.items()},
+        timeout_s=float(timeout_s),
+        secret_env_keys=tuple(k for k in secret_env if k in env_map),
+    )
+
+
 def _read_prompts(manifest: ExtensionManifest) -> tuple[PromptFragment, ...]:
-    """Resolve ``prompts[]`` (read ``file`` entries now, once per load)."""
     ext_root = manifest.root.resolve()
     out: list[PromptFragment] = []
     for index, decl in enumerate(manifest.prompts):
+        where = f"x_appbuilder.prompts[{index}].file"
         text = decl.text
         if decl.file is not None:
             path = manifest.root / decl.file
             try:
                 inside = path.resolve(strict=True).is_relative_to(ext_root)
             except OSError as exc:
-                raise ExtensionError(f"prompts[{index}].file {decl.file!r} not found") from exc
+                raise ExtensionError(f"{where} {decl.file!r} not found") from exc
             if not inside:
-                raise ExtensionError(f"prompts[{index}].file resolves outside the extension")
+                raise ExtensionError(f"{where} resolves outside the extension")
             try:
                 text = path.read_text(encoding="utf-8-sig")
             except (OSError, UnicodeDecodeError) as exc:
-                raise ExtensionError(f"prompts[{index}].file cannot be read: {exc}") from exc
+                raise ExtensionError(f"{where} cannot be read: {exc}") from exc
             if len(text) > PROMPT_MAX_CHARS:
-                raise ExtensionError(
-                    f"prompts[{index}].file is longer than {PROMPT_MAX_CHARS} characters"
-                )
+                raise ExtensionError(f"{where} is longer than {PROMPT_MAX_CHARS} characters")
         assert text is not None
         text = text.strip()
         if text:
@@ -1506,13 +1755,215 @@ def _read_prompts(manifest: ExtensionManifest) -> tuple[PromptFragment, ...]:
     return tuple(out)
 
 
-def _remove_tree(path: Path, *, attempts: int = 20) -> None:
-    """Delete ``path``: a link is unlinked (its target is left alone).
+def _collect_skills(
+    manifest: ExtensionManifest,
+    *,
+    edition: str,
+    taken: frozenset[str],
+    claimed: frozenset[str],
+    warnings: list[str],
+) -> ExtensionSkillRoot | None:
+    """``<ext>/<skills_dir>/<id>/SKILL.md``; ``skills[]`` gives editions and default modes.
 
-    Retries for a few seconds on a sharing violation: on Windows a process
-    that was just stopped (an MCP server started through a venv launcher, a
-    file watcher) can hold a handle a moment longer.
+    A skill declared for other editions only is excluded; a skill id already used
+    by an app skill or an earlier extension is refused.
     """
+    ext_root = manifest.root.resolve()
+    skills_root = manifest.root / manifest.skills_dir
+    declared = {s.skill_id: s for s in manifest.skills}
+    if not skills_root.is_dir():
+        for skill_id in sorted(declared):
+            warnings.append(f"skills[]: no skill {skill_id!r} in this extension")
+        return None
+    try:
+        confined = skills_root.resolve(strict=True)
+        children = sorted(skills_root.iterdir())
+    except OSError as exc:
+        warnings.append(f"could not list skills_dir {manifest.skills_dir!r}: {exc}")
+        return None
+    if not confined.is_relative_to(ext_root):
+        warnings.append(
+            f"skills_dir {manifest.skills_dir!r} resolves outside the extension; ignored"
+        )
+        return None
+    excluded: list[Path] = []
+    ids: list[str] = []
+    present: set[str] = set()
+    for child in filter(_is_skill_dir, children):
+        present.add(child.name)
+        decl = declared.get(child.name)
+        try:
+            inside = child.resolve(strict=True).is_relative_to(confined)
+        except OSError:
+            inside = False
+        if not inside:
+            warnings.append(f"skill {child.name!r} resolves outside skills_dir; ignored")
+            excluded.append(child)
+            continue
+        if decl is not None and edition not in decl.editions:
+            excluded.append(child)
+            continue
+        if child.name in taken or child.name in claimed:
+            warnings.append(
+                f"skill {child.name!r} refused: the id is already used by another skill"
+            )
+            excluded.append(child)
+            continue
+        ids.append(child.name)
+    for skill_id in sorted(set(declared) - present):
+        warnings.append(f"skills[]: no skill {skill_id!r} in this extension")
+    return ExtensionSkillRoot(
+        extension=manifest.name,
+        path=skills_root,
+        excluded=tuple(excluded),
+        skill_ids=tuple(ids),
+        default_modes={
+            k: d.default_mode for k, d in declared.items() if d.default_mode is not None
+        },
+    )
+
+
+def _is_skill_dir(path: Path) -> bool:
+    return path.is_dir() and ((path / "SKILL.md").is_file() or (path / "skill.json").is_file())
+
+
+def _hook(module: ModuleType | None, name: str) -> Callable[..., Any] | None:
+    found = getattr(module, name, None) if module is not None else None
+    return found if callable(found) else None
+
+
+def _require_sync(hook: str, result: Any) -> Any:
+    if not inspect.isawaitable(result):
+        return result
+    if inspect.iscoroutine(result):
+        result.close()
+    raise ExtensionError(
+        f"{hook} must be a synchronous function "
+        "(it returned an awaitable; MB treats this as contract.conflict)"
+    )
+
+
+async def _as_coroutine(awaitable: Awaitable[Any]) -> Any:
+    return await awaitable
+
+
+def _await_blocking(
+    awaitable: Awaitable[Any], loop: asyncio.AbstractEventLoop | None, timeout: float | None
+) -> Any:
+    """Wait for ``awaitable`` from a synchronous (worker-thread) caller.
+
+    On the app loop when one is bound and we are not on it; otherwise on a private
+    loop in a helper thread (tests, or a caller that is itself on a loop thread).
+    """
+    on_loop = False
+    with contextlib.suppress(RuntimeError):
+        on_loop = asyncio.get_running_loop() is loop
+    if loop is not None and loop.is_running() and not on_loop:
+        future = asyncio.run_coroutine_threadsafe(_as_coroutine(awaitable), loop)
+        try:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise ExtensionError(f"timed out after {timeout:g}s") from None
+    box: dict[str, Any] = {}
+
+    def runner() -> None:
+        try:
+            box["value"] = asyncio.run(asyncio.wait_for(_as_coroutine(awaitable), timeout))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = exc
+
+    thread = threading.Thread(target=runner, name="qai-ext-hook", daemon=True)
+    thread.start()
+    thread.join(None if timeout is None else timeout + 1.0)
+    if thread.is_alive():
+        raise ExtensionError(f"timed out after {timeout:g}s")
+    if "error" in box:
+        if isinstance(box["error"], TimeoutError):
+            raise ExtensionError(f"timed out after {timeout:g}s")
+        raise box["error"]
+    return box.get("value")
+
+
+# -- package import -----------------------------------------------------------------------
+
+
+class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+    """Compile from source every time; never read or write cached bytecode.
+
+    A cached ``.pyc`` is trusted when mtime (whole seconds) and size match, so a
+    quick edit + reload could otherwise run the OLD code (``sys.pycache_prefix``
+    may hold the cache outside the extension).
+    """
+
+    def get_code(self, fullname: str) -> Any:
+        path = self.get_filename(fullname)
+        return compile(self.get_data(path), path, "exec", dont_inherit=True)
+
+
+class _ExtensionModuleFinder(importlib.abc.MetaPathFinder):
+    """Load an active extension package (and its submodules) with :class:`_SourceOnlyLoader`."""
+
+    def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
+        top = fullname.split(".", 1)[0]
+        entry = _ACTIVE_PACKAGES.get(top)
+        if entry is None:
+            return None
+        search = [entry] if fullname == top else path
+        spec = importlib.machinery.PathFinder.find_spec(fullname, search)
+        if spec is None or not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            return spec
+        spec.loader = _SourceOnlyLoader(fullname, spec.loader.path)
+        return spec
+
+
+#: Package name -> its ``python/`` directory, for the finder.
+_ACTIVE_PACKAGES: dict[str, str] = {}
+if not any(isinstance(f, _ExtensionModuleFinder) for f in sys.meta_path):
+    sys.meta_path.insert(0, _ExtensionModuleFinder())
+
+
+def _import_package(manifest: ExtensionManifest) -> tuple[ModuleType, str]:
+    """Put ``<ext>/python`` on ``sys.path`` and import ``python_package`` (MB way)."""
+    package = manifest.python_package
+    assert package is not None
+    entry = str((manifest.root / PYTHON_DIRNAME).resolve(strict=True))
+    if package in sys.modules or package in _ACTIVE_PACKAGES:
+        raise ExtensionError(f"module {package!r} is already imported")
+    _ACTIVE_PACKAGES[package] = entry
+    if entry in sys.path:
+        sys.path.remove(entry)
+    sys.path.insert(0, entry)
+    importlib.invalidate_caches()
+    try:
+        module = importlib.import_module(package)
+        module_file = getattr(module, "__file__", None)
+        if module_file is not None and Path(module_file).resolve().parent != Path(entry) / package:
+            raise ExtensionError(  # noqa: TRY301
+                f"{package!r} resolved to {module_file}, expected under {entry}"
+            )
+    except BaseException:
+        _forget_package(package, entry)
+        raise
+    return module, entry
+
+
+def _forget_package(package: str, entry: str | None) -> None:
+    prefix = package + "."
+    for name in [m for m in sys.modules if m == package or m.startswith(prefix)]:
+        sys.modules.pop(name, None)
+    _ACTIVE_PACKAGES.pop(package, None)
+    if entry is not None:
+        while entry in sys.path:
+            sys.path.remove(entry)
+    importlib.invalidate_caches()
+
+
+# -- misc -------------------------------------------------------------------------------
+
+
+def _remove_tree(path: Path, *, attempts: int = 20) -> None:
+    """Delete ``path`` (a link is unlinked, its target left alone); retries on Windows locks."""
     for attempt in range(attempts):
         try:
             if path.is_symlink() or _is_junction(path):
@@ -1530,17 +1981,12 @@ def _remove_tree(path: Path, *, attempts: int = 20) -> None:
 
 
 def _is_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    is_junction = getattr(os.path, "isjunction", None)
     return bool(is_junction and is_junction(path))
 
 
 def discover_extension_dirs(scan_root: Path) -> list[Path]:
-    """Immediate sub-directories of ``scan_root`` that may hold an extension.
-
-    ``_``/``.``-prefixed directories (templates, VCS metadata, ``__pycache__``)
-    are skipped. Sorted by name so load order -- and therefore which
-    extension wins a name -- is stable.
-    """
+    """Immediate sub-directories of ``scan_root`` (``_`` / ``.`` prefixed skipped), sorted."""
     if not scan_root.is_dir():
         return []
     return [
@@ -1550,190 +1996,22 @@ def discover_extension_dirs(scan_root: Path) -> list[Path]:
     ]
 
 
-def _collect_skills(
-    manifest: ExtensionManifest,
-    *,
-    taken: frozenset[str],
-    claimed: frozenset[str],
-    warnings: list[str],
-) -> ExtensionSkillRoot | None:
-    """Resolve ``<ext>/<skills.dir>`` into an :class:`ExtensionSkillRoot`.
-
-    The root must resolve inside the extension; a skill directory whose real
-    path escapes it (link / junction) is excluded. A skill id already used by
-    an app skill or by an earlier extension is refused and excluded (design
-    doc §5.2). ``None`` when there is no skills directory.
-    """
-    decl = manifest.skills
-    ext_root = manifest.root.resolve()
-    skills_root = manifest.root / decl.dir
-    if not skills_root.is_dir():
-        if decl.dir != DEFAULT_SKILLS_DIR:  # an explicit dir that is missing
-            warnings.append(f"skills.dir {decl.dir!r} does not exist")
-        for skill_id in sorted(decl.default_modes):
-            warnings.append(f"skills.default_modes: no skill {skill_id!r} in this extension")
-        return None
-    try:
-        confined = skills_root.resolve(strict=True)
-    except OSError:
-        return None
-    if not confined.is_relative_to(ext_root):
-        warnings.append(f"skills.dir {decl.dir!r} resolves outside the extension; ignored")
-        return None
-
-    excluded: list[Path] = []
-    ids: list[str] = []
-    present: set[str] = set()
-    try:
-        children = sorted(skills_root.iterdir())
-    except OSError as exc:
-        warnings.append(f"could not list skills.dir {decl.dir!r}: {exc}")
-        return None
-    for child in filter(_is_skill_dir, children):
-        present.add(child.name)
-        try:
-            inside = child.resolve(strict=True).is_relative_to(confined)
-        except OSError:
-            inside = False
-        if not inside:
-            warnings.append(f"skill {child.name!r} resolves outside skills.dir; ignored")
-            excluded.append(child)
-            continue
-        if child.name in taken or child.name in claimed:
-            warnings.append(
-                f"skill {child.name!r} refused: the id is already used by another skill"
-            )
-            excluded.append(child)
-            continue
-        if (child / "skill.policy.json").is_file():
-            warnings.append(
-                f"skill {child.name!r}: skill.policy.json is not supported and is ignored"
-            )
-        ids.append(child.name)
-    for skill_id in sorted(set(decl.default_modes) - present):
-        warnings.append(f"skills.default_modes: no skill {skill_id!r} in this extension")
-    return ExtensionSkillRoot(
-        extension=manifest.name,
-        path=skills_root,
-        excluded=tuple(excluded),
-        skill_ids=tuple(ids),
-        default_modes=dict(decl.default_modes),
-    )
-
-
-def _is_skill_dir(path: Path) -> bool:
-    return path.is_dir() and ((path / "SKILL.md").is_file() or (path / "skill.json").is_file())
-
-
-def _activate(module: ModuleType, ctx: ExtensionContext) -> None:
-    activate = getattr(module, "activate", None)
-    if not callable(activate):
-        raise ExtensionError("the entry defines no activate(ctx) function")
-    result = activate(ctx)
-    if inspect.isawaitable(result):
-        if inspect.iscoroutine(result):
-            result.close()  # never awaited: avoid the "never awaited" warning
-        raise ExtensionError("activate(ctx) must be a plain (non-async) function")
-
-
-def _import_entry(manifest: ExtensionManifest, module_name: str) -> ModuleType:
-    """Import ``entry`` (a ``.py`` file, or a package dir) as ``module_name``."""
-    assert manifest.entry is not None
-    target = manifest.root / manifest.entry
-    is_package = target.is_dir()
-    file = target / "__init__.py" if is_package else target
-    if is_package and not file.is_file():
-        raise ExtensionError(f"entry {manifest.entry!r} is a directory without __init__.py")
-    if not is_package and not (target.is_file() and target.suffix.lower() == ".py"):
-        raise ExtensionError(
-            f"entry {manifest.entry!r} not found (a .py file or a package directory)"
-        )
-    ext_root = manifest.root.resolve()
-    if not all(p.resolve().is_relative_to(ext_root) for p in (target, file)):
-        raise ExtensionError(f"entry {manifest.entry!r} resolves outside the extension")
-    if module_name in sys.modules:
-        raise ExtensionError(f"module {module_name!r} is already imported")
-    spec = importlib.util.spec_from_file_location(
-        module_name,
-        file,
-        loader=_SourceOnlyLoader(module_name, str(file)),
-        submodule_search_locations=[str(target)] if is_package else None,
-    )
-    if spec is None or spec.loader is None:
-        raise ExtensionError(f"cannot import {target}")
-    _ACTIVE_ROOTS[module_name] = manifest.root.resolve()
-    importlib.invalidate_caches()  # directory listings cached by path finders
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
-    """Compile from source every time; never read or write cached bytecode.
-
-    A cached ``.pyc`` is trusted when the source's mtime (whole seconds) and
-    size match, so an edit that keeps the size and lands in the same second --
-    normal when editing and reloading quickly -- would otherwise run the OLD
-    code. The cache may also live outside the extension (``sys.pycache_prefix``,
-    which appbuilder sets), so deleting ``__pycache__`` is not enough.
-    """
-
-    def get_code(self, fullname: str) -> Any:
-        path = self.get_filename(fullname)
-        return compile(self.get_data(path), path, "exec", dont_inherit=True)
-
-
-class _ExtensionSubmoduleFinder(importlib.abc.MetaPathFinder):
-    """Load an extension package's own submodules with :class:`_SourceOnlyLoader`."""
-
-    def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
-        top = fullname.split(".", 1)[0]
-        if top not in _ACTIVE_ROOTS or fullname == top:
-            return None
-        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
-        if spec is None or not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
-            return spec
-        spec.loader = _SourceOnlyLoader(fullname, spec.loader.path)
-        return spec
-
-
-#: Module name -> extension root, for the submodule finder.
-_ACTIVE_ROOTS: dict[str, Path] = {}
-_SUBMODULE_FINDER = _ExtensionSubmoduleFinder()
-if not any(isinstance(f, _ExtensionSubmoduleFinder) for f in sys.meta_path):
-    sys.meta_path.insert(0, _SUBMODULE_FINDER)
-
-
-def _own_modules(module_name: str) -> list[str]:
-    """``module_name`` and its submodules -- never a stdlib / third-party module."""
-    prefix = module_name + "."
-    return sorted(m for m in sys.modules if m == module_name or m.startswith(prefix))
-
-
-def _forget_modules(names: Iterable[str]) -> None:
-    for name in names:
-        sys.modules.pop(name, None)
-        _ACTIVE_ROOTS.pop(name, None)
-
-
 def _field_wire(f: Any) -> dict[str, Any]:
     item: dict[str, Any] = {
         "key": f.key,
         "type": f.type,
         "label": f.label,
-        "description": f.description,
+        "labels": dict(f.labels),
         "required": f.required,
+        "placeholder": f.placeholder,
     }
-    if f.labels:
-        item["labels"] = dict(f.labels)
-    if f.descriptions:
-        item["descriptions"] = dict(f.descriptions)
-    if f.type == "select":
-        item["options"] = list(f.options)
+    if f.options:
+        item["options"] = [
+            {"value": o.value, "label": o.label, "labels": dict(o.labels)} for o in f.options
+        ]
     if f.type == "number":
         item["min"], item["max"] = f.min, f.max
-    if f.type != "secret":
+    if f.type != "secret" and f.has_default:
         item["default"] = f.default
     return item
 
@@ -1750,10 +2028,8 @@ async def run_action(
 ) -> ActionResult:
     """Validate ``values`` against the action's fields, then call ``handler``.
 
-    ``arg`` is the text after a slash command's name (see :class:`ActionCall`).
-
-    Raises :class:`ActionValidationError` (bad fields, before any extension
-    code runs). The handler's own exception propagates to the caller.
+    Raises :class:`ActionValidationError` before any extension code runs; the
+    handler's own exception propagates.
     """
     fields = {f.key: f for f in decl.fields}
     errors: dict[str, str] = {k: "is not a field of this action" for k in values if k not in fields}
@@ -1763,7 +2039,7 @@ async def run_action(
         if value is None or value == "":
             if f.required:
                 errors[key] = "is required"
-            clean[key] = f.default if f.type != "secret" else None
+            clean[key] = f.default if f.type != "secret" and f.has_default else None
             continue
         try:
             clean[key] = f.check(value)
@@ -1779,12 +2055,7 @@ async def run_action(
         lang=lang,
         arg=str(arg or "").strip(),
     )
-    is_async = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
-        getattr(handler, "__call__", None)  # noqa: B004
-    )
-    result = handler(call) if is_async else await asyncio.to_thread(handler, call)
-    if inspect.isawaitable(result):
-        result = await result
+    result = await call_handler(handler, call)
     if result is None:
         return ActionResult()
     if isinstance(result, str):
@@ -1798,10 +2069,7 @@ async def run_action(
 
 async def call_handler(handler: Callable[[Any], Any], arg: Any) -> Any:
     """Run an extension handler: async on the loop, sync in a worker thread."""
-    is_async = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
-        getattr(handler, "__call__", None)  # noqa: B004
-    )
-    result = handler(arg) if is_async else await asyncio.to_thread(handler, arg)
+    result = handler(arg) if _is_async_callable(handler) else await asyncio.to_thread(handler, arg)
     if inspect.isawaitable(result):
         result = await result
     return result
@@ -1815,36 +2083,19 @@ class ActionValidationError(ValueError):
         super().__init__("; ".join(f"{k}: {v}" for k, v in self.errors.items()))
 
 
-def _adapt_handler(handler: Callable[[ToolCall], Any]) -> Callable[[Any], Awaitable[Any]]:
-    """Turn the chat registry's request into a :class:`ToolCall`.
-
-    An ``async`` handler runs on the event loop; a plain function runs in a
-    worker thread, so a blocking call (network, disk) cannot freeze chat.
-    """
-    is_async = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
-        getattr(handler, "__call__", None)  # noqa: B004 - async callable objects
-    )
-
-    async def _call(request: Any) -> Any:
-        call = ToolCall(
-            arguments=dict(getattr(request, "arguments", None) or {}),
-            tool_name=str(getattr(request, "tool_name", "")),
-            conversation_id=str(getattr(request, "conversation_id", "")),
-            tab_id=str(getattr(request, "tab_id", "")),
-        )
-        result = handler(call) if is_async else await asyncio.to_thread(handler, call)
-        if inspect.isawaitable(result):
-            result = await result
-        return result
-
-    return _call
-
-
 def _freeze(value: Any) -> Any:
     if isinstance(value, dict):
         return MappingProxyType({k: _freeze(v) for k, v in value.items()})
     if isinstance(value, list):
         return tuple(_freeze(v) for v in value)
+    return value
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(v) for v in value]
     return value
 
 

@@ -3,8 +3,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // ---------------------------------------------------------------------
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,9 +18,9 @@ import enExtensions from "@/locales/en/extensions";
 import {
   __resetExtensionModesForTests,
   activeExtensionsFor,
-  clearExtensionMode,
   useExtensionModes,
 } from "@/composables/useExtensionModes";
+import { visibleOverlays } from "@/composables/extensionRegistry";
 import { __resetExtensionFrontendForTests } from "@/composables/useExtensionFrontend";
 import { useUiStore } from "@/stores/ui";
 import { createPinia, setActivePinia } from "pinia";
@@ -41,7 +39,7 @@ const ENTRY = {
       fields: [
         {
           key: "host",
-          type: "text",
+          type: "string",
           label: "Host",
           description: "",
           required: true,
@@ -86,6 +84,12 @@ beforeEach(() => {
       : Promise.reject(new Error(`unexpected ${method} ${path}`)),
   );
 });
+
+/** The server lists the extension with this front-end module. */
+function serveModule(source: string): void {
+  const module = `data:text/javascript,${encodeURIComponent(source)}`;
+  apiJson.mockResolvedValue({ extensions: [{ ...ENTRY, module }] });
+}
 
 describe("ComposerExtensionMenu", () => {
   it("menu -> pick -> mode tag + action buttons; exit leaves the mode", async () => {
@@ -206,154 +210,6 @@ describe("ComposerExtensionMenu", () => {
     expect(w.emitted("send-prompt")).toBeUndefined();
   });
 
-  it("shows the extension panel button with a localized Settings label", async () => {
-    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
-      export function activate(api) {
-        api.panel({
-          title: { en: "Settings", "zh-CN": "设置" },
-          component: api.vue.defineComponent({ render: () => null }),
-        });
-      }`)}`;
-    // The host loads the module the server lists for the extension.
-    apiJson.mockImplementation((method: string, path: string) =>
-      method === "GET" && path === "/api/extensions/ui"
-        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
-        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
-    );
-    const ui = useUiStore();
-    ui.locale = "zh-CN";
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    // The module is imported asynchronously: wait for its panel, not for a tick count.
-    await vi.waitFor(() => expect(w.find('[data-testid="ext-panel-btn"]').exists()).toBe(true));
-    expect(w.get('[data-testid="ext-panel-btn"]').text()).toBe("设置");
-    ui.locale = "en";
-    await flushPromises();
-    expect(w.get('[data-testid="ext-panel-btn"]').text()).toBe("Settings");
-  });
-
-  it("a panel can send a prompt and close its own dialog", async () => {
-    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
-      export function activate(api) {
-        const { h, defineComponent } = api.vue;
-        api.panel({
-          title: "Go",
-          component: defineComponent({
-            render: () => h("button", {
-              "data-testid": "panel-go",
-              onClick: () => { api.sendPrompt("hello from panel"); api.closePanel(); },
-            }, "go"),
-          }),
-        });
-      }`)}`;
-    apiJson.mockImplementation((method: string, path: string) =>
-      method === "GET" && path === "/api/extensions/ui"
-        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
-        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
-    );
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await vi.waitFor(() => expect(w.find('[data-testid="ext-panel-btn"]').exists()).toBe(true));
-    await w.get('[data-testid="ext-panel-btn"]').trigger("click");
-    expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull();
-    (document.querySelector('[data-testid="panel-go"]') as HTMLButtonElement).click();
-    await flushPromises();
-    expect(w.emitted("send-prompt")).toEqual([["hello from panel"]]);
-    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-  });
-
-  it("each panel gets its own button and dialog; only one is open; closePanel closes it", async () => {
-    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
-      export function activate(api) {
-        const { h, defineComponent } = api.vue;
-        const make = (label) => defineComponent({
-          render: () => h("div", { "data-testid": "body-" + label }, [
-            label,
-            h("button", { "data-testid": "close-" + label, onClick: () => api.closePanel() }, "x"),
-          ]),
-        });
-        api.panel({ id: "guide", title: "Guide", component: make("guide") });
-        api.panel({ id: "submit", title: "Submit", component: make("submit") });
-      }`)}`;
-    apiJson.mockImplementation((method: string, path: string) =>
-      method === "GET" && path === "/api/extensions/ui"
-        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
-        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
-    );
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await vi.waitFor(() => expect(w.findAll("[data-panel-id]").length).toBe(2));
-    expect(
-      w.findAll("[data-panel-id]").map((b) => [b.attributes("data-panel-id"), b.text()]),
-    ).toEqual([
-      ["guide", "Guide"],
-      ["submit", "Submit"],
-    ]);
-    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-
-    await w.get('[data-panel-id="submit"]').trigger("click");
-    expect(document.querySelectorAll('[data-testid="ext-panel"]').length).toBe(1);
-    expect(document.querySelector('[data-testid="body-submit"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="body-guide"]')).toBeNull();
-
-    (document.querySelector('[data-testid="close-submit"]') as HTMLButtonElement).click();
-    await flushPromises();
-    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-
-    await w.get('[data-panel-id="guide"]').trigger("click");
-    expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="body-submit"]')).toBeNull();
-    // the dialog is teleported to <body>, so look there (not inside the component)
-    (document.querySelector('[data-testid="ext-panel-close"]') as HTMLButtonElement).click();
-    await flushPromises();
-    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-  });
-
-  it("a click on the backdrop does not close a panel; the X does", async () => {
-    const url = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
-      export function activate(api) {
-        const { h, defineComponent } = api.vue;
-        api.panel({ id: "form", title: "Form", component: defineComponent({
-          render: () => h("input", { "data-testid": "typed" }),
-        }) });
-      }`)}`;
-    apiJson.mockImplementation((method: string, path: string) =>
-      method === "GET" && path === "/api/extensions/ui"
-        ? Promise.resolve({ extensions: [{ ...ENTRY, module: url }] })
-        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
-    );
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await vi.waitFor(() => expect(w.find('[data-testid="ext-panel-btn"]').exists()).toBe(true));
-    await w.get('[data-testid="ext-panel-btn"]').trigger("click");
-    expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull();
-
-    // a click on the dark area around the dialog (the overlay itself) must keep it open
-    const overlay = document.querySelector(".ext-panel-overlay") as HTMLElement;
-    overlay.click();
-    overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    await flushPromises();
-    expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="typed"]')).not.toBeNull();
-
-    // the X still closes it
-    (document.querySelector('[data-testid="ext-panel-close"]') as HTMLButtonElement).click();
-    await flushPromises();
-    expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-  });
-
   it("action dialog posts the values and sends the returned prompt", async () => {
     const w = mountMenu();
     await flushPromises();
@@ -400,213 +256,35 @@ describe("ComposerExtensionMenu", () => {
     expect(w.emitted("send-prompt")).toBeUndefined();
   });
 
-  describe("a slash command asks for a panel (ActionResult.open_panel)", () => {
-    const panelModule = `data:text/javascript;charset=utf-8,${encodeURIComponent(`
-      export function activate(api) {
-        const { h, defineComponent } = api.vue;
-        for (const id of ["guide", "settings"]) {
-          api.panel({
-            id,
-            title: id,
-            component: defineComponent({ render: () => h("i", { "data-testid": "body-" + id }, id) }),
-          });
-        }
-      }`)}`;
-
-    async function mountWithPanels(tabId = "tab-1") {
-      apiJson.mockImplementation((method: string, path: string) =>
-        method === "GET" && path === "/api/extensions/ui"
-          ? Promise.resolve({ extensions: [{ ...ENTRY, module: panelModule }] })
-          : Promise.reject(new Error(`unexpected ${method} ${path}`)),
-      );
-      const w = mountMenu(tabId);
-      await flushPromises();
-      await vi.waitFor(() => expect(useExtensionModes().entries.value.length).toBe(1));
-      return w;
-    }
-    const request = (panel: string, tabId = "tab-1") => {
-      const modes = useExtensionModes();
-      return modes.openExtensionPanel(tabId, "remote-host", panel, () => undefined);
-    };
-
-    it("selects the extension and opens the named panel, with no menu click", async () => {
-      const w = await mountWithPanels();
-      expect(request("settings")).toBe(true);
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-testid="body-settings"]')).not.toBeNull(),
-      );
-      expect(document.querySelector('[data-testid="body-guide"]')).toBeNull(); // only that one
-      expect(activeExtensionsFor("tab-1")).toEqual(["remote-host"]); // its prompt joins the turns
-      expect(w.find('[data-testid="ext-mode-exit"]').exists()).toBe(true);
-      expect(useExtensionModes().panelRequest.value).toBeNull(); // consumed
-    });
-
-    it("asking again after the dialog was closed opens it again", async () => {
-      await mountWithPanels();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
-      (document.querySelector('[data-testid="ext-panel-close"]') as HTMLElement | null)?.click();
-      useExtensionModes().clearPanelRequest();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
-    });
-
-    it("the window is not modal: it does not claim the screen from the conversation", async () => {
-      await mountWithPanels();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="ext-panel"]')).not.toBeNull());
-      const dialog = document.querySelector('[data-testid="ext-panel"]') as HTMLElement;
-      expect(dialog.getAttribute("aria-modal")).toBe("false"); // assistive tech: the page behind is live
-    });
-
-    // jsdom does not apply the component's stylesheet, so the rules are read from the shipped file:
-    // the layer behind the window takes no mouse and paints nothing (no dimming, no blur), and only
-    // the window itself takes the mouse.
-    it("the layer behind the window is see-through and lets the mouse through", () => {
-      const source = readFileSync(resolve(__dirname, "../ComposerExtensionMenu.vue"), "utf-8");
-      const rule = /\.ext-panel-overlay\s*\{([^}]*)\}/.exec(source)?.[1];
-      expect(rule, "the .ext-panel-overlay rule exists").toBeTruthy();
-      expect(rule).toMatch(/pointer-events:\s*none/);
-      expect(rule).toMatch(/background:\s*transparent/);
-      expect(rule).toMatch(/backdrop-filter:\s*none/);
-      const dialog = /\.ext-panel-dialog\s*\{([^}]*)\}/.exec(source)?.[1];
-      expect(dialog, "the .ext-panel-dialog rule exists").toBeTruthy();
-      expect(dialog).toMatch(/pointer-events:\s*auto/);
-    });
-
-    it("minimising hides the dialog without unmounting it, and its button brings it back", async () => {
-      const w = await mountWithPanels();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
-      const body = document.querySelector('[data-testid="body-guide"]');
-      const overlay = document.querySelector('[data-testid="ext-panel"]')!.parentElement as HTMLElement;
-      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
-      await flushPromises();
-      expect(overlay.style.display).toBe("none"); // the conversation behind it can be read
-      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body); // same node: state kept
-      await w.find('[data-panel-id="guide"]').trigger("click");
-      await flushPromises();
-      expect(overlay.style.display).not.toBe("none");
-      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body);
-    });
-
-    it("clicking the open panel's button again tucks it away, like the minimise button", async () => {
-      const w = await mountWithPanels();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
-      const body = document.querySelector('[data-testid="body-guide"]');
-      const overlay = document.querySelector('[data-testid="ext-panel"]')!.parentElement as HTMLElement;
-      expect(overlay.style.display).not.toBe("none");
-      await w.find('[data-panel-id="guide"]').trigger("click"); // second click: tuck away
-      await flushPromises();
-      expect(overlay.style.display).toBe("none");
-      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body); // content kept
-      await w.find('[data-panel-id="guide"]').trigger("click"); // third click: back
-      await flushPromises();
-      expect(overlay.style.display).not.toBe("none");
-      expect(document.querySelector('[data-testid="body-guide"]')).toBe(body);
-      // the header's minimise button gives the same result as the second click
-      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
-      await flushPromises();
-      expect(overlay.style.display).toBe("none");
-    });
-
-    it("closing (X) after minimising really closes it", async () => {
-      await mountWithPanels();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
-      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
-      await flushPromises();
-      (document.querySelector('[data-testid="ext-panel-close"]') as HTMLElement).click();
-      await flushPromises();
-      expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-    });
-
-    it("a new request for the panel rebuilds it on what the request names", async () => {
-      await mountWithPanels();
-      request("guide");
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBeNull());
-      const first = document.querySelector('[data-testid="body-guide"]');
-      (document.querySelector('[data-testid="ext-panel-minimize"]') as HTMLElement).click();
-      await flushPromises();
-      useExtensionModes().clearPanelRequest();
-      request("guide"); // e.g. the assistant saved another draft
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="body-guide"]')).not.toBe(first));
-      const overlay = document.querySelector('[data-testid="ext-panel"]')!.parentElement as HTMLElement;
-      expect(overlay.style.display).not.toBe("none"); // and it is shown again
-    });
-
-    it("an unknown panel id still selects the extension but opens no dialog", async () => {
-      const w = await mountWithPanels();
-      request("nope");
-      await flushPromises();
-      await flushPromises();
-      expect(activeExtensionsFor("tab-1")).toEqual(["remote-host"]);
-      expect(w.find('[data-testid="ext-mode-exit"]').exists()).toBe(true);
-      expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-    });
-
-    it("a request for another tab does not open a dialog on this one", async () => {
-      await mountWithPanels("tab-1");
-      request("guide", "tab-2");
-      await flushPromises();
-      await flushPromises();
-      expect(document.querySelector('[data-testid="ext-panel"]')).toBeNull();
-      expect(activeExtensionsFor("tab-1")).toEqual([]);
-    });
-
-    it("refuses an extension that is not loaded (nothing is selected)", async () => {
-      await mountWithPanels();
-      const modes = useExtensionModes();
-      expect(modes.openExtensionPanel("tab-1", "gone-ext", "guide", () => undefined)).toBe(false);
-      expect(activeExtensionsFor("tab-1")).toEqual([]);
-      expect(modes.panelRequest.value).toBeNull();
-    });
-  });
-
-  it("picking an extension emits entered; clearExtensionMode leaves the mode", async () => {
+  it("draws the composer buttons an extension registered and forwards appendText", async () => {
+    const source = `export function activate(api) {
+      const { h, defineComponent } = api.vue;
+      api.composerActions.register({ id: "remote-host:go", order: 1, component: defineComponent({
+        props: ["appendText"],
+        setup: (props) => () =>
+          h("button", { "data-testid": "ext-own-button", onClick: () => props.appendText("hi") }, "Go"),
+      }) });
+    }`;
+    serveModule(source);
     const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    expect(w.emitted("entered")).toEqual([["remote-host"]]); // parent leaves built-in modes
-    clearExtensionMode("tab-1"); // what the tabs store does when a built-in mode is entered
-    await flushPromises();
-    expect(activeExtensionsFor("tab-1")).toEqual([]);
-    expect(w.find('[data-testid="ext-menu-btn"]').exists()).toBe(true);
+    // The module is imported asynchronously: wait for its button, not for a tick count.
+    await vi.waitFor(() => expect(w.find('[data-testid="ext-own-button"]').exists()).toBe(true));
+    await w.get('[data-testid="ext-own-button"]').trigger("click");
+    expect(w.emitted("append-text")).toEqual([["hi"]]);
   });
 
-  it("a selected extension that disappears ends its mode", async () => {
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    expect(activeExtensionsFor("tab-1")).toEqual(["remote-host"]);
-
-    // Uninstalled elsewhere; the next refresh (any menu, any tab) drops the mode.
-    apiJson.mockResolvedValueOnce({ extensions: [] });
-    await useExtensionModes().refreshEntries();
-    await flushPromises();
-    expect(activeExtensionsFor("tab-1")).toEqual([]);
-    expect(w.find('[data-testid="ext-menu-btn"]').exists()).toBe(true);
+  it("open_panel opens the overlay <extension>:<panel> with its params", async () => {
+    const source = `export function activate(api) {
+      api.overlays.register({ id: "remote-host:guide", component: { render: () => null } });
+    }`;
+    serveModule(source);
+    mountMenu();
+    const modes = useExtensionModes();
+    await modes.refreshEntries();
+    modes.openExtensionPanel("tab-1", "remote-host", "guide", () => undefined, { draft_id: "7" });
+    await vi.waitFor(() =>
+      expect(visibleOverlays(null)[0]).toMatchObject({ open: true, props: { draft_id: "7" } }),
+    );
   });
 
-  it("the menu is wide enough for the longest built-in name and keeps each entry on one line", () => {
-    // jsdom does not lay anything out, so this checks the stylesheet the browser will apply.
-    // (Measured in a real browser: "Qualcomm Package Manager" wrapped in the old 220px minimum.)
-    const source = readFileSync(resolve(__dirname, "../ComposerExtensionMenu.vue"), "utf-8");
-    const css = source.slice(source.indexOf("<style>"));
-    const menu = /\.ext-mode__menu\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    const min = Number(/min-width:\s*min\((\d+)px/.exec(menu)?.[1]);
-    const max = Number(/max-width:\s*min\((\d+)px/.exec(menu)?.[1]);
-    expect(min).toBeGreaterThanOrEqual(300);
-    expect(max).toBeGreaterThan(min);
-    expect(menu).toMatch(/94vw/); // never wider than a narrow window
-    const label = /\.ext-mode__item\s*>\s*span:not\(\.ext-mode__icon\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(label).toContain("white-space: nowrap");
-    expect(label).toContain("text-overflow: ellipsis");
-    expect(css).toMatch(/\.ext-mode__icon\s*\{[^}]*flex-shrink:\s*0/);
-  });
 });

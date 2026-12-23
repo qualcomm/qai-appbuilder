@@ -4,86 +4,65 @@
 // ---------------------------------------------------------------------
 
 /**
- * Extension front-end modules (design doc route A).
+ * Extension front-end modules.
  *
- * An extension may ship an ES module (`ui.module` in its manifest). The host
- * imports it at run time (`import(url)`), calls its `activate(api)` ONCE and
- * hands it `api` -- the extension's whole view of the host:
+ * An extension may ship `frontend/index.js`. The host imports it at run time and calls its
+ * synchronous `activate(api)` once. `api` is a SUBSET of ModelBuilder's `ExtensionApi`
+ * (`frontend/src/extension-sdk/types.ts` there is the standard), so one module runs on both:
  *
- *   api.name              the extension's name
- *   api.locale            the active UI locale (`en`, `zh-CN`, or `zh-TW`)
- *   api.vue               the HOST's Vue (h, ref, computed, ...). The module must NOT
- *                         `import "vue"`: a bare specifier does not resolve in the
- *                         browser, and a second Vue copy would break reactivity.
- *                         Use render functions (no template compiler).
- *   api.fetch(path, init) fetch `/api/ext/<name>/<path>` (the extension's own HTTP
- *                         routes) with the session + CSRF handled by the host
- *   api.upload(path, file) POST raw ZIP bytes to an extension route
- *   api.mcpStatus()       read the global MCP status
- *   api.setMcpEnabled(on) update the global MCP enabled switch
- *   api.settings.get()    the user's non-secret settings (`GET .../settings`)
- *   api.components.SettingsForm
- *                         the host's settings form for THIS extension's `settings[]`
- *                         (same look and rules as Settings > Extensions). Put it in a panel
- *                         with `h(api.components.SettingsForm, props, { actions })`; the
- *                         `actions` slot holds the extension's own buttons.
- *   api.panel(spec)       register a panel (`{id?, title, component}`): one button under
- *                         the input box and one dialog per panel. `id` defaults to
- *                         `default`; registering the same `id` again replaces it.
- *   api.toast.success|error(text)
- *   api.sendPrompt(text)  send `text` as the user's next chat message
- *   api.closePanel()      close the extension's panel dialog (it stays open after
- *                         `sendPrompt` unless the panel closes it)
- *   api.onDispose(fn)     run `fn` when the extension is unloaded / reloaded
+ *   api.name, api.host_name ("x_appbuilder")
+ *   api.vue                      the HOST's Vue (render functions; never `import "vue"`)
+ *   api.i18n                     { locale (ref), merge(messages), t(key, named) };
+ *                                keys live under `ext.<snake_name>.`
+ *   api.http                     { json(path, init), upload(path, form, onProgress),
+ *                                  postForm(path, form, init) }; `path` is a full `/api/...`
+ *   api.composer                 { fillPrompt(text), submit(text) }
+ *   api.overlays                 { register({id, component, when, onAppMounted}), open(id, props) };
+ *                                the component gets `open`, `shell` + props, emits `close`
+ *   api.composerActions          { register({id, order, component, when}) }
+ *   api.settingsSections         { register({id, titleKey, order, icon, component}) }
+ *   api.components.useToast
  *
- * Trust: this is the extension's JavaScript running in the app's own page, with
- * the user's session -- the same trust level as its Python code (design doc §8),
- * not a sandbox. The install dialog says so.
+ * Every other MB member is `undefined`. `register*` / `i18n.merge` are only legal while
+ * `activate()` runs; ids start with `<name>:`. A panel the host opens itself (slash
+ * command `open_panel`, tool `opens_panel`) is the overlay `<name>:<panel id>`.
  *
- * Reload: the browser cannot unload an ES module. A reload loads the new
- * version under a new `?v=` URL, runs the old version's `onDispose` callbacks
- * and drops its registrations; the old code stays in memory until the page is
- * reloaded (only visible while developing an extension).
+ * Trust: this is the extension's JavaScript running in the app's own page, with the
+ * user's session -- the same trust level as its Python code, not a sandbox.
+ *
+ * Reload: the browser cannot unload an ES module. A reload loads the new version under a
+ * new `?v=` URL and withdraws the old registrations; components clean up in `onUnmounted`.
  */
 import * as Vue from "vue";
-import { markRaw, reactive, type Component } from "vue";
+import { computed, markRaw, reactive, readonly, type Component } from "vue";
 
-import { apiBytes, apiJson } from "@/api/http";
-import ExtensionSettingsForm from "@/components/settings/ExtensionSettingsForm.vue";
+import { apiJson, apiUpload, type ApiMethod, type ApiRequestOptions } from "@/api/http";
+import { enqueueChatFill, enqueueChatSubmit } from "@/composables/chat/usePendingChatSubmit";
+import {
+  __resetExtensionRegistryForTests,
+  contribute,
+  hasRegistration,
+  openOverlay,
+  removeOwner,
+  type ComposerActionEntry,
+  type OverlayEntry,
+  type SettingsSectionEntry,
+} from "@/composables/extensionRegistry";
 import { resolveLocalizedText, type LocalizedText } from "@/composables/extensionText";
 import { useToast } from "@/composables/useToast";
+import { getAppI18nGlobal } from "@/locales";
 import { useUiStore } from "@/stores/ui";
-
 
 export { resolveLocalizedText, type LocalizedText };
 
-/** The id of a panel registered without one. */
-export const DEFAULT_PANEL_ID = "default";
-/** At most this many panels per extension (one button each under the input box). */
-export const MAX_PANELS = 8;
+export const HOST_NAME = "x_appbuilder";
 
-const PANEL_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const LOCALES = ["en", "zh-CN", "zh-TW"];
+const APP_PATH = /^\/(?![\\/])/;
 
-export interface ExtensionPanelSpec {
-  /** Identifies the panel inside the extension (`a-z`, digits, `_`, `-`; default `default`). */
-  id?: string;
-  /** Shown in the panel header and on the composer button. */
-  title: LocalizedText;
-  /** A component built with the host Vue's render functions. */
-  component: Component;
-}
-
-/** A registered panel: the spec with its id resolved. */
-export interface ExtensionPanel extends ExtensionPanelSpec {
-  id: string;
-}
-
-interface Loaded {
-  version: string; // the module URL (carries ?v=)
-  /** In registration order (a Map keeps it; replacing an id keeps its place). */
-  panels: Map<string, ExtensionPanel>;
-  dispose: (() => void)[];
-}
+/** url of each running module, by extension name. */
+const loaded = reactive(new Map<string, string>());
+const errors = reactive(new Map<string, string>());
 
 /** Everything the host gives an extension to build components with. */
 const HOST_VUE = Object.freeze({
@@ -105,165 +84,296 @@ const HOST_VUE = Object.freeze({
   withKeys: Vue.withKeys,
 });
 
-function isLocalizedText(value: unknown): value is LocalizedText {
-  if (typeof value === "string") return value.trim() !== "";
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    Object.values(value).some((v) => typeof v === "string" && v.trim() !== "")
-  );
+export type ExtensionRegistrationErrorCode = "duplicate" | "prefix" | "phase";
+
+class ExtensionRegistrationError extends Error {
+  constructor(
+    readonly code: ExtensionRegistrationErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ExtensionRegistrationError";
+  }
 }
 
-const loaded = reactive(new Map<string, Loaded>());
-const errors = reactive(new Map<string, string>());
-let sendPromptHandler: ((text: string) => void) | null = null;
-let closePanelHandler: (() => void) | null = null;
-
-/** The composer registers how to send an extension-originated prompt. */
-export function setExtensionPromptSender(fn: ((text: string) => void) | null): void {
-  sendPromptHandler = fn;
+function appPath(path: unknown): string {
+  if (typeof path !== "string" || !APP_PATH.test(path)) {
+    throw new TypeError(`http: path must start with a single "/" (got ${JSON.stringify(path)})`);
+  }
+  return path;
 }
 
-/** The composer registers how to close the open extension panel. */
-export function setExtensionPanelCloser(fn: (() => void) | null): void {
-  closePanelHandler = fn;
+interface HttpInit {
+  method?: string;
+  body?: unknown;
+  headers?: ApiRequestOptions["headers"];
+  signal?: AbortSignal;
 }
 
-/**
- * The host settings form, bound to ONE extension: an extension gets the form for its own
- * `settings[]` and cannot point it at another extension (a passed `extension` is ignored).
- * Props, slots and events are those of `ExtensionSettingsForm`; `ref` gives `reload()`,
- * `save()` and `dirty`.
- */
-function boundSettingsForm(name: string) {
-  return Vue.markRaw(
-    Vue.defineComponent({
-      name: "ExtensionSettingsFormBound",
-      inheritAttrs: false,
-      setup(_props, { attrs, slots, expose }) {
-        const inner = Vue.ref<InstanceType<typeof ExtensionSettingsForm> | null>(null);
-        expose({
-          reload: () => inner.value?.reload(),
-          save: () => inner.value?.save() ?? Promise.resolve(false),
-          get dirty() {
-            return inner.value?.dirty ?? false;
-          },
-        });
-        return () =>
-          Vue.h(ExtensionSettingsForm, { ...attrs, extension: name, ref: inner }, slots);
-      },
-    }),
-  );
+function requestOptions(init: HttpInit): ApiRequestOptions {
+  return {
+    ...(init.headers ? { headers: init.headers } : {}),
+    ...(init.signal ? { signal: init.signal } : {}),
+  };
 }
 
-function buildApi(name: string, entry: Loaded) {
-  const toast = useToast();
-  const settingsForm = boundSettingsForm(name);
-  const base = `/api/ext/${encodeURIComponent(name)}/`;
-  return Object.freeze({
-    name,
-    get locale() {
-      return useUiStore().locale;
-    },
-    vue: HOST_VUE,
-    async fetch(path: string, init: { method?: string; body?: unknown } = {}): Promise<unknown> {
-      const clean = path.replace(/^\/+/, "");
-      if (clean.split("/").includes("..")) throw new Error("path must stay inside the extension");
-      const method = (init.method ?? "GET").toUpperCase() as
-        | "GET"
-        | "POST"
-        | "PUT"
-        | "PATCH"
-        | "DELETE";
-      return apiJson(method, base + clean, init.body);
-    },
-    async upload(path: string, file: Blob): Promise<unknown> {
-      const clean = path.replace(/^\/+/, "");
-      if (clean.split("/").includes("..")) throw new Error("path must stay inside the extension");
-      return apiBytes(base + clean, file);
-    },
-    mcpStatus: (): Promise<unknown> => apiJson("GET", "/api/chat/mcp/servers"),
-    setMcpEnabled: (enabled: boolean): Promise<unknown> =>
-      apiJson("PATCH", "/api/chat/mcp/enabled", { enabled }),
-    settings: Object.freeze({
-      get: async (): Promise<Record<string, unknown>> => {
-        const r = await apiJson<{ settings: { key: string; type: string; value?: unknown }[] }>(
-          "GET",
-          `/api/extensions/${encodeURIComponent(name)}/settings`,
-        );
-        return Object.fromEntries(
-          r.settings.filter((s) => s.type !== "secret").map((s) => [s.key, s.value ?? null]),
-        );
-      },
-    }),
-    /** Host components an extension can put in its panels (built with `api.vue.h`). */
-    components: Object.freeze({ SettingsForm: settingsForm }),
-    panel(spec: ExtensionPanelSpec): void {
-      if (!spec || !isLocalizedText(spec.title) || !spec.component) {
-        throw new Error("panel({ title, component }) needs a title and a component");
-      }
-      const id = spec.id ?? DEFAULT_PANEL_ID;
-      if (typeof id !== "string" || !PANEL_ID_RE.test(id)) {
-        throw new Error("panel id must be lowercase letters, digits, '_' or '-' (max 32)");
-      }
-      if (!entry.panels.has(id) && entry.panels.size >= MAX_PANELS) {
-        throw new Error(`an extension can register at most ${MAX_PANELS} panels`);
-      }
-      entry.panels.set(id, { id, title: spec.title, component: markRaw(spec.component) });
-    },
-    toast: Object.freeze({
-      success: (text: string) => toast.success(String(text)),
-      error: (text: string) => toast.error(String(text)),
-    }),
-    sendPrompt(text: string): void {
-      if (typeof text === "string" && text.trim() !== "" && sendPromptHandler !== null) {
-        sendPromptHandler(text);
-      }
-    },
-    closePanel(): void {
-      closePanelHandler?.();
-    },
-    onDispose(fn: () => void): void {
-      if (typeof fn === "function") entry.dispose.push(fn);
-    },
-  });
+const HTTP = Object.freeze({
+  async json(path: string, init: HttpInit = {}): Promise<unknown> {
+    const { body } = init;
+    if (body !== undefined && body !== null && typeof body !== "string") {
+      throw new TypeError("http.json: body must be a JSON string (use http.upload for FormData)");
+    }
+    return apiJson(
+      (init.method ?? "GET").toUpperCase() as ApiMethod,
+      appPath(path),
+      body ? (JSON.parse(body) as unknown) : undefined,
+      requestOptions(init),
+    );
+  },
+  /** appbuilder has no byte-level progress: `onProgress` is called once, on completion. */
+  async upload(
+    path: string,
+    form: FormData,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<unknown> {
+    const result = await apiUpload(appPath(path), form);
+    if (onProgress) {
+      let total = 0;
+      for (const value of form.values()) if (value instanceof Blob) total += value.size;
+      onProgress(total, total);
+    }
+    return result;
+  },
+  async postForm(path: string, form: FormData, init: HttpInit = {}): Promise<unknown> {
+    return apiUpload(appPath(path), form, requestOptions(init));
+  },
+});
+
+const COMPOSER = Object.freeze({
+  fillPrompt(text: string): void {
+    if (typeof text !== "string") throw new TypeError("composer.fillPrompt: text must be a string");
+    enqueueChatFill(text);
+  },
+  submit(text: string, opts?: { files?: readonly File[] }): void {
+    if (typeof text !== "string") throw new TypeError("composer.submit: text must be a string");
+    if (opts?.files?.length) throw new TypeError("composer.submit: files are not supported here");
+    enqueueChatSubmit(text);
+  },
+});
+
+/** `{a: {b: "x"}}` or `{"a.b": "x"}` -> `a.b`; only string leaves. */
+function flatten(value: unknown, path: string, into: Map<string, string>): void {
+  if (typeof value === "string") {
+    into.set(path, value);
+    return;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError(`i18n message "${path}" must be a string`);
+  }
+  for (const [key, child] of Object.entries(value)) {
+    flatten(child, path === "" ? key : `${path}.${key}`, into);
+  }
 }
 
-/** Drop an extension's registrations and run its dispose callbacks. */
-export function unloadExtensionFrontend(name: string): void {
-  const entry = loaded.get(name);
-  loaded.delete(name);
-  errors.delete(name);
-  for (const fn of entry?.dispose ?? []) {
-    try {
-      fn();
-    } catch (err) {
-      console.warn('[extension %s] dispose failed', name, err);
+function unflatten(flat: Map<string, string>): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  for (const [key, text] of flat) {
+    const segments = key.split(".");
+    if (segments.some((s) => s === "" || s === "__proto__")) {
+      throw new TypeError(`malformed i18n key "${key}"`);
+    }
+    const last = segments.pop() as string;
+    let node = root;
+    for (const segment of segments) node = (node[segment] ??= {}) as Record<string, unknown>;
+    node[last] = text;
+  }
+  return root;
+}
+
+/** `activate()` accepts either one component or `{classic, terminal}` (MB); we are "classic". */
+function classicOf(component: unknown): Component | null {
+  if (component === null || (typeof component !== "object" && typeof component !== "function")) {
+    return null;
+  }
+  const shells = component as { classic?: Component; terminal?: Component };
+  if ("classic" in shells || "terminal" in shells) {
+    return shells.classic ? markRaw(shells.classic as object) : null;
+  }
+  return markRaw(component as object);
+}
+
+/** The api of one load; registrations are held back until `commit()`. */
+function buildApi(name: string) {
+  const idPrefix = `${name}:`;
+  const keyPrefix = `ext.${name.replaceAll("-", "_")}.`;
+  const overlays: OverlayEntry[] = [];
+  const composerActions: ComposerActionEntry[] = [];
+  const settingsSections: SettingsSectionEntry[] = [];
+  const messages: [string, Record<string, unknown>][] = [];
+  const ids = new Set<string>();
+  let registering = true;
+
+  function assertRegistering(): void {
+    if (!registering) {
+      throw new ExtensionRegistrationError("phase", `${name}: register only during activate()`);
     }
   }
+
+  function admit(spec: { id?: unknown; component?: unknown; when?: unknown }): {
+    id: string;
+    component: Component;
+  } {
+    assertRegistering();
+    const { id } = spec;
+    if (typeof id !== "string" || !id.startsWith(idPrefix) || id.length === idPrefix.length) {
+      throw new ExtensionRegistrationError("prefix", `${name}: id must start with "${idPrefix}"`);
+    }
+    if (ids.has(id) || hasRegistration(id)) {
+      throw new ExtensionRegistrationError("duplicate", `${name}: "${id}" is already registered`);
+    }
+    const component = classicOf(spec.component);
+    if (component === null) throw new TypeError(`${name}: "${id}" needs a component`);
+    if (spec.when !== undefined && typeof spec.when !== "function") {
+      throw new TypeError(`${name}: "${id}" when must be a function`);
+    }
+    ids.add(id);
+    return { id, component };
+  }
+
+  function order(id: string, value: unknown): number {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new TypeError(`${name}: "${id}" order must be a finite number`);
+    }
+    return value;
+  }
+
+  const api = Object.freeze({
+    name,
+    host_name: HOST_NAME,
+    vue: HOST_VUE,
+    http: HTTP,
+    composer: COMPOSER,
+    i18n: Object.freeze({
+      // Lazy store access: the store is installed after this module loads.
+      locale: readonly(computed(() => useUiStore().locale)),
+      t(key: string, named?: Record<string, unknown>): string {
+        const target = getAppI18nGlobal();
+        if (target === null) return key;
+        return named === undefined ? target.t(key) : target.t(key, { ...named });
+      },
+      merge(byLocale: Record<string, unknown>): void {
+        assertRegistering();
+        for (const [locale, tree] of Object.entries(byLocale)) {
+          if (!LOCALES.includes(locale)) throw new TypeError(`${name}: unsupported locale "${locale}"`);
+          const flat = new Map<string, string>();
+          flatten(tree, "", flat);
+          for (const key of flat.keys()) {
+            if (!key.startsWith(keyPrefix) || key.length === keyPrefix.length) {
+              throw new ExtensionRegistrationError(
+                "prefix",
+                `${name}: i18n key "${key}" must start with "${keyPrefix}"`,
+              );
+            }
+          }
+          messages.push([locale, unflatten(flat)]);
+        }
+      },
+    }),
+    overlays: Object.freeze({
+      register(spec: Omit<OverlayEntry, "owner">): void {
+        const { id, component } = admit(spec);
+        overlays.push({
+          id,
+          component,
+          owner: name,
+          when: spec.when,
+          onAppMounted: spec.onAppMounted,
+        });
+      },
+      open(id: string, props?: Record<string, unknown>): void {
+        openOverlay(id, props);
+      },
+    }),
+    composerActions: Object.freeze({
+      register(spec: Omit<ComposerActionEntry, "owner">): void {
+        const { id, component } = admit(spec);
+        composerActions.push({
+          id,
+          component,
+          owner: name,
+          order: order(id, spec.order),
+          when: spec.when,
+        });
+      },
+    }),
+    settingsSections: Object.freeze({
+      register(spec: Omit<SettingsSectionEntry, "owner">): void {
+        const { id, component } = admit(spec);
+        const { titleKey } = spec;
+        if (typeof titleKey !== "string" || !titleKey.startsWith(keyPrefix)) {
+          throw new ExtensionRegistrationError(
+            "prefix",
+            `${name}: titleKey must start with "${keyPrefix}"`,
+          );
+        }
+        settingsSections.push({
+          id,
+          component,
+          titleKey,
+          owner: name,
+          order: order(id, spec.order),
+          ...(spec.icon ? { icon: spec.icon } : {}),
+        });
+      },
+    }),
+    components: Object.freeze({ useToast }),
+  });
+
+  return {
+    api,
+    close(): void {
+      registering = false;
+    },
+    commit(): void {
+      const target = getAppI18nGlobal();
+      for (const [locale, tree] of messages) target?.mergeLocaleMessage(locale, tree);
+      contribute({ overlays, composerActions, settingsSections });
+    },
+  };
+}
+
+/** Withdraw an extension's registrations. */
+export function unloadExtensionFrontend(name: string): void {
+  loaded.delete(name);
+  errors.delete(name);
+  removeOwner(name);
 }
 
 /** Load (or reload, when `url` changed) one extension's front-end module. */
 export async function loadExtensionFrontend(name: string, url: string): Promise<void> {
-  const current = loaded.get(name);
-  if (current?.version === url) return; // already running exactly this version
-  if (current) unloadExtensionFrontend(name);
-  const entry: Loaded = { version: url, panels: new Map(), dispose: [] };
+  if (loaded.get(name) === url) return; // already running exactly this version
+  if (loaded.has(name)) unloadExtensionFrontend(name);
   try {
     // A runtime URL the bundler must not (and cannot) resolve.
     const mod = (await import(/* @vite-ignore */ url)) as { activate?: (api: unknown) => unknown };
     if (typeof mod.activate !== "function") throw new Error("the module has no activate() export");
-    await mod.activate(buildApi(name, entry));
-    loaded.set(name, entry);
+    // A concurrent sync may have loaded it while the import was in flight.
+    if (loaded.has(name)) return;
+    const host = buildApi(name);
+    let returned: unknown;
+    try {
+      returned = mod.activate(host.api);
+    } finally {
+      host.close();
+    }
+    if (returned !== null && typeof (returned as PromiseLike<unknown>)?.then === "function") {
+      (returned as PromiseLike<unknown>).then(undefined, () => {});
+      throw new Error("activate() must be synchronous");
+    }
+    host.commit();
+    loaded.set(name, url);
     errors.delete(name);
   } catch (err) {
-    for (const fn of entry.dispose) {
-      try {
-        fn();
-      } catch {
-        /* the module failed anyway */
-      }
-    }
     errors.set(name, err instanceof Error ? err.message : String(err));
   }
 }
@@ -284,11 +394,6 @@ export async function syncExtensionFrontends(
 
 export function useExtensionFrontend() {
   return {
-    /** Every panel an extension registered, in order (`[]` when none / it failed). */
-    panelsOf: (name: string): ExtensionPanel[] => [...(loaded.get(name)?.panels.values() ?? [])],
-    /** One panel by id (`null` when absent). */
-    panelOf: (name: string, id: string = DEFAULT_PANEL_ID): ExtensionPanel | null =>
-      loaded.get(name)?.panels.get(id) ?? null,
     errorOf: (name: string): string => errors.get(name) ?? "",
     isLoaded: (name: string): boolean => loaded.has(name),
   };
@@ -296,9 +401,7 @@ export function useExtensionFrontend() {
 
 /** Test helper. */
 export function __resetExtensionFrontendForTests(): void {
-  for (const name of [...loaded.keys()]) unloadExtensionFrontend(name);
   loaded.clear();
   errors.clear();
-  sendPromptHandler = null;
-  closePanelHandler = null;
+  __resetExtensionRegistryForTests();
 }

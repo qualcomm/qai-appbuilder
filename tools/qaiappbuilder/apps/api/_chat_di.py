@@ -701,6 +701,23 @@ def _build_lazy_hook_engine(container: Container) -> Any:
     return LazyReloadHookEngine(lambda: _load_chat_hooks(container))
 
 
+def _conversation_delete_hook(container: Any, scheduler: Any) -> Callable[[Any], Any]:
+    """Run before a conversation row is deleted: scheduled tasks, then extensions."""
+
+    async def _hook(cid: Any) -> None:
+        if scheduler is not None:
+            try:
+                await scheduler.remove_by_conversation(cid.value)
+            except Exception:  # noqa: BLE001 - the next step must still run
+                _log.warning("chat.conversation_delete_tasks_failed", exc_info=True)
+        manager = getattr(container, "user_extensions", None)
+        host = getattr(manager, "host", None)
+        if host is not None:
+            await host.close_conversation(cid.value, reason="deleted")
+
+    return _hook
+
+
 def _extension_prompt_addenda(container: Container) -> Callable[[frozenset[str]], Any]:
     """Late-bound provider of user-extension prompt fragments (see
     ``_user_extensions_di.prompt_addenda_for``)."""
@@ -2970,16 +2987,9 @@ def build_chat_services(container: Container) -> ChatServices:
             events=events,
             # Cascade: stop + delete the conversation's scheduled tasks BEFORE
             # the conversation row is removed, so no task keeps firing against a
-            # gone conversation. ``None`` when the scheduling feature is dark.
-            on_delete=(
-                (
-                    lambda cid, _s=scheduling_scheduler: _s.remove_by_conversation(
-                        cid.value
-                    )
-                )
-                if scheduling_scheduler is not None
-                else None
-            ),
+            # gone conversation. Then user extensions' ``on_conversation_close``
+            # (MB hook, reason "deleted"). Each step is best-effort.
+            on_delete=_conversation_delete_hook(container, scheduling_scheduler),
         ),
         context_decision_use_case=GetContextDecisionUseCase(
             conversations=conversations,

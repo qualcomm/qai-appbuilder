@@ -35,6 +35,11 @@ export interface ExtensionStatus {
   prompts: Record<string, number>;
   /** App-wide names of the extension's running MCP servers. */
   mcp_servers: string[];
+  /** URL prefixes of the HTTP routers the extension registered. */
+  routes?: string[];
+  /** `false` while the extension reports itself unavailable. */
+  available?: boolean;
+  unavailable_detail?: string;
   /** Ships with the app (factory/extensions): can be disabled, not uninstalled. */
   builtin?: boolean;
 }
@@ -45,18 +50,23 @@ export interface ExtensionListResponse {
   extensions: ExtensionStatus[];
 }
 
-export type SettingType = "text" | "secret" | "bool" | "number" | "select";
+export type SettingType = "string" | "secret" | "boolean" | "number" | "select";
+
+export interface ExtensionSettingOption {
+  value: string;
+  label: string;
+  labels?: Record<string, string>;
+}
 
 export interface ExtensionSetting {
   key: string;
   type: SettingType;
   label: string;
-  description: string;
   /** One text per UI locale, when the manifest gave them (else absent). */
   labels?: Record<string, string>;
-  descriptions?: Record<string, string>;
+  placeholder?: string;
   required: boolean;
-  options?: string[];
+  options?: ExtensionSettingOption[];
   min?: number | null;
   max?: number | null;
   default?: unknown;

@@ -33,6 +33,7 @@ import {
 import { ApiError } from "@/api/errors";
 import ChannelInfoDialog from "@/components/channels/ChannelInfoDialog.vue";
 import ExtensionSettingsForm from "@/components/settings/ExtensionSettingsForm.vue";
+import { settingsSectionsOf } from "@/composables/extensionRegistry";
 import { renderMarkdown } from "@/composables/markdown";
 import { useExtensionModes } from "@/composables/useExtensionModes";
 import { useToast } from "@/composables/useToast";
@@ -235,6 +236,9 @@ async function onSettingsSaved(): Promise<void> {
   if (name) toast.success(t("extensions.toast.settingsSaved", { name }));
   await refresh(); // MCP servers may have started / stopped
 }
+
+/** Settings sections the extension's front end registered (`api.settingsSections`). */
+const sections = computed(() => (configuring.value ? settingsSectionsOf(configuring.value) : []));
 
 function onSettingsError(message: string): void {
   toast.error(message);
@@ -645,6 +649,14 @@ onMounted(refresh);
             @cancel="configuring = null"
             @error="onSettingsError"
           />
+          <section
+            v-for="s in sections"
+            :key="s.id"
+            :data-testid="`ext-settings-section-${s.id}`"
+          >
+            <h4>{{ t(s.titleKey) }}</h4>
+            <component :is="s.component" />
+          </section>
         </div>
       </div>
       <!-- Uninstall -->

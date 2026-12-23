@@ -40,6 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
 from .manifest import MANIFEST_FILENAME, ExtensionManifest, ManifestError, load_manifest
+from .package_check import PackageError, check_package
 
 __all__ = [
     "MAX_FILES",
@@ -90,11 +91,17 @@ class StagedExtension:
             "name": m.name,
             "version": m.version,
             "description": m.description,
-            "runs_code": m.entry is not None,
-            # Route A: JavaScript that runs inside the app's own page (same
-            # origin, same session), a stronger grant than backend code alone.
-            "runs_frontend_code": m.ui is not None and m.ui.module is not None,
-            "tools": [{"name": t.name, "group": t.group} for t in m.tools],
+            "descriptions": dict(m.descriptions),
+            "display_name": dict(m.display_name),
+            "runs_code": m.python_package is not None,
+            # JavaScript that runs inside the app's own page (same origin, same
+            # session), a stronger grant than backend code alone.
+            "runs_frontend_code": m.frontend is not None,
+            "requires_python": list(m.requires_python),
+            "tools": [
+                {"name": t.name, "group": t.group, "result_category": t.result_category}
+                for t in m.tools
+            ],
             "skills": list(self.skills),
             "prompts": [p.when for p in m.prompts],
             "settings": [{"key": s.key, "type": s.type, "label": s.label} for s in m.settings],
@@ -268,8 +275,12 @@ class ExtensionInstaller:
             manifest = load_manifest(ext_dir)
         except ManifestError as exc:
             raise InstallError("extensions.invalid_manifest", str(exc)) from None
+        try:
+            check_package(manifest)
+        except PackageError as exc:
+            raise InstallError("extensions.invalid_package", str(exc)) from None
         warnings: list[str] = []
-        skills_dir = ext_dir / manifest.skills.dir
+        skills_dir = ext_dir / manifest.skills_dir
         skills = tuple(
             sorted(
                 p.name
@@ -277,8 +288,9 @@ class ExtensionInstaller:
                 if (p / "SKILL.md").is_file()
             )
         )
-        if manifest.entry is not None and not (ext_dir / manifest.entry).exists():
-            warnings.append(f"entry {manifest.entry!r} does not exist; loading will fail")
+        for decl in manifest.skills:
+            if decl.skill_id not in skills:
+                warnings.append(f"skills[]: {decl.dir!r} has no SKILL.md")
         installed = self._root / manifest.name
         installed_version: str | None = None
         installed_valid = True
@@ -386,9 +398,7 @@ def _write_entries(entries: Iterable[tuple[str, IO[bytes]]], dest: Path) -> tupl
             while chunk := content.read(1 << 16):
                 total += len(chunk)
                 if total > MAX_TOTAL_BYTES:
-                    raise InstallError(
-                        "extensions.too_large", f"more than {MAX_TOTAL_BYTES} bytes"
-                    )
+                    raise InstallError("extensions.too_large", f"more than {MAX_TOTAL_BYTES} bytes")
                 out.write(chunk)
     return files, total
 

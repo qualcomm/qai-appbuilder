@@ -352,8 +352,13 @@ def create_app(
     app.include_router(build_gallery_submit_router(container=container))
     app.include_router(build_remote_deploy_router(container=container))
     app.include_router(build_extensions_router(container=container))
-    # Routes contributed by user extensions: /api/ext/<extension>/<path>.
+    # User extensions' front-end files (/api/ext/<name>/_ui/...) + the /api/ext 404.
     app.include_router(build_extension_routes_router(container=container))
+    # Routers user extensions registered (ctx.register_router), inserted before
+    # the catch-all above and therefore before the SPA catch-all below.
+    from ._user_extensions_di import bind_user_extension_routes
+
+    bind_user_extension_routes(app, container)
 
     # Chat image files + SPA static bundle (PR-074). Both must register
     # AFTER all API/WS routers so FastAPI matches /api/*, /openapi.json,

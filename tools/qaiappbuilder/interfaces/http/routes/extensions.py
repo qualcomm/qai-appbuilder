@@ -14,6 +14,10 @@
   directory; ``purge_data`` also deletes its data directory, secrets, settings
 * ``GET  /api/extensions/{name}/settings`` -- the settings card (secret values
   are never returned, only ``is_set``)
+* ``GET  /api/extensions/{name}/config`` / ``PUT`` ``{"values": {...}}`` -- MB's
+  ``settings_schema`` endpoint, same paths and shapes as ModelBuilder:
+  ``{"values": {...}, "secrets_set": {...}}``; a bad value -> ``422
+  extension_config_invalid`` (MB's code; ``details.field_errors`` added)
 * ``POST /api/extensions/install/upload`` -- multipart ``file`` (a .zip):
   unpack + validate, return the capability summary with a ``token``. Runs
   no extension code.
@@ -56,6 +60,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, File, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -70,10 +75,10 @@ from qai.platform.logging import get_logger
 from qai.platform.user_extensions import (
     ActionValidationError,
     BuiltinExtensionError,
+    ConfigValidationError,
     ExtensionStatus,
     InstallError,
     ManifestError,
-    SettingsValidationError,
     UnknownExtensionError,
     run_action,
 )
@@ -90,6 +95,13 @@ __all__ = ["build_router", "status_to_wire"]
 
 class SettingsUpdate(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
+
+
+class ConfigUpdate(BaseModel):
+    """MB ``ExtensionConfigRequest`` (``extra=forbid``)."""
+
+    model_config = {"extra": "forbid"}
+    values: dict[str, Any]
 
 
 class FolderInstall(BaseModel):
@@ -126,6 +138,9 @@ def status_to_wire(status: ExtensionStatus) -> dict[str, Any]:
         "warnings": list(status.warnings),
         "prompts": dict(status.prompts),
         "mcp_servers": list(status.mcp_servers),
+        "routes": list(status.routes),
+        "available": status.available,
+        "unavailable_detail": status.unavailable_detail,
         "builtin": status.builtin,
     }
 
@@ -175,7 +190,7 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             ) from None
         except ManifestError as exc:
             raise ValidationError("extensions.invalid_manifest", str(exc)) from None
-        except SettingsValidationError as exc:
+        except ConfigValidationError as exc:
             raise ValidationError(
                 "extensions.invalid_settings",
                 "some settings are invalid",
@@ -293,6 +308,39 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             "settings": await _run(name, manager.settings, name),
             "actions": await _run(name, manager.settings_actions, name),
         }
+
+    @router.get("/{name}/config")
+    async def get_config(name: str) -> dict[str, Any]:
+        manager = _manager()
+        result: dict[str, Any] = await _run(name, manager.config, name)
+        return result
+
+    @router.put("/{name}/config", response_model=None)
+    async def put_config(name: str, body: ConfigUpdate) -> dict[str, Any] | JSONResponse:
+        manager = _manager()
+        try:
+            result: dict[str, Any] = await _run_raw(name, manager.put_config, name, body.values)
+        except ConfigValidationError as exc:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "type": "ExtensionError",
+                    "code": "extension_config_invalid",
+                    "message": str(exc),
+                    "details": {"field_errors": {k: [v] for k, v in exc.errors.items()}},
+                },
+            )
+        await manager.sync_runtime()
+        return result
+
+    async def _run_raw(name: str, fn: Any, *args: Any) -> Any:
+        """Like ``_run`` but lets :class:`ConfigValidationError` through (MB's 422)."""
+        try:
+            return await run_in_threadpool(fn, *args)
+        except UnknownExtensionError:
+            raise NotFoundError("extensions.not_found", "extension", name) from None
+        except ManifestError as exc:
+            raise ValidationError("extensions.invalid_manifest", str(exc)) from None
 
     @router.put("/{name}/settings")
     async def put_settings(name: str, body: SettingsUpdate) -> dict[str, Any]:
