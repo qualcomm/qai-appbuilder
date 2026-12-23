@@ -376,7 +376,6 @@ def test_an_extension_mode_is_not_switched_to_the_model_builder(chat: tuple, con
     assert _mode_changes(t) == [], "an extension mode must not be yanked into the model builder"
 
 
-@pytest.mark.skip(reason="system-info not yet migrated to MB extension format")
 def test_the_system_info_extension_answers_through_the_chat_loop(chat: tuple, conv: Callable, llm: StandInLLM) -> None:
     """The built-in System Info tool runs in a real turn and its facts reach the model."""
     _ob, cl = chat

@@ -1,33 +1,81 @@
 {
-  "manifest_version": 1,
   "name": "system-info",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "api_version": 2,
   "description": {
     "en": "Look up this computer: CPU, memory, disk space, network interfaces, connections and the ports it exposes.",
     "zh-CN": "查看本机信息：CPU、内存、硬盘空间、网络连接以及对外开放的接口。",
     "zh-TW": "檢視本機資訊：CPU、記憶體、硬碟空間、網路連線以及對外開放的介面。"
   },
-  "entry": "sysinfo",
-  "tools": [
-    { "name": "system_info", "group": "read" }
+  "display_name": {
+    "en": "System Info",
+    "zh-CN": "本机信息",
+    "zh-TW": "本機資訊"
+  },
+  "python_package": "qai_ext_system_info",
+  "requires": {
+    "python": [
+      "psutil"
+    ]
+  },
+  "skills_dir": "skills",
+  "skills": [
+    {
+      "dir": "skills/system-info",
+      "editions": [
+        "internal",
+        "external"
+      ]
+    }
   ],
-  "prompts": [
-    { "when": "active", "file": "prompts/active.md" }
-  ],
-  "ui": {
-    "label": { "en": "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊" },
-    "icon": "🖥",
-    "actions": [
+  "contributes": {
+    "tools": [
       {
-        "id": "overview",
-        "label": { "en": "Overview", "zh-CN": "概览", "zh-TW": "總覽" },
-        "description": "Ask the assistant for a summary of this computer"
-      },
-      {
-        "id": "exposed_ports",
-        "label": { "en": "Exposed ports", "zh-CN": "对外端口", "zh-TW": "對外連接埠" },
-        "description": "Ask the assistant which ports this computer exposes to the network"
+        "name": "system_info",
+        "group": "read",
+        "result_category": "query",
+        "mutating": false,
+        "read_only_ok": true
       }
     ]
+  },
+  "x_appbuilder": {
+    "prompts": [
+      {
+        "when": "active",
+        "file": "prompts/active.md"
+      }
+    ],
+    "ui": {
+      "icon": "🖥",
+      "actions": [
+        {
+          "id": "overview",
+          "label": {
+            "en": "Overview",
+            "zh-CN": "概览",
+            "zh-TW": "總覽"
+          },
+          "description": {
+            "en": "Ask the assistant for a summary of this computer",
+            "zh-CN": "让助手概括本机情况",
+            "zh-TW": "讓助手概括本機情況"
+          }
+        },
+        {
+          "id": "exposed_ports",
+          "label": {
+            "en": "Exposed ports",
+            "zh-CN": "对外端口",
+            "zh-TW": "對外連接埠"
+          },
+          "description": {
+            "en": "Ask the assistant which ports this computer exposes to the network",
+            "zh-CN": "询问本机对网络开放了哪些端口",
+            "zh-TW": "詢問本機對網路開放了哪些連接埠"
+          }
+        }
+      ]
+    }
   }
 }

@@ -13,7 +13,6 @@ not collected. Remove the file from this list together with its migration.
 """
 
 collect_ignore = [
-    "test_system_info_extension.py",
     "test_qualcomm_skill_manager_routes.py",
     "test_qualcomm_skill_manager_packages.py",
     "test_qualcomm_package_manager_extension.py",

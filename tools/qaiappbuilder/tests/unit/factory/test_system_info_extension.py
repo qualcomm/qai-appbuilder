@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from qai.platform.user_extensions import UserExtensionHost, module_name_for, run_action
+from qai.platform.user_extensions import UserExtensionHost, run_action
 
 ROOT = Path(__file__).resolve().parents[3]
 EXT = ROOT / "factory" / "extensions" / "system-info"
@@ -29,7 +29,7 @@ EXT = ROOT / "factory" / "extensions" / "system-info"
 
 def _load_collect():
     spec = importlib.util.spec_from_file_location(
-        "sysinfo_collect_under_test", EXT / "sysinfo" / "collect.py"
+        "sysinfo_collect_under_test", EXT / "python" / "qai_ext_system_info" / "collect.py"
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -341,7 +341,7 @@ def host(tmp_path: Path):
     # test never touches the other built-ins or leaves modules behind.
     builtin = tmp_path / "builtin"
     shutil.copytree(EXT, builtin / "system-info", ignore=shutil.ignore_patterns("__pycache__"))
-    prefix = module_name_for("system-info")
+    prefix = "qai_ext_system_info"
     before = {k for k in sys.modules if k == prefix or k.startswith(prefix + ".")}
     h = UserExtensionHost(scan, sink, data_root=tmp_path, builtin_root=builtin)
     h.load_all()

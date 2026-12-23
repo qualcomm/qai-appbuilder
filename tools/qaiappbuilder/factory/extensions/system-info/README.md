@@ -55,9 +55,10 @@
 ## 依赖与实现
 
 - 使用应用已有的依赖 `psutil`，没有新增依赖，也不联网。
-- `sysinfo/collect.py`：读取与整理，系统调用都经过 `Probe`，所以测试可以注入假数据；
-- `sysinfo/__init__.py`：注册工具和两个按钮；
-- `extension.json`：名称与按钮名都写成**多语言**（`label: {en, zh-CN, zh-TW}`）；
+- `python/qai_ext_system_info/collect.py`：读取与整理，系统调用都经过 `Probe`，所以测试可以注入假数据；
+- `python/qai_ext_system_info/__init__.py`：注册工具和两个按钮（按钮只在本应用上有，见下）；
+- `extension.json`：ModelBuilder（MB）的扩展清单格式，按钮、提示词放在 `x_appbuilder` 里；名称与按钮名都写成**多语言**；
+- `skills/system-info/SKILL.md`：同样的使用说明。MB 没有扩展模式和按钮，靠这个 skill 让模型知道该调工具；
 - 内置扩展：用户可以在设置里停用，不能卸载。
 
 ## 测试
