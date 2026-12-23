@@ -1539,36 +1539,6 @@ outputs, t = ctx.InferenceTimed(inputs)
 * `QNNContextProc` reports `wall_us` and `total_us` (including the IPC round trip; `InferenceTimed(share_memory, inputs)`);
   `.onnx` models report `wall_us`, `input_prep_us` and `session_run_us`; `.tflite` / `.pte` models report `wall_us`.
 
-**ONNX models (`onnxruntime_qnn`).**
-
-| Setting | Effect |
-|---|---|
-| `QNNContext(..., strict_npu=True)` or `QAI_ORTQNN_STRICT_NPU=1` | Never run on the CPU: no NPU device, no QNN provider, a failed NPU session or a node that would need the CPU provider raises `RuntimeError` instead of falling back. The environment variable is only a default: an explicit `use_cpu=True` (`OnnxRuntimeContext`) wins over it, while `strict_npu=True` together with `use_cpu=True` is rejected with `ValueError`. |
-| `QAI_ORTQNN_CONTEXT_CACHE=on` (default) / `auto` / `off` | `on`: the first run compiles the model into an EPContext cache and later runs load it, so a new process does not compile the model again. `auto`: load the model directly and use the cache only to retry after the known layout-transform failure. `off`: no cache. |
-| `QAI_ORTQNN_CACHE_DIR` | Root of the cache (default: the model's directory); the entries live in its `qai_ortqnn_cache/` subdirectory. |
-| `QAI_ORTQNN_INTRA_OP_THREADS`, `QAI_ORTQNN_INTER_OP_THREADS` | ONNX Runtime thread counts. Unset (default) keeps ONNX Runtime's own defaults. |
-
-**EPContext cache.** Every entry is a directory `qai_ortqnn_cache/<model>_<key>/` with the context model, the context
-binary the QNN EP writes next to it, and `cache_meta.json`, which is written last, marks the entry complete and lists
-its files with their sizes. The key covers the model file (path, size, mtime), the onnxruntime / onnxruntime_qnn
-versions (taken from the installed distributions when a module has no `__version__`), the QNN EP and QNN backend
-library files (path, size, mtime), the provider options, the NPU device ONNX Runtime reports and the SoC, so a changed
-model, provider option, runtime or device does not pick up an entry that was compiled for something else.
-
-A cache entry is deleted only when it is known to be bad. An entry that was never committed (no `cache_meta.json`) or is
-damaged (invalid metadata, a missing or truncated file) is deleted and compiled again, without trying to load it. An entry
-whose files look intact but that fails to load is only set aside while the model is compiled into a new entry: if that
-works, the old entry was the problem and is deleted, otherwise (e.g. the NPU is busy) it is put back untouched. If the
-metadata cannot be read, or the entry cannot be set aside, the entry is left alone and the model is compiled without a
-cache this time. A failed compilation leaves no entry behind; when the cache directory cannot be created, the model is
-compiled without a cache. After a new entry is written, only the entries of an *older version of the same model file*
-are deleted; everything else is kept: entries of other models, of other provider options or devices, and of other
-onnxruntime / onnxruntime_qnn / QNN libraries, so several Python environments can share a model directory without
-deleting each other's caches. Such entries stay until the model file changes or you delete the directory.
-Limitations: external weight files next to the model are not part of the key, and several processes that load the same
-model for the first time at the same moment are not coordinated. Cache files of earlier versions (`<model>_ctx.onnx`
-next to the model) are neither used nor deleted.
-
 ---
 
 ## 4. C++ API Reference

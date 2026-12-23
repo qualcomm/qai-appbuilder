@@ -6,8 +6,7 @@
 
 - per-call timing snapshots (``InferenceTimed``, ``GetLastTimings``) and ``Benchmark``,
 - the per-context QNN profiling level (a constructor argument, no process-wide state),
-- the ONNX Runtime QNN session logic: strict NPU placement, the EPContext cache (default on, key,
-  recovery, clean-up), the retry after a layout-transform failure, and the optional thread settings.
+- the ONNX Runtime session of ``.onnx`` models: the fall-back to the CPU and the timing snapshots.
 
 The native module and onnxruntime are replaced by small fakes; what they return is made up, so these
 tests check the logic of the Python layer, not performance.
@@ -15,7 +14,6 @@ tests check the logic of the Python layer, not performance.
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import threading
@@ -318,8 +316,6 @@ class FakeOptions:
     def __init__(self):
         self.entries = {}
         self.providers = []
-        self.intra_op_num_threads = 0
-        self.inter_op_num_threads = 0
 
     def add_session_config_entry(self, key, value):
         self.entries[key] = value
@@ -348,26 +344,22 @@ class FakeSession:
 class FakeOrt(types.ModuleType):
     """outcomes: what the next QNN sessions do: an exception to raise, or a provider list to return.
 
-    A session created with ep.context_enable=1 writes the context file, like the QNN EP does (write_ctx).
+    A session created with ep.context_enable=1 writes the context file, like the QNN EP does.
     """
 
-    def __init__(self, outcomes=None, npu=True, device_metadata=None, write_ctx=True):
+    def __init__(self, outcomes=None):
         super().__init__("onnxruntime")
         self.__version__ = "1.0"
         self.SessionOptions = FakeOptions
         self.outcomes = list(outcomes or [])
-        self.npu = npu
-        self.device_metadata = dict(device_metadata or {})
-        self.write_ctx = write_ctx
         self.sessions = []          # (path, FakeOptions, providers)
 
     def register_execution_provider_library(self, name, path):
         pass
 
     def get_ep_devices(self):
-        kind = "OrtHardwareDeviceType.NPU" if self.npu else "OrtHardwareDeviceType.CPU"
-        hw = types.SimpleNamespace(type=kind, vendor="Qualcomm", vendor_id=0x4D4F4351, device_id=1,
-                                   metadata=self.device_metadata)
+        hw = types.SimpleNamespace(type="OrtHardwareDeviceType.NPU", vendor="Qualcomm", vendor_id=0x4D4F4351,
+                                   device_id=1, metadata={})
         return [types.SimpleNamespace(ep_name="QNN", ep_vendor="Qualcomm", ep_metadata={}, device=hw)]
 
     def InferenceSession(self, path, sess_options=None, providers=None):
@@ -378,7 +370,7 @@ class FakeOrt(types.ModuleType):
         if isinstance(outcome, Exception):
             raise outcome
         entries = sess_options.entries if sess_options is not None else {}
-        if self.write_ctx and entries.get("ep.context_enable") == "1":
+        if entries.get("ep.context_enable") == "1":
             Path(entries["ep.context_file_path"]).write_bytes(b"compiled context")
         return FakeSession(path, sess_options, outcome)
 
@@ -411,342 +403,12 @@ def ort_env(monkeypatch):
     return install
 
 
-LAYOUT_ERROR = RuntimeError("Conv ... com.ms.internal.nhwc ... graph is now invalid")
-
-
-def _generated(ort):
-    """Context file paths the sessions were asked to write (None: no cache generation)."""
-    return [s[1].entries.get("ep.context_file_path") if s[1] is not None else None for s in ort.sessions]
-
-
-def _entry_dir(ort) -> Path:
-    """Cache entry directory the (only) QNN session used: generated or loaded."""
-    path, options, _ = ort.sessions[0]
-    return Path(options.entries.get("ep.context_file_path") or path).parent
-
-
-def _entries(root: Path):
-    d = root / "qai_ortqnn_cache"
-    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
-
-
-def test_ort_cache_is_on_by_default_and_reused_by_the_next_process(tmp_path, ort_env) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort = ort_env(FakeOrt())
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
-    (ctx_path,) = _generated(ort)                       # the first run compiles into the cache ...
-    assert ort.sessions[0][0] == model and ort.sessions[0][1].entries["ep.context_enable"] == "1"
-    entry = Path(ctx_path).parent
-    assert entry.parent == tmp_path / "qai_ortqnn_cache" and Path(ctx_path).name == "m_ctx.onnx"
-    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
-    assert meta["key"] == entry.name.split("_")[-1] and meta["format"] == 1
-
-    ort = ort_env(FakeOrt())                            # ... a new process loads it without compiling
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
-    assert [s[0] for s in ort.sessions] == [ctx_path] and _generated(ort) == [None]
-
-
-def test_ort_cache_on_does_not_repeat_a_failed_attempt(tmp_path, ort_env) -> None:
-    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    assert OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False).getProviderMode() == "cpu"
-    assert len(ort.sessions) == 2 and ort.sessions[-1][2] == ["CPUExecutionProvider"]
-
-
-def test_ort_cache_auto_loads_directly_and_retries_with_the_cache(tmp_path, ort_env, monkeypatch) -> None:
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "auto")
-    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    ctx = OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False)
-    first, retry = _generated(ort)
-    assert first is None and retry.endswith("m_ctx.onnx")
-    assert ctx.getProviderMode() == "qnn-htp"
-    monkeypatch.setenv("QAI_ORTQNN_TRY_CONTEXT_CACHE", "0")   # the retry can be switched off
-    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    assert OnnxRuntimeContext("m", _model_file(tmp_path, "n.onnx"), False).getProviderMode() == "cpu"
-    assert _generated(ort) == [None, None]
-
-
-def test_ort_cache_off_and_unknown_values(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "off")
-    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    OnnxRuntimeContext("m", model, False)                # no cache, no retry: falls back to the CPU
-    assert _generated(ort) == [None, None] and ort.sessions[-1][2] == ["CPUExecutionProvider"]
-    assert _entries(tmp_path) == []
-    for value in ("never", "0", "false"):
-        monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", value)
-        ort = ort_env(FakeOrt())
-        OnnxRuntimeContext("m", model, False)
-        assert _generated(ort) == [None]
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "sometimes")   # unknown: warning, the default (on)
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    assert _generated(ort)[0] is not None
-
-
-def _first_run(tmp_path, ort_env, name="m.onnx"):
-    """Compile a cache entry; returns (model path, entry directory)."""
-    model = _model_file(tmp_path, name)
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    return model, _entry_dir(ort)
-
-
-def test_ort_cache_that_fails_to_load_is_replaced_once_the_model_compiles(tmp_path, ort_env) -> None:
-    model, entry = _first_run(tmp_path, ort_env)
-    (entry / "m_qnn.bin").write_bytes(b"not provably bad")           # an entry whose files look intact ...
-    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
-    meta["files"]["m_qnn.bin"] = 16
-    (entry / "cache_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    ort = ort_env(FakeOrt([RuntimeError("cannot load the context binary")]))        # ... but does not load
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
-    loaded, rebuilt = ort.sessions
-    assert loaded[0].endswith("m_ctx.onnx") and rebuilt[0] == model
-    assert rebuilt[1].entries["ep.context_file_path"] == loaded[0]
-    assert (entry / "cache_meta.json").is_file() and not (entry / "m_qnn.bin").exists()   # a new entry, from scratch
-    assert _entries(tmp_path) == [entry.name]                         # the set-aside copy was deleted
-
-
-def test_ort_cache_that_fails_to_load_is_kept_when_the_model_does_not_compile_either(tmp_path, ort_env) -> None:
-    model, entry = _first_run(tmp_path, ort_env)
-    (entry / "extra.bin").write_bytes(b"1234")
-    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
-    meta["files"]["extra.bin"] = 4
-    (entry / "cache_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    ort = ort_env(FakeOrt([RuntimeError("NPU is busy"), RuntimeError("NPU is busy")]))
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "cpu"      # nothing worked: the CPU fallback
-    assert [s[0] for s in ort.sessions[:2]] == [str(entry / "m_ctx.onnx"), model]
-    assert _entries(tmp_path) == [entry.name]                                    # not deleted, not renamed
-    assert (entry / "extra.bin").read_bytes() == b"1234" and (entry / "m_ctx.onnx").is_file()
-    assert (entry / "cache_meta.json").is_file()
-
-
-def test_ort_cache_that_cannot_be_set_aside_is_left_alone(tmp_path, ort_env, monkeypatch) -> None:
-    model, entry = _first_run(tmp_path, ort_env)
-    ort = ort_env(FakeOrt([RuntimeError("cannot load")]))
-    monkeypatch.setattr(qnncontext.os, "rename", lambda *a, **k: (_ for _ in ()).throw(PermissionError("in use")))
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
-    loaded, plain = ort.sessions
-    assert loaded[0].endswith("m_ctx.onnx") and plain[0] == model and "ep.context_enable" not in plain[1].entries
-    assert _entries(tmp_path) == [entry.name] and (entry / "cache_meta.json").is_file()
-
-
-def test_ort_cache_with_unreadable_metadata_is_not_touched(tmp_path, ort_env, monkeypatch) -> None:
-    model, entry = _first_run(tmp_path, ort_env)
-    real_open = open
-
-    def guarded_open(path, *args, **kwargs):
-        if str(path).endswith("cache_meta.json"):
-            raise PermissionError("locked")
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(qnncontext, "open", guarded_open, raising=False)
-    ort = ort_env(FakeOrt())
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
-    assert [s[0] for s in ort.sessions] == [model] and "ep.context_enable" not in ort.sessions[0][1].entries
-    monkeypatch.delattr(qnncontext, "open")
-    assert _entries(tmp_path) == [entry.name] and (entry / "m_ctx.onnx").is_file()
-
-
-@pytest.mark.parametrize("damage", ["truncated", "missing", "bad_json", "foreign_meta"])
-def test_ort_damaged_cache_is_deleted_without_loading_it(tmp_path, ort_env, damage) -> None:
-    model, entry = _first_run(tmp_path, ort_env)
-    (entry / "m_qnn.bin").write_bytes(b"0123456789")
-    meta = json.loads((entry / "cache_meta.json").read_text(encoding="utf-8"))
-    meta["files"]["m_qnn.bin"] = 10
-    (entry / "cache_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    if damage == "truncated":
-        (entry / "m_qnn.bin").write_bytes(b"0123")
-    elif damage == "missing":
-        (entry / "m_ctx.onnx").unlink()
-    elif damage == "bad_json":
-        (entry / "cache_meta.json").write_text("{not json", encoding="utf-8")
-    else:
-        (entry / "cache_meta.json").write_text(json.dumps(dict(meta, key="another")), encoding="utf-8")
-    (entry / "leftover.bin").write_bytes(b"x")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    assert ort.sessions[0][0] == model and _generated(ort)[0] is not None     # compiled, the entry was never loaded
-    assert not (entry / "leftover.bin").exists() and (entry / "cache_meta.json").is_file()
-    assert _entries(tmp_path) == [entry.name]
-
-
-def test_ort_cache_file_that_grew_is_not_a_reason_to_delete(tmp_path, ort_env) -> None:
-    model, entry = _first_run(tmp_path, ort_env)
-    with open(entry / "m_ctx.onnx", "ab") as fh:          # only "shorter than recorded" means truncated
-        fh.write(b" and more")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    assert [s[0] for s in ort.sessions] == [str(entry / "m_ctx.onnx")]
-
-
-def test_ort_incomplete_cache_is_not_loaded(tmp_path, ort_env) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    entry = _entry_dir(ort)
-    (entry / "cache_meta.json").unlink()               # e.g. the process died before the entry was complete
-    (entry / "leftover_qnn.bin").write_bytes(b"partial")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    assert ort.sessions[0][0] == model and _generated(ort)[0] is not None   # compiled again ...
-    assert not (entry / "leftover_qnn.bin").exists() and (entry / "cache_meta.json").is_file()  # ... from scratch
-
-
-def test_ort_failed_or_missing_generation_leaves_no_entry(tmp_path, ort_env) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort_env(FakeOrt([RuntimeError("compile failed")]))
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "cpu"
-    assert _entries(tmp_path) == []
-    ort_env(FakeOrt(write_ctx=False))                    # the EP did not write a context file
-    assert OnnxRuntimeContext("m", model, False).getProviderMode() == "qnn-htp"
-    assert _entries(tmp_path) == []
-
-
-def test_ort_unwritable_cache_dir_compiles_without_a_cache(tmp_path, ort_env, monkeypatch) -> None:
-    def refuse(*a, **k):
-        raise PermissionError("read-only")
-
-    monkeypatch.setattr(qnncontext.os, "makedirs", refuse)
-    ort = ort_env(FakeOrt())
-    assert OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False).getProviderMode() == "qnn-htp"
-    assert _generated(ort) == [None]
-
-
-def test_ort_cache_key_follows_model_runtime_device_and_soc(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx", b"v1")
-    htp = tmp_path / "libs" / "QnnHtp.dll"
-    htp.parent.mkdir()
-    htp.write_bytes(b"qairt 1")
-
-    def entry(**ort_kwargs):
-        ort = ort_env(FakeOrt(**ort_kwargs), ortq=_fake_ortq(version=None, htp_path=str(htp)))
-        OnnxRuntimeContext("m", model, False)
-        return _entry_dir(ort).name
-
-    base = entry()
-    assert entry() == base                                   # stable for the same model and settings
-    keys = {base}
-    monkeypatch.setenv("QAI_ORTQNN_ENABLE_HTP_FP16", "0")    # a provider option
-    keys.add(entry())
-    monkeypatch.delenv("QAI_ORTQNN_ENABLE_HTP_FP16")
-    keys.add(entry(device_metadata={"htp_arch": "v79"}))     # what ORT reports about the NPU device
-    real_soc = OnnxRuntimeContext.__dict__["_soc_fingerprint"]
-    monkeypatch.setattr(OnnxRuntimeContext, "_soc_fingerprint", staticmethod(lambda: ["another soc"]))
-    keys.add(entry())
-    monkeypatch.setattr(OnnxRuntimeContext, "_soc_fingerprint", real_soc)
-    htp.write_bytes(b"qairt 2 - a different QNN backend")    # no __version__: the library files count
-    keys.add(entry())
-    Path(model).write_bytes(b"version two")                  # the model changed
-    keys.add(entry())
-    assert len(keys) == 6
-
-
-def test_ort_only_entries_of_an_older_model_version_are_removed(tmp_path, ort_env, monkeypatch) -> None:
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("QAI_ORTQNN_CACHE_DIR", str(cache))
-    model = _model_file(tmp_path / "a", "m.onnx", b"v1")
-    other = _model_file(tmp_path / "b", "m.onnx", b"other model, same name")
-
-    def entry(path, **ortq_kwargs):
-        ort = ort_env(FakeOrt(), ortq=_fake_ortq(**ortq_kwargs))
-        OnnxRuntimeContext("m", path, False)
-        return _entry_dir(ort).name
-
-    v1 = entry(model)
-    monkeypatch.setenv("QAI_ORTQNN_ENABLE_HTP_FP16", "0")
-    v1_no_fp16 = entry(model)                            # other options: kept, they can still be used
-    monkeypatch.delenv("QAI_ORTQNN_ENABLE_HTP_FP16")
-    v1_other_runtime = entry(model, version="3.0")       # another Python environment on the same model: kept
-    theirs = entry(other)
-    (cache / "qai_ortqnn_cache" / "m_notours").mkdir()   # no metadata: not ours to delete
-    assert len({v1, v1_no_fp16, v1_other_runtime}) == 3
-    assert _entries(cache) == sorted([v1, v1_no_fp16, v1_other_runtime, theirs, "m_notours"])
-    assert entry(model) == v1 and entry(model, version="3.0") == v1_other_runtime   # both environments keep theirs
-    Path(model).write_bytes(b"version two")
-    v2 = entry(model)
-    assert _entries(cache) == sorted([v2, theirs, "m_notours"])   # an older version of the model can never match again
-
-
 def test_ort_falls_back_to_the_cpu_by_default(tmp_path, ort_env) -> None:
     ort = ort_env(FakeOrt([RuntimeError("boom")]))
     assert OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False).getProviderMode() == "cpu"
     assert ort.sessions[-1][2] == ["CPUExecutionProvider"]
     ort = ort_env(FakeOrt(), with_ortq=False)
     assert OnnxRuntimeContext("m", _model_file(tmp_path, "m.onnx"), False).getProviderMode() == "cpu"
-
-
-def test_ort_strict_npu_never_falls_back(tmp_path, ort_env, monkeypatch) -> None:
-    ort_env(FakeOrt(), with_ortq=False)
-    with pytest.raises(RuntimeError, match="strict_npu.*onnxruntime_qnn"):
-        OnnxRuntimeContext("m", _model_file(tmp_path / "1", "m.onnx"), False, strict_npu=True)
-
-    ort = ort_env(FakeOrt([RuntimeError("compile failed")]))
-    with pytest.raises(RuntimeError, match="strict_npu.*compile failed"):
-        OnnxRuntimeContext("m", _model_file(tmp_path / "2", "m.onnx"), False, strict_npu=True)
-    assert all(s[2] != ["CPUExecutionProvider"] for s in ort.sessions)       # no CPU session was built
-
-    ort_env(FakeOrt([RuntimeError("0xc000026f x86 emulation")]))
-    with pytest.raises(RuntimeError, match="strict_npu"):
-        OnnxRuntimeContext("m", _model_file(tmp_path / "3", "m.onnx"), False, strict_npu=True)
-
-    ort_env(FakeOrt(npu=False))                                              # no NPU device
-    with pytest.raises(RuntimeError, match="no NPU device"):
-        OnnxRuntimeContext("m", _model_file(tmp_path / "4", "m.onnx"), False, strict_npu=True)
-
-    ort_env(FakeOrt([["CPUExecutionProvider"]]))                             # session is CPU only
-    with pytest.raises(RuntimeError, match="CPU only"):
-        OnnxRuntimeContext("m", _model_file(tmp_path / "5", "m.onnx"), False, strict_npu=True)
-
-    monkeypatch.setenv("QAI_ORTQNN_STRICT_NPU", "1")                         # the environment switch
-    ort_env(FakeOrt([RuntimeError("compile failed")]))
-    with pytest.raises(RuntimeError, match="strict_npu"):
-        OnnxRuntimeContext("m", _model_file(tmp_path / "6", "m.onnx"), False)
-
-
-def test_ort_explicit_use_cpu_wins_over_the_strict_environment_default(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort_env(FakeOrt())
-    with pytest.raises(ValueError, match="mutually exclusive"):            # both explicit: a contradiction
-        OnnxRuntimeContext("m", model, True, strict_npu=True)
-    monkeypatch.setenv("QAI_ORTQNN_STRICT_NPU", "1")
-    ort = ort_env(FakeOrt())
-    ctx = OnnxRuntimeContext("m", model, True)                              # strict_npu=None: use_cpu wins
-    assert ctx.getProviderMode() == "cpu" and ort.sessions == [(model, ort.sessions[0][1], ["CPUExecutionProvider"])]
-    ort = ort_env(FakeOrt([RuntimeError("boom")]))
-    assert OnnxRuntimeContext("m", model, False, strict_npu=False).getProviderMode() == "cpu"   # explicit False wins too
-
-
-def test_ort_strict_npu_forbids_cpu_ep_nodes_in_every_qnn_session(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False, strict_npu=True)                  # cache generation
-    ort2 = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False, strict_npu=True)                  # cached load
-    assert _generated(ort2) == [None]
-    for s in ort.sessions + ort2.sessions:
-        assert s[1].entries["session.disable_cpu_ep_fallback"] == "1"
-    monkeypatch.setenv("QAI_ORTQNN_CONTEXT_CACHE", "auto")                  # direct + cache retry
-    ort = ort_env(FakeOrt([LAYOUT_ERROR]))
-    ctx = OnnxRuntimeContext("m", _model_file(tmp_path, "n.onnx"), False, strict_npu=True)
-    assert ctx.getProviderMode() == "qnn-htp" and len(ort.sessions) == 2
-    assert all(s[1].entries["session.disable_cpu_ep_fallback"] == "1" for s in ort.sessions)
-    ort = ort_env(FakeOrt())                                                # not strict: the option is not set
-    OnnxRuntimeContext("m", _model_file(tmp_path, "o.onnx"), False)
-    assert "session.disable_cpu_ep_fallback" not in ort.sessions[0][1].entries
-
-
-def test_ort_thread_settings_are_opt_in(tmp_path, ort_env, monkeypatch) -> None:
-    model = _model_file(tmp_path, "m.onnx")
-    ort = ort_env(FakeOrt())
-    OnnxRuntimeContext("m", model, False)
-    assert (ort.sessions[0][1].intra_op_num_threads, ort.sessions[0][1].inter_op_num_threads) == (0, 0)  # untouched
-
-    monkeypatch.setenv("QAI_ORTQNN_INTRA_OP_THREADS", "2")
-    monkeypatch.setenv("QAI_ORTQNN_INTER_OP_THREADS", "not a number")        # ignored with a warning
-    ort = ort_env(FakeOrt([RuntimeError("boom")]))
-    OnnxRuntimeContext("m", _model_file(tmp_path, "m2.onnx"), False)         # QNN fails, CPU session
-    assert ort.sessions[0][1].intra_op_num_threads == 2 and ort.sessions[0][1].inter_op_num_threads == 0
-    assert ort.sessions[-1][2] == ["CPUExecutionProvider"] and ort.sessions[-1][1].intra_op_num_threads == 2
 
 
 def test_ort_inference_records_timings(tmp_path, ort_env) -> None:
@@ -764,10 +426,7 @@ def test_ort_inference_records_timings(tmp_path, ort_env) -> None:
     assert ctx.GetLastTimings()["wall_us"] >= 0
 
 
-def test_qnncontext_forwards_strict_npu_and_reports_ort_timings(tmp_path, ort_env) -> None:
-    ort_env(FakeOrt([RuntimeError("compile failed")]))
-    with pytest.raises(RuntimeError, match="strict_npu"):
-        QNNContext("m", _model_file(tmp_path, "m.onnx"), strict_npu=True)
+def test_qnncontext_reports_ort_timings(tmp_path, ort_env) -> None:
     ort_env(FakeOrt())
     with QNNContext("m", _model_file(tmp_path, "m.onnx")) as ctx:
         assert ctx.GetLastTimings() is None

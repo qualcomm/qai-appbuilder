@@ -1528,28 +1528,6 @@ outputs, t = ctx.InferenceTimed(inputs)
 * `QNNContextProc` 报告 `wall_us` 与 `total_us`（含 IPC 往返；`InferenceTimed(share_memory, inputs)`）；`.onnx` 模型报告 `wall_us`、
   `input_prep_us`、`session_run_us`；`.tflite` / `.pte` 模型报告 `wall_us`。
 
-**ONNX 模型（`onnxruntime_qnn`）。**
-
-| 设置 | 作用 |
-|---|---|
-| `QNNContext(..., strict_npu=True)` 或 `QAI_ORTQNN_STRICT_NPU=1` | 绝不退回 CPU：没有 NPU 设备、没有 QNN provider、NPU 会话创建失败、或有节点需要 CPU provider 时，抛出 `RuntimeError`，而不是静默回退。环境变量只是默认值：显式的 `use_cpu=True`（`OnnxRuntimeContext`）优先于它；而同时显式传入 `strict_npu=True` 与 `use_cpu=True` 会抛出 `ValueError`。 |
-| `QAI_ORTQNN_CONTEXT_CACHE=on`（默认）/ `auto` / `off` | `on`：首次运行把模型编译进 EPContext 缓存，之后的运行直接加载缓存，新进程不必重新编译模型。`auto`：先直接加载模型，仅在出现已知的 layout-transform 失败时才用缓存重试。`off`：不使用缓存。 |
-| `QAI_ORTQNN_CACHE_DIR` | 缓存根目录（默认为模型所在目录），缓存条目位于其下的 `qai_ortqnn_cache/` 子目录。 |
-| `QAI_ORTQNN_INTRA_OP_THREADS`、`QAI_ORTQNN_INTER_OP_THREADS` | ONNX Runtime 线程数。不设置（默认）则沿用 ONNX Runtime 自身默认值。 |
-
-**EPContext 缓存。** 每个条目是一个目录 `qai_ortqnn_cache/<模型名>_<key>/`，其中包含 context 模型、QNN EP 写在旁边的 context 二进制文件，
-以及最后写入、用来标记条目完整并记录各文件大小的 `cache_meta.json`。key 涵盖：模型文件（路径、大小、修改时间）、onnxruntime / onnxruntime_qnn 版本
-（模块没有 `__version__` 时取已安装发行包的版本）、QNN EP 与 QNN 后端库文件（路径、大小、修改时间）、provider 选项、ONNX Runtime 报告的
-NPU 设备以及 SoC，因此模型、provider 选项、运行库或设备变化后，不会误用为其他配置编译的条目。
-
-只有确认缓存已经损坏时才会删除它。从未提交的条目（没有 `cache_meta.json`）或已损坏的条目（元数据无效、文件缺失或被截断）会被直接删除并重新编译，不会再尝试加载。
-文件看起来完整、但加载失败的条目，只会在编译新条目期间被暂时改名保存：新条目编译成功，说明问题出在旧条目上，旧条目随即删除；
-编译也失败（例如 NPU 正忙），则把旧条目原样放回。元数据读不出来、或条目无法改名时，不动该条目，这一次不使用缓存直接编译。
-编译失败不会留下条目；无法创建缓存目录时不使用缓存直接编译。写入新条目后，只会删除*同一模型文件的旧版本*对应的条目，其余一律保留：
-其他模型、其他 provider 选项或设备、以及其他 onnxruntime / onnxruntime_qnn / QNN 库对应的条目，因此多个 Python 环境共用同一个模型目录时不会互相删除缓存。
-这些条目会一直保留，直到模型文件变化或你手动删除该目录。限制：模型旁的外部权重文件不在 key 中；多个进程同时首次加载同一模型时
-彼此之间不做协调。早期版本写在模型旁的缓存文件（`<模型名>_ctx.onnx`）既不会被使用，也不会被删除。
-
 ---
 
 ## 4. C++ API 详解

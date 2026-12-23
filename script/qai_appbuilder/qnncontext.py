@@ -20,10 +20,6 @@ import sys
 import functools
 import time
 import copy
-import hashlib
-import contextlib
-import json
-import shutil
 import numpy as np
 from qai_appbuilder import appbuilder
 
@@ -324,16 +320,7 @@ def _onnx_simple_to_np_dtype(dtype_name: str):
 class OnnxRuntimeContext:
     """ONNX Runtime backend used when model_path points to *.onnx."""
 
-    def __init__(self, model_name: str, model_path: str, use_cpu: bool, strict_npu=None):
-        """
-        Args:
-            use_cpu: True: run on the CPU execution provider.
-            strict_npu: True: never run on the CPU. A missing QNN execution provider, a missing NPU
-                device, a failed NPU session or a graph that needs the CPU execution provider raises
-                RuntimeError instead of silently falling back; cannot be combined with use_cpu=True.
-                None: follow the environment variable ``QAI_ORTQNN_STRICT_NPU`` (default off), which
-                is only a default: an explicit use_cpu=True takes precedence over it.
-        """
+    def __init__(self, model_name: str, model_path: str, use_cpu: bool):
         import importlib
         import platform
 
@@ -355,23 +342,12 @@ class OnnxRuntimeContext:
         self._provider_mode = "cpu"
         self._provider_options = {}
         self._timings = _TimingStore()
-        if strict_npu is None:
-            # The environment variable is a default; an explicit use_cpu=True of the caller wins over it.
-            strict_npu = False if use_cpu else self._env_true("QAI_ORTQNN_STRICT_NPU", "0")
-        self._strict_npu = bool(strict_npu)
-        if self._strict_npu and use_cpu:
-            raise ValueError("strict_npu=True and use_cpu=True are mutually exclusive")
 
         ortq = None
         if not use_cpu:
             try:
                 ortq = importlib.import_module("onnxruntime_qnn")
             except Exception as e:
-                if self._strict_npu:
-                    raise RuntimeError(
-                        f"strict_npu: onnxruntime_qnn could not be imported ({e}); "
-                        "refusing to run on the CPU."
-                    ) from e
                 print(f"[OnnxRuntimeContext] Warning: Failed to import onnxruntime_qnn: {e}")
                 ortq = None
 
@@ -392,398 +368,6 @@ class OnnxRuntimeContext:
         parts = [x for x in cur.split(":") if x]
         if path not in parts:
             os.environ["LD_LIBRARY_PATH"] = path if not cur else f"{path}:{cur}"
-
-    @staticmethod
-    def _context_cache_mode() -> str:
-        """How the EPContext cache is used: QAI_ORTQNN_CONTEXT_CACHE = on | auto | off.
-
-        on (default, the behavior before this setting existed): the first run compiles the graph into an
-        EPContext cache and later runs load that cache, so a new process does not compile the model again.
-        auto: load the graph directly; use the cache only to retry once after the known layout-transform
-        error (see QAI_ORTQNN_TRY_CONTEXT_CACHE).
-        off: never create or load an EPContext cache.
-        """
-        raw = os.environ.get("QAI_ORTQNN_CONTEXT_CACHE", "")
-        v = str(raw or "").strip().lower()
-        if v in ("", "1", "true", "yes", "on", "always"):
-            return "on"
-        if v in ("0", "false", "no", "off", "never"):
-            return "off"
-        if v == "auto":
-            return "auto"
-        print(f"[OnnxRuntimeContext] Warning: ignoring QAI_ORTQNN_CONTEXT_CACHE={raw!r} (use on, auto or off)")
-        return "on"
-
-    @staticmethod
-    def _apply_session_tuning(so) -> None:
-        """Optional ORT thread settings from QAI_ORTQNN_INTRA_OP_THREADS / QAI_ORTQNN_INTER_OP_THREADS.
-
-        Unset (the default) leaves ORT's own defaults untouched.
-        """
-        for env_name, attr in (("QAI_ORTQNN_INTRA_OP_THREADS", "intra_op_num_threads"),
-                               ("QAI_ORTQNN_INTER_OP_THREADS", "inter_op_num_threads")):
-            raw = os.environ.get(env_name)
-            if raw is None or not str(raw).strip():
-                continue
-            try:
-                n = int(str(raw).strip())
-                if n < 0:
-                    raise ValueError(raw)
-            except ValueError:
-                print(f"[OnnxRuntimeContext] Warning: ignoring {env_name}={raw!r} (need an integer >= 0)")
-                continue
-            setattr(so, attr, n)
-
-    # ------------------------------------------------------------------
-    # EPContext cache: one directory per model and settings (see _context_cache_entry)
-    # ------------------------------------------------------------------
-    _CACHE_FORMAT = 1                      # bump when the layout or the key of an entry changes
-    _CACHE_DIR_NAME = "qai_ortqnn_cache"
-    _CACHE_META_NAME = "cache_meta.json"
-
-    @staticmethod
-    def _stable(value):
-        """A JSON value that is the same in every process (never an object repr with an address in it)."""
-        if value is None or isinstance(value, (str, int, float, bool)):
-            return value
-        name = getattr(value, "name", None)    # enum members
-        if isinstance(name, str):
-            return name
-        try:
-            return sorted((str(k), OnnxRuntimeContext._stable(v)) for k, v in dict(value).items())
-        except Exception:
-            return type(value).__name__
-
-    @staticmethod
-    def _file_fingerprint(path):
-        """[path, size, mtime_ns] of a file; [path] when it cannot be read, [] without a path."""
-        if not path:
-            return []
-        p = os.path.normcase(os.path.abspath(str(path)))
-        try:
-            st = os.stat(p)
-        except OSError:
-            return [p]
-        return [p, st.st_size, st.st_mtime_ns]
-
-    @staticmethod
-    def _dist_version(*names) -> str:
-        """Installed version of the first of these distributions that exists ('' when none does)."""
-        try:
-            from importlib import metadata
-        except ImportError:
-            return ""
-        for name in names:
-            try:
-                return str(metadata.version(name))
-            except Exception:
-                continue
-        return ""
-
-    @staticmethod
-    def _soc_fingerprint():
-        """What identifies this SoC without loading anything: a compiled QNN context only loads on the NPU
-        generation it was compiled for."""
-        import platform
-        parts = [sys.platform, platform.machine()]
-        if sys.platform.startswith("win"):
-            parts.append(os.environ.get("PROCESSOR_IDENTIFIER", ""))
-            try:
-                import winreg
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                    r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
-                    parts.append(str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip())
-            except (ImportError, OSError):
-                parts.append("")
-        else:
-            for p in ("/sys/devices/soc0/soc_id", "/sys/devices/soc0/machine", "/sys/devices/soc0/family",
-                      "/proc/device-tree/model"):
-                try:
-                    with open(p, "rb") as fh:
-                        parts.append(fh.read(256).decode("utf-8", "replace").strip("\x00\r\n "))
-                except OSError:
-                    parts.append("")
-        return parts
-
-    @classmethod
-    def _device_fingerprint(cls, device):
-        """Identity of the chosen OrtEpDevice: vendor, ids and the metadata ORT reports for it."""
-        def attr(obj, name):
-            try:
-                return getattr(obj, name, None)
-            except Exception:
-                return None
-
-        hw = attr(device, "device")
-        return [cls._stable(attr(device, "ep_vendor")), cls._stable(attr(device, "ep_metadata")),
-                cls._stable(attr(hw, "type")), cls._stable(attr(hw, "vendor")), cls._stable(attr(hw, "vendor_id")),
-                cls._stable(attr(hw, "device_id")), cls._stable(attr(hw, "metadata"))]
-
-    def _context_cache_entry(self, ort, ortq, device, backend_path) -> dict:
-        """Where the EPContext cache of this model *and* these settings lives.
-
-        Each entry is a directory ``<cache dir>/qai_ortqnn_cache/<model stem>_<key>/`` that holds the context
-        model, the context binary the QNN EP writes next to it, and ``cache_meta.json``, which is written last
-        and marks the entry complete. The key covers what changes the compiled context or whether it still
-        loads: the model file (path, size, mtime), the onnxruntime / onnxruntime_qnn versions (taken from the
-        installed distributions when a module has no ``__version__``), the QNN EP and QNN backend libraries
-        (path, size, mtime: they change with the QAIRT version even without version metadata), the provider
-        options, the NPU device ORT reports and the SoC. Cache dir: QAI_ORTQNN_CACHE_DIR, default the model's
-        own directory. (Files next to a model, e.g. external weight data, are not part of the key.)
-        """
-        model_fp = self._file_fingerprint(self.model_path)
-        try:
-            ep_library = ortq.get_library_path() if hasattr(ortq, "get_library_path") else None
-        except Exception:
-            ep_library = None
-        runtime = [
-            str(getattr(ort, "__version__", "") or self._dist_version("onnxruntime", "onnxruntime-qnn")),
-            str(getattr(ortq, "__version__", "") or self._dist_version("onnxruntime-qnn", "onnxruntime_qnn")),
-            self._file_fingerprint(ep_library),
-            self._file_fingerprint(backend_path),
-        ]
-        key_src = {
-            "format": self._CACHE_FORMAT,
-            "model": model_fp,
-            "runtime": runtime,
-            "provider_options": sorted([str(k), str(v)] for k, v in self._provider_options.items()),
-            "device": self._device_fingerprint(device),
-            "soc": self._soc_fingerprint(),
-        }
-        blob = json.dumps(key_src, sort_keys=True, default=lambda o: type(o).__name__)
-        key = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
-        stem = os.path.splitext(os.path.basename(self.model_path))[0]
-        root = os.environ.get("QAI_ORTQNN_CACHE_DIR", "").strip() or os.path.dirname(os.path.abspath(self.model_path))
-        entry_dir = os.path.join(root, self._CACHE_DIR_NAME, f"{stem}_{key}")
-        return {
-            "key": key,
-            "dir": entry_dir,
-            "ctx": os.path.join(entry_dir, f"{stem}_ctx.onnx"),
-            "meta": os.path.join(entry_dir, self._CACHE_META_NAME),
-            "prefix": f"{stem}_",
-            "model_path": os.path.normcase(os.path.abspath(self.model_path)),
-            "model": model_fp,
-            "runtime": runtime,
-        }
-
-    @staticmethod
-    def _read_cache_meta(path):
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                meta = json.load(fh)
-        except (OSError, ValueError):
-            return None
-        return meta if isinstance(meta, dict) else None
-
-    def _cache_entry_state(self, entry):
-        """``(state, reason)`` of the cache entry on disk. Only an entry that is provably unusable is "damaged".
-
-        - ``"absent"``: no entry directory.
-        - ``"incomplete"``: a directory without ``cache_meta.json``: it was never committed (the process that wrote
-          it died, or is still compiling), so nothing in it can be trusted.
-        - ``"damaged"``: ``cache_meta.json`` is not valid JSON or does not describe this entry, the context model is
-          missing, or a file that the metadata lists is missing or shorter than recorded (truncated).
-        - ``"unreadable"``: ``cache_meta.json`` cannot be read right now (permissions, a lock): nothing is known.
-        - ``"ok"``: committed, and every recorded file is there in full. It may still fail to load.
-        """
-        if not os.path.isdir(entry["dir"]):
-            return "absent", ""
-        try:
-            with open(entry["meta"], "r", encoding="utf-8") as fh:
-                meta = json.load(fh)
-        except FileNotFoundError:
-            return "incomplete", "it was never committed (cache_meta.json is missing)"
-        except ValueError as e:
-            return "damaged", f"cache_meta.json is not valid JSON ({e})"
-        except OSError as e:
-            return "unreadable", f"cache_meta.json cannot be read ({e})"
-        if not isinstance(meta, dict) or meta.get("format") != self._CACHE_FORMAT or meta.get("key") != entry["key"]:
-            return "damaged", "cache_meta.json does not describe this entry"
-        files = meta.get("files")
-        if isinstance(files, dict):
-            for name, size in files.items():
-                try:
-                    actual = os.path.getsize(os.path.join(entry["dir"], str(name)))
-                except OSError:
-                    return "damaged", f"{name} is missing"
-                if not isinstance(size, int) or actual < size:
-                    return "damaged", f"{name} is truncated ({actual} of {size} bytes)"
-        if not os.path.isfile(entry["ctx"]):
-            return "damaged", "the context model is missing"
-        return "ok", ""
-
-    @staticmethod
-    def _entry_files(entry) -> dict:
-        """{path relative to the entry directory: size} of everything the entry holds (except its metadata)."""
-        files = {}
-        for root, _dirs, names in os.walk(entry["dir"]):
-            for name in names:
-                path = os.path.join(root, name)
-                if path == entry["meta"] or name.endswith(".tmp"):
-                    continue
-                try:
-                    files[os.path.relpath(path, entry["dir"]).replace(os.sep, "/")] = os.path.getsize(path)
-                except OSError:
-                    continue
-        return files
-
-    def _commit_cache_entry(self, entry) -> None:
-        """Write cache_meta.json, atomically and last: only from now on the entry counts as complete. It lists the
-        files of the entry with their sizes, which is how a missing or truncated file is recognized later."""
-        meta = {"format": self._CACHE_FORMAT, "key": entry["key"], "model_path": entry["model_path"],
-                "model": entry["model"], "runtime": entry["runtime"], "files": self._entry_files(entry),
-                "created": int(time.time())}
-        tmp = f"{entry['meta']}.{os.getpid()}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(meta, fh, indent=1)
-            os.replace(tmp, entry["meta"])
-        except OSError as e:
-            print(f"[OnnxRuntimeContext] Warning: could not write {entry['meta']} ({e}); "
-                  "the context cache is compiled again next time.")
-            with contextlib.suppress(OSError):
-                os.remove(tmp)
-
-    @staticmethod
-    def _remove_cache_entry(entry) -> None:
-        if os.path.isdir(entry["dir"]):
-            shutil.rmtree(entry["dir"], ignore_errors=True)
-
-    @staticmethod
-    def _set_aside_cache_entry(entry):
-        """Rename the entry directory (``<dir>.suspect``) so that a new entry can be compiled while the old one is
-        still intact. Returns the new path, or None when it cannot be renamed (e.g. a file is still open)."""
-        aside = entry["dir"] + ".suspect"
-        try:
-            if os.path.isdir(aside):
-                shutil.rmtree(aside)        # left over from an earlier run
-            os.rename(entry["dir"], aside)
-        except OSError:
-            return None
-        return aside
-
-    @staticmethod
-    def _restore_cache_entry(entry, aside) -> None:
-        """Put a set-aside entry back: it was not proven bad, so it stays what it was."""
-        try:
-            os.rename(aside, entry["dir"])
-        except OSError as e:
-            print(f"[OnnxRuntimeContext] Warning: could not restore the context cache {entry['dir']} ({e}); "
-                  f"it is kept at {aside}.")
-
-    def _remove_stale_cache_entries(self, entry) -> None:
-        """Delete the other entries of this model file whose model file is not the current one any more (an older
-        version of it): they can never be used again. Everything else is kept, because it can still be valid for
-        someone: entries of other models, entries for other provider options or devices, entries compiled with
-        other onnxruntime / onnxruntime_qnn / QNN libraries (another Python environment may use the same model
-        directory), and directories without our metadata."""
-        parent = os.path.dirname(entry["dir"])
-        try:
-            names = os.listdir(parent)
-        except OSError:
-            return
-        for name in names:
-            path = os.path.join(parent, name)
-            if path == entry["dir"] or not name.startswith(entry["prefix"]) or not os.path.isdir(path):
-                continue
-            meta = self._read_cache_meta(os.path.join(path, self._CACHE_META_NAME))
-            if not meta or meta.get("model_path") != entry["model_path"]:
-                continue
-            if meta.get("model") != entry["model"]:
-                print(f"[OnnxRuntimeContext] Removing context cache of an older version of the model: {path}")
-                shutil.rmtree(path, ignore_errors=True)
-
-    def _qnn_session_options(self, ort, device):
-        """SessionOptions of a QNN session on ``device`` (thread settings, strict placement, provider options)."""
-        so = ort.SessionOptions()
-        self._apply_session_tuning(so)
-        if self._strict_npu:
-            # ORT fails the session instead of assigning a node to the CPU execution provider.
-            so.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-        # NOTE: We intentionally do NOT disable ORT-level graph optimizations or
-        # set enable_htp_graph_finalization_optimization_level here. Doing so
-        # prevents ORT's layout transformer from reconciling the
-        # com.ms.internal.nhwc nodes the QNN EP inserts. Leaving the defaults in
-        # place mirrors the proven yolov8_det-npu.py path.
-        so.add_provider_for_devices([device], self._provider_options)
-        return so
-
-    def _cached_qnn_session(self, ort, ortq, device, backend_path):
-        """QNN session through the EPContext cache: load the committed cache entry, or compile the model into a
-        new one.
-
-        A cache entry is deleted only when it is known to be bad:
-
-        - it is incomplete (never committed) or damaged (invalid or foreign metadata, a missing or truncated
-          file): it is deleted and compiled again;
-        - its files look intact but it fails to load: the failure may have nothing to do with the cache (NPU busy,
-          out of memory, ...), so the entry is only set aside, and the model is compiled into a new entry. If that
-          works, the old entry was the problem and is deleted; if it does not, the old entry is put back;
-        - its metadata cannot be read, or it cannot be set aside: the entry is not touched and the model is
-          compiled without a cache this time.
-        """
-        entry = self._context_cache_entry(ort, ortq, device, backend_path)
-        print(f"[OnnxRuntimeContext]ctx_path: {entry['ctx']}")
-        state, why = self._cache_entry_state(entry)
-        aside = None
-        if state == "ok":
-            try:
-                print(f"[OnnxRuntimeContext]Loading cached context from: {entry['ctx']}")
-                return ort.InferenceSession(entry["ctx"], self._qnn_session_options(ort, device))
-            except Exception as e:
-                aside = self._set_aside_cache_entry(entry)
-                if aside is None:
-                    print(f"[OnnxRuntimeContext] Warning: the cached context could not be loaded ({e}) and cannot be "
-                          "set aside; leaving it as it is and compiling the model without a cache.")
-                    return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
-                print(f"[OnnxRuntimeContext] Warning: the cached context could not be loaded ({e}). Its files look "
-                      "intact, so it is only deleted if the model compiles into a new cache.")
-        elif state == "unreadable":
-            print(f"[OnnxRuntimeContext] Warning: {why}; leaving the context cache as it is and compiling the "
-                  "model without a cache.")
-            return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
-        elif state != "absent":     # incomplete / damaged: provably not usable
-            print(f"[OnnxRuntimeContext] Deleting the unusable context cache {entry['dir']}: {why}")
-            self._remove_cache_entry(entry)
-        try:
-            os.makedirs(entry["dir"], exist_ok=True)
-        except OSError as e:
-            print(f"[OnnxRuntimeContext] Warning: cannot create the context cache directory {entry['dir']} ({e}); "
-                  "compiling the model without a cache.")
-            if aside:
-                self._restore_cache_entry(entry, aside)
-            return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, device))
-        so = self._qnn_session_options(ort, device)
-        so.add_session_config_entry("ep.context_enable", "1")
-        so.add_session_config_entry("ep.context_file_path", entry["ctx"])
-        print(f"[OnnxRuntimeContext]Generating context cache at: {entry['ctx']}")
-        try:
-            sess = ort.InferenceSession(self.model_path, so)
-        except Exception:
-            self._remove_cache_entry(entry)    # never leave a half-written entry behind
-            if aside:
-                self._restore_cache_entry(entry, aside)
-            raise
-        if aside:
-            # The model compiles, so the earlier failure was caused by that cache entry: now it is proven bad.
-            print(f"[OnnxRuntimeContext] The model compiles without the old context cache; deleting it ({aside}).")
-            shutil.rmtree(aside, ignore_errors=True)
-        if os.path.isfile(entry["ctx"]):
-            self._commit_cache_entry(entry)
-            self._remove_stale_cache_entries(entry)
-        else:
-            print("[OnnxRuntimeContext] Warning: the QNN execution provider wrote no context cache; "
-                  "the model is compiled again next time.")
-            self._remove_cache_entry(entry)
-        return sess
-
-    def _check_placement(self, sess) -> None:
-        """strict_npu: a session that only has the CPU execution provider is not an NPU session."""
-        if not self._strict_npu:
-            return
-        providers = list(sess.get_providers())
-        if not [p for p in providers if p != "CPUExecutionProvider"]:
-            raise RuntimeError(f"strict_npu: the session runs on the CPU only (providers: {providers})")
 
     @staticmethod
     def _select_backend_path(ortq):
@@ -864,11 +448,6 @@ class OnnxRuntimeContext:
                 return False
 
         npu_devices = [d for d in qnn_devices if _is_npu(d)]
-        if self._strict_npu and not npu_devices:
-            raise RuntimeError(
-                "strict_npu: the QNN execution provider exposes no NPU device "
-                f"(devices: {[str(getattr(d, 'device', d)) for d in qnn_devices]})"
-            )
         chosen_device = npu_devices[0] if npu_devices else qnn_devices[0]
 
         backend_path = self._select_backend_path(ortq)
@@ -879,6 +458,13 @@ class OnnxRuntimeContext:
         if self._env_true("QAI_ORTQNN_ENABLE_HTP_FP16", "1"):
             self._provider_options["enable_htp_fp16_precision"] = "1"
 
+        so = ort.SessionOptions()
+        # NOTE: We intentionally do NOT disable ORT-level graph optimizations or
+        # set enable_htp_graph_finalization_optimization_level here. Doing so
+        # prevents ORT's layout transformer from reconciling the
+        # com.ms.internal.nhwc nodes the QNN EP inserts. Leaving the defaults in
+        # place mirrors the proven yolov8_det-npu.py path.
+        so.add_provider_for_devices([chosen_device], self._provider_options)
         print(f"[OnnxRuntimeContext]use_context_cache: {use_context_cache}")
         if self._model_has_epcontext(self.model_path):
             # The model is ALREADY a precompiled EPContext wrapper (its graph
@@ -891,100 +477,90 @@ class OnnxRuntimeContext:
             # the embedded/adjacent context binary.
             print("[OnnxRuntimeContext] Model is already an EPContext graph; "
                   "loading precompiled QNN context directly (no recompile).")
-            return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, chosen_device))
+            return ort.InferenceSession(self.model_path, so)
         if use_context_cache:
-            # Compile/serialize the QNN HTP graph into an EPContext binary once; later runs load the
-            # prebuilt context instead of re-partitioning and compiling the float32 graph. The entry
-            # is keyed over the model and the settings (see _context_cache_entry).
-            return self._cached_qnn_session(ort, ortq, chosen_device, backend_path)
-        return ort.InferenceSession(self.model_path, self._qnn_session_options(ort, chosen_device))
-
-    def _cpu_session(self, ort):
-        so = ort.SessionOptions()
-        self._apply_session_tuning(so)
-        return ort.InferenceSession(self.model_path, sess_options=so, providers=["CPUExecutionProvider"])
+            # Compile/serialize the QNN HTP graph into an EPContext binary that
+            # sits next to the model. On subsequent runs ORT loads the prebuilt
+            # context instead of re-partitioning the float32 graph.
+            #
+            # ORT derives the context file name as "<model_stem>_ctx.onnx" by
+            # default; we set it explicitly so we can detect/reuse it.
+            ctx_path = os.path.splitext(self.model_path)[0] + "_ctx.onnx"
+            print(f"[OnnxRuntimeContext]ctx_path: {ctx_path}")
+            if os.path.exists(ctx_path):
+                # A previously-compiled context exists: load it directly. This
+                # reuses the precompiled graph and avoids the
+                # "EP context model ... exists already" generation error.
+                load_so = ort.SessionOptions()
+                load_so.add_provider_for_devices([chosen_device], self._provider_options)
+                print(f"[OnnxRuntimeContext]Loading cached context from: {ctx_path}")
+                return ort.InferenceSession(ctx_path, load_so)
+            # ctx file does not exist yet: ask QNN EP to compile and save it.
+            so.add_session_config_entry("ep.context_enable", "1")
+            so.add_session_config_entry("ep.context_file_path", ctx_path)
+            print(f"[OnnxRuntimeContext]Generating context cache at: {ctx_path}")
+            return ort.InferenceSession(self.model_path, so)
+        return ort.InferenceSession(self.model_path, so)
 
     def _create_session(self, ort, ortq):
         """Create an ORT InferenceSession, preferring the QNN HTP (NPU) backend.
 
         Strategy:
-          1. Create the QNN/HTP session. By default (QAI_ORTQNN_CONTEXT_CACHE=on) this goes through the
-             EPContext cache: the first run compiles the model into it, later runs load it. With auto /
-             off the model is loaded directly.
-          2. auto only: if that fails with the known layout-transform error, retry once
+          1. Try the direct QNN/HTP session (no context cache).
+          2. If that fails with the known layout-transform error, retry once
              using the EPContext precompile workaround.
-          3. Fall back to CPUExecutionProvider on any remaining failure, unless
-             strict_npu is set: then RuntimeError is raised instead.
+          3. Fall back to CPUExecutionProvider on any remaining failure.
         """
-        strict = self._strict_npu
         if ortq is None:
-            if strict:
-                raise RuntimeError("strict_npu: onnxruntime_qnn is not available; refusing to run on the CPU.")
             self._provider_mode = "cpu"
             self._provider_options = {}
             print(f"[OnnxRuntimeContext] Running on CPU. ")
-            return self._cpu_session(ort)
+            return ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
 
-        cache_mode = self._context_cache_mode()
-        first_uses_cache = cache_mode == "on"
-        last_exc = None
-
-        # Attempt 1: QNN/HTP session (through the EPContext cache unless the mode is auto / off).
+        # Attempt 1: direct QNN/HTP session.
         try:
-            sess = self._build_qnn_session(ort, ortq, use_context_cache=first_uses_cache)
-            self._check_placement(sess)
+            sess = self._build_qnn_session(ort, ortq, use_context_cache=True)
             self._provider_mode = "qnn-htp"
             print(f"[OnnxRuntimeContext]Running on HTP (NPU). "
                   f"Active providers: {sess.get_providers()}")
             return sess
         except Exception as e:
-            last_exc = e
             err = str(e)
-            print(f"[OnnxRuntimeContext] QNN/HTP session failed: {err}")
+            print(f"[OnnxRuntimeContext] Direct QNN/HTP session failed: {err}")
 
             # Check for x86 emulation errors on ARM64 systems
             if "0xc000026f" in err or "x86 emulation" in err.lower() or "internal error" in err.lower():
                 print("[OnnxRuntimeContext] ERROR: x86 emulation subsystem error detected!")
                 print("[OnnxRuntimeContext] This may indicate an incompatible onnxruntime_qnn build")
                 print("[OnnxRuntimeContext] for your ARM64 system (Windows on Snapdragon).")
-                if strict:
-                    raise RuntimeError(f"strict_npu: no NPU session for {self.model_path}: {err}") from e
                 print("[OnnxRuntimeContext] Falling back to CPU execution.")
                 self._provider_mode = "cpu"
                 self._provider_options = {}
-                return self._cpu_session(ort)
+                return ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
 
-            # Attempt 2 (mode auto): EPContext precompile workaround for the layout-transform
-            # bug ("com.ms.internal.nhwc ... graph is now invalid"). Mode on already used it.
+            # Attempt 2: EPContext precompile workaround for the layout-transform
+            # bug ("com.ms.internal.nhwc ... graph is now invalid").
             if ("com.ms.internal.nhwc" in err or "graph is now invalid" in err) and \
-               cache_mode == "auto" and self._env_true("QAI_ORTQNN_TRY_CONTEXT_CACHE", "1"):
+               self._env_true("QAI_ORTQNN_TRY_CONTEXT_CACHE", "1"):
                 try:
                     print("[OnnxRuntimeContext] Retrying with EPContext precompile "
                           "(ep.context_file_path) workaround ...")
                     sess = self._build_qnn_session(ort, ortq, use_context_cache=True)
-                    self._check_placement(sess)
                     self._provider_mode = "qnn-htp"
                     print(f"[OnnxRuntimeContext]Running on HTP (NPU) via EPContext. "
                           f"Active providers: {sess.get_providers()}")
                     return sess
                 except Exception as e2:
-                    last_exc = e2
                     print(f"[OnnxRuntimeContext] EPContext workaround also failed: {e2}")
                     print("[OnnxRuntimeContext] This onnxruntime_qnn build cannot run "
                           "this raw float32 ONNX graph on the HTP. Use a QNN-optimized "
                           "(e.g. Olive QnnPreprocess) or quantized ONNX model, or a "
                           "compiled .bin model, to execute on the NPU.")
 
-        if strict:
-            raise RuntimeError(
-                f"strict_npu: could not create an NPU session for {self.model_path}; "
-                f"CPU fallback is disabled. Last error: {last_exc}"
-            ) from last_exc
-
         # Fallback: CPU.
         self._provider_mode = "cpu"
         self._provider_options = {}
-        sess = self._cpu_session(ort)
+        sess = ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
         print(f"[OnnxRuntimeContext]Running on CPU. "
               f"Active providers: {sess.get_providers()}")
         return sess
@@ -1627,8 +1203,7 @@ class QNNContext(_QNNContextBase):
                  deviceID: int = 0,
                  coreIdsStr: str = "None",
                  enable_graphs=None,
-                 profiling=None,
-                 strict_npu=None
+                 profiling=None
                  ) -> None:
         """Load a QNN model from `model_path`
         Args:
@@ -1640,9 +1215,6 @@ class QNNContext(_QNNContextBase):
                 process-wide level of ``QNNConfig.Config(profiling_level=...)`` is not changed, so
                 contexts created by other threads at the same time are not affected. ``None`` (default):
                 the process-wide level. Applies to QNN models; ignored for .onnx / .tflite / .pte models.
-            strict_npu: .onnx models only: never run on the CPU; fail with RuntimeError instead of
-                falling back (``None``: environment variable ``QAI_ORTQNN_STRICT_NPU``). QNN context
-                binaries always run on the configured QNN backend.
         """
         super().__init__()
         self.model_path = model_path
@@ -1657,7 +1229,7 @@ class QNNContext(_QNNContextBase):
         self._validate_model_path()
 
         if self._is_onnx_model:
-            self.m_context = OnnxRuntimeContext(model_name, model_path, False, strict_npu=strict_npu)
+            self.m_context = OnnxRuntimeContext(model_name, model_path, False)
             _register_context(self)
             return
 
