@@ -196,10 +196,6 @@ onBeforeUnmount(() => {
             :data-testid="`ext-menu-item-${e.name}`"
             @click="pick(e.name)"
           >
-            <span
-              class="ext-mode__icon"
-              aria-hidden="true"
-            >{{ e.icon || "🧩" }}</span>
             <span>{{ shown(e) }}</span>
           </button>
           <p
@@ -256,8 +252,7 @@ onBeforeUnmount(() => {
   font-size: var(--text-sm); text-align: left; cursor: pointer;
 }
 .ext-mode__item:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
-.ext-mode__item > span:not(.ext-mode__icon) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ext-mode__icon { width: 18px; text-align: center; flex-shrink: 0; }
+.ext-mode__item > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ext-mode__empty { margin: 4px 10px; font-size: var(--text-xs); color: var(--text-secondary); }
 .ext-mode__sep { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
 </style>
