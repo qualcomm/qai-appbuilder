@@ -1163,7 +1163,7 @@ export function activate(host) {
             saved.username = String((status && status.username) || "");
             saved.password = "";
             saved.timeout = String(stored.timeout == null ? 60 : stored.timeout);
-            Object.assign(values, saved);
+            for (const key of Object.keys(values)) values[key] = saved[key];
           } catch (err) {
             error.value = message(err);
           }

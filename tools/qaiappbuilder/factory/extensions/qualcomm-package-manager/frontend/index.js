@@ -769,7 +769,7 @@ export function activate(host) {
             saved.qsc_api_key = "";
             saved.qsc_user_id = String(stored.qsc_user_id || "");
             saved.timeout = String(stored.timeout == null ? 60 : stored.timeout);
-            Object.assign(values, saved);
+            for (const key of Object.keys(values)) values[key] = saved[key];
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
           } catch (err) {

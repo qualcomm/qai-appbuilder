@@ -62,7 +62,7 @@ describe("qualcomm skill manager front end", () => {
   it("uploads a picked ZIP and fills in the saved path", async () => {
     const { api, panel } = load("x_appbuilder");
     const upload = vi.fn().mockResolvedValue({ path: "C:\\data\\uploads\\model\\01_pack.zip" });
-    Object.assign(api.http, { upload });
+    (api.http as Record<string, unknown>).upload = upload;
     const w = mount(panel, { props: { open: true } });
     await flushPromises();
     const input = w.get('input[type="file"]');

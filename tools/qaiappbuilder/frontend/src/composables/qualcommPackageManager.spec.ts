@@ -66,7 +66,7 @@ function build(opts: Opts = {}) {
         const method = init?.method ?? "GET";
         calls.push({ path: url === CONFIG ? "config" : url.replace(ROUTES, ""), method, body });
         if (url === CONFIG) {
-          if (method === "PUT") Object.assign(stored, body.values);
+          if (method === "PUT") for (const [key, value] of Object.entries(body.values)) stored[key] = value;
           return { values: { ...stored }, secrets_set: {} };
         }
         const path = url.replace(ROUTES, "");
