@@ -1,9 +1,11 @@
 # appbuilder 扩展与 ModelBuilder（MB）扩展兼容方案
 
 > 状态：草案，待评审
+> 清单每个字段与前后端每个接口的含义见同目录 [`x_appbuilder-extension-api-reference.md`](x_appbuilder-extension-api-reference.md)。
 > 范围：qai-appbuilder（下称 appbuilder）用户扩展框架、`factory/extensions/` 下 4 个现有扩展；MB 仓库 `C:\work\code\QAIModelBuilder`
 > 依据：两边源码只读分析（见文末"依据文件"）。对照版本：MB `main` @ `d12d2c16b`（2026-12-22），appbuilder `release/3.3.0` @ `79e815d9`。未经原型验证的结论已标"待核实"。
 > 修订：2026-12-22 按 MB 源码逐条核对，修正 `data_root`、secret 存储、设置值读取、设置表单、阶段限制、MCP 删除行为等结论（见 §4、§7、§8、§11）。
+> 修订：2026-12-23 用 system-info 1.1.1 → 1.1.3 在 MB 上实测导入，补充"无 mode 的用户包在 MB 上看不到、模型调不到工具"的结论（见 §6.4，并同步 §9、§10、§12）。
 > 评审：需要 MB 开发人员确认的内容汇总在 §0，正文对应位置以 **【MB-n】** 标注。
 
 ---
@@ -183,7 +185,7 @@
 |---|---|---|
 | `prompts[]` | `prompts[]` | `when: always/active`；MB 无等价机制（见 §6） |
 | `ui.icon` | `ui.icon` | 扩展菜单图标 |
-| `ui.actions[]` | `ui.actions[]` | 按钮动作、设置页按钮 |
+| `ui.actions[]` | `ui.actions[]` | 只用于设置页按钮和斜杠命令；输入框按钮用 `api.modes` 的工具栏（两边同一份），清单里写普通按钮会加载失败 |
 | `ui.commands[]` | `ui.commands[]` | 斜杠命令；MB 上不可用，只是少一个入口 |
 | `tools.<name>.opens_panel` / `opens_panel_key` | `tools[].opens_panel*` | 工具成功后打开面板；按工具名映射，避免放宽 MB 的 `tool` 对象 |
 | `mcp_servers[]`、`dynamic_mcp_servers` | 同名 | 见 §7 |
@@ -226,7 +228,7 @@
 |---|---|---|
 | 导入 | 把 `python/` 插到 `sys.path` 后 `import_module(python_package)` | 同样做法 |
 | 构建 | `build_services(ctx)` → `services`；**必须是同步函数**，返回 awaitable 判为 `contract.conflict` | 依次调用；**按 MB 规则强制阶段限制** |
-| 接线 | `wire_into_chat(ctx, services)`，必须同步；`register_chat_tool` 只能在这里调（`@_phases(WIRE)`） | 同上 |
+| 接线 | `wire_into_chat(ctx, services)`，必须同步，且**必须返回所注册工具名的元组**（没有则返回 `()`，MB 上返回 `None` 会使扩展不可用）；`register_chat_tool` 只能在这里调（`@_phases(WIRE)`） | 同上 |
 | 启动 | `on_startup(ctx, *, is_primary)` | 调用，`is_primary=True` |
 | 关闭 | `on_shutdown(ctx)`，逆依赖序，有超时 | 卸载和重载时调用，取代 `on_unload` |
 | 会话关闭 | `on_conversation_close(ctx, conversation_id, *, reason)` | 可选，接到会话删除流程上 |
@@ -272,7 +274,7 @@
 | `host_name` | 只读，值 `"x_appbuilder"`。MB 上不存在 **【MB-2】** |
 | `set_mcp_servers(specs)` | **新增**，取代只能在 `activate` 中调用的 `register_mcp_server`。提交本扩展当前应有的全部 MCP 服务器（期望状态），任何阶段都可调用。见 §7.5 |
 | `await apply_mcp()` | **新增**。等 MCP 注册表同步完成：被去掉的服务器已断开、子进程已退出。见 §7.5 |
-| `register_action(id, handler)` | 保留，对应 `x_appbuilder.ui.actions` |
+| `register_action(id, handler)` | 保留，对应 `x_appbuilder.ui.actions`（设置页按钮 / 斜杠命令） |
 | `host_settings()` | 返回 `settings_schema` 非 secret 字段的当前值（含默认值），供 §4.2 的 `read_settings` 使用 |
 
 ### 4.4 不实现的 MB 成员
@@ -344,6 +346,55 @@ MB 没有扩展级的独立提示词。可用途径：
 - 每个扩展同时把核心说明写成扩展**自己目录内**的 skill：`skills/<id>/SKILL.md`。在 `description` 里写清触发条件。两边都会扫描扩展的 `skills_dir`。
 - 不放进 MB 内置的 skills 目录。
 - 限制：skill 由模型决定是否读取，"提交前必须用户确认"这类硬规则在 MB 上没有强制注入的保障。接受这一降级。**【MB-8】**
+
+### 6.4 在 MB 上出现在聊天界面、并让模型调到工具（实测）
+
+**背景**：§9 写过"用户包可以不声明 mode"，这在 MB 上只表示"能加载"。2026-12-23 用 system-info 1.1.1（只声明了 `contributes.tools` 和 `skills`，没有 mode）在 MB 上导入实测：后端日志是 `reload_complete ... loaded`，`GET /api/extensions` 里该包 `available: true`、`enabled: true`、`tool_details[].registered: true`，但聊天输入框下方的"扩展"菜单里没有它，模型也调不到 `system_info`。
+
+**要让一个扩展出现在"扩展"菜单并让模型调用其工具，清单需要同时满足三点：**
+
+| # | 要求 | 原因与表现 |
+|---|---|---|
+| 1 | 声明 `contributes.modes[]`，且 `toolbar.enabled_by_default: true` | "扩展"菜单和"设置 → 扩展 → 工具栏"列表的条目都来自 mode 声明（`mode_details`）。没有 mode 就没有 toolbar key，两处都不出现。`enabled_by_default` 默认 false，需要显式写 true，否则要用户到工具栏列表里手动打开 |
+| 2 | mode 上写 `"skill": "<skill 目录名>"`（可选） | 进入该 mode 时 MB 加载这个 skill 的 `SKILL.md` 作为 feature skill（日志：`loaded feature SKILL for tool_mode='...'`）。不写也能进入 mode，只是不自动带 skill |
+| 3 | 每个要给模型用的工具写 `"advertise_modes": ["<mode id>"]` | 没写时，工具属于"基础工具集"。实测：对话开着"省 token 模式"时（日志 `chat.saving_mode.applied`，被加禁用的工具），这一轮的工具列表（`tools_count=16`）里没有 `system_info`，模型回答"我这里没有 system_info 工具"，转而用 `run_code` 绕过；用户在"本会话能力配置 → 扩展"里手动勾上扩展后才能调用。写了 `advertise_modes` 后，进入对应 mode 的那一轮工具会自动提供给模型，用户不用再手动勾选（1.1.3 验证通过） |
+
+> 第 3 点的原因是依据 `saving_mode` 与 `advertise_modes` 的代码路径推断的：日志只记录了被禁工具的数量（15 个），没有记录名字，所以"`system_info` 一定属于被禁的那一组"没有被日志直接证实。可靠的是前后对比：加 `advertise_modes` 之前调不到，加之后能调到。
+
+**示例（system-info 1.1.3）**
+
+```jsonc
+"contributes": {
+  "modes": [{
+    "id": "system-info",                 // kebab-case，tool_mode 的取值
+    "toolbar_key": "system_info",         // snake_case
+    "display_name": { "en": "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊" },
+    "skill": "system-info",               // = skills[].dir 的目录名
+    "intro_card": false,
+    "toolbar": { "enabled_by_default": true, "order": 80 }
+  }],
+  "tools": [{
+    "name": "system_info", "group": "read", "result_category": "query",
+    "mutating": false, "read_only_ok": true,
+    "advertise_modes": ["system-info"]    // = 上面 mode 的 id
+  }]
+}
+```
+
+**对 appbuilder 侧的影响**
+- §3.2 已规定 appbuilder 忽略 `contributes.modes`，所以加 mode 不影响 appbuilder。
+- `contributes.tools[].advertise_modes` 是 MB 的字段。appbuilder 解析工具声明时必须容忍它（忽略即可）。若 appbuilder 对 `contributes.tools[]` 按"不允许额外键"严格校验（§3.2 说这是 MB 的规则），要给它放行。
+- 双宿主扩展因此要同时带上 mode 和 `advertise_modes`：appbuilder 上用 `x_appbuilder.ui` 的按钮、动作和 prompts，MB 上用 mode 入口。
+- `advertise_modes` 的另一个效果是：mode 外不再把该工具放进基础工具集，所以不进入"省 token"的那组禁用工具。
+
+**实测中踩到的其他点**
+- 导入后后端是热加载的，但**前端要用较新的构建**。实测时 `frontend/dist` 是 12 月 9 日构建的，而 `src` 此后有大量改动（含用户扩展的运行时同步逻辑）；重新 `pnpm build:fast` 并强刷之后，"本机信息"才出现在"扩展"菜单。导入后菜单仍不出现时，先核对前端构建时间，再看扩展卡片状态。
+- 打 zip 时包内必须有顶层目录 `<name>/`（如 `system-info/extension.json`），排除 `__pycache__` 和 `.pyc`。
+- （历史记录；现在输入框按钮只能用工具栏实现，`ui.actions` 不再生成按钮）**appbuilder 的子按钮（`x_appbuilder.ui.actions`）在 MB 上不显示**：MB 忽略 `x_appbuilder`，模式工具栏只显示"本机信息 / system-info / 技能 / 退出模式"。最小改法是给 mode 加声明式 `intro_card`（schema 允许 `badge`/`title`/`summary`/`chips[]`，均为三语对象）：`chips` 对应 appbuilder 的两个动作，点击把提示词填进输入框（不自动发送），入口在输入框上方的 ⓘ 引导弹层里，不在工具栏上。若要工具栏上直接有按钮，需要带 `frontend/index.js` 的 ESM 包自定义 mode 工具栏（BoardPilot 的做法），代码量和维护成本都更高。system-info 1.1.4 试了前一种（声明式 `intro_card`），实测在 MB 上看不到入口，而且样式与内置 SSH 不一致；1.1.5 改用后一种：新增 `frontend/index.js`，用 `api.modes.register` 自定义工具栏，结构照抄内置 SSH 的 `ModeFrameSsh.vue`（`rit-left` 容器 + `rit-mode-badge` 退出徽标 + `rit-sep` + 两个 `rit-btn`），按钮点击调 `fillPrompt` 把提示词填进输入框。清单需要顶层 `"frontend": "frontend/index.js"`，导入时 MB 会要求用户确认代码（**待在 MB 上导入验证**）。
+  - **MB 前端扫描的坑**：MB 导入时用词法校验前端代码，`eval`、`Function`、`importScripts`、`Worker`、`SharedWorker` 这几个词哪怕只出现在 props 类型里（如 `type: Function`）也会被拒，表现为 422 `validation_failed: Archive is not a valid extension`。props 里用 `type: null`。
+  - **同一个包两边都能跑，不需要在扩展里判断宿主**：appbuilder 3.2.0 的前端扩展 API（`useExtensionFrontend.ts`）现在提供最小化的 `api.modes.register/has`。它按 MB 的规则校验（id kebab-case、toolbarKey snake_case、labelKey 以 `ext.<snake>.` 开头、不重复），再把 `toolbar` 画在输入框工具栏上（其余字段忽略）；按钮因此只写一份，菜单图标仍取 `x_appbuilder.ui.icon`。扩展代码写在 MB 上的写法即可，不要用 MB 独有的 `api.useI18n()`，改用两边都有的 `api.i18n.t`。system-info 1.1.7 在 appbuilder 前端测试环境里实测可正常激活。
+  - **点按钮直接发送提示词**：两边的前端 API 都有 `api.composer.submit(text)`（以用户身份发送），和只填入输入框的 `fillPrompt` 并列。system-info 1.1.8 的两个按钮改用 `submit`，点击即发送。
+- 想让工具默认出现在"本会话能力配置 → 扩展"的勾选列表里、而不依赖 mode，目前没有找到清单上的办法，**待核实**。
 
 ---
 
@@ -486,7 +537,7 @@ MB 的额外约束（已核实，appbuilder 加载时照此检查）：
 | `api.toast.success/error` | `api.components.useToast()` | 新增 `api.components.useToast` |
 | `api.fetch(path, {method, body})`，自动加前缀 `/api/ext/<name>/` | `api.http.json(path, init)`，路径须为完整 `/api/...`，`body` 为 JSON 字符串 | 新增 `api.http.json`；扩展改用完整路径 |
 | `api.upload(path, blob)` | `api.http.upload(path, FormData, onProgress?)` / `postForm` | 新增；扩展改用 `FormData` |
-| `api.sendPrompt(text)` | `api.composer.submit(text)` | 新增 `api.composer.submit`，可选 `fillPrompt` |
+| `api.sendPrompt(text)` | `api.composer.submit(text)` | 新增 `api.composer.submit`（直接发送）与 `api.composer.fillPrompt`（只填入输入框） |
 | `api.panel({id, title, component})` | `api.overlays.register({id, component})` + `api.overlays.open(id, props)`；入口按钮用 `api.composerActions.register` | 新增；**映射细节需原型验证** **【MB-15】** |
 | `api.closePanel()` | overlay 组件 emit `close` | 随 overlay 一起实现 |
 | `api.components.SettingsForm` | **带前端（ESM）的用户包，MB 不自动渲染 `settings_schema` 表单**；只有无前端的声明式包才有宿主表单。需用 `api.settingsSections.register` 自己注册设置页 | 新增 `api.settingsSections.register`；扩展自带一个通用设置表单组件（按 `settings_schema` 渲染），两边共用 **【MB-14】** |
@@ -524,7 +575,7 @@ MB 的额外约束（已核实，appbuilder 加载时照此检查）：
 | Python 只能 import 标准库、自己的包、SDK 白名单、第三方库 | 业务模块只用标准库和 `psutil`、`packaging`；**入口的 `from qai.ext import ...` 不符合**（MB 上模块不存在，顶层 import 会直接导入失败），见 §4.5 |
 | 第三方依赖通过 `requires.python` 声明 | 需补：system-info 的 `psutil`，skill-manager 的 `packaging` |
 | 含代码的包加载前需用户确认，代码改动后再次确认 | MB 的固有行为，无需处理 |
-| 用户包可以不声明 mode | 无影响 |
+| 用户包可以不声明 mode | 能加载，但**不会出现在聊天输入框的"扩展"菜单，模型默认也调不到它的工具**（实测，见 §6.4）。要在 MB 上使用，必须声明 mode，并给工具写 `advertise_modes` |
 
 另外：
 - MB 的 import 白名单只在 CI 中检查，不对用户目录扩展在加载时强制（见 §4.5）。加载时只做语法解析、钩子签名检查，并拒绝 `python/` 下包以外的可导入名字。
@@ -545,7 +596,7 @@ MB 的额外约束（已核实，appbuilder 加载时照此检查）：
 
 | 扩展 | 清单 | 后端入口 | 前端 | 其他 |
 |---|---|---|---|---|
-| system-info | 改为 v2 + `x_appbuilder`；补 `requires.python: ["psutil"]` | `activate` 拆成 `wire_into_chat`；`register_tool` 改为 `register_chat_tool`；`register_action` 放进 appbuilder 分支 | 无前端 | prompts 转 skill |
+| system-info | 改为 v2 + `x_appbuilder`；补 `requires.python: ["psutil"]`；**补 `contributes.modes`（含 `skill`、`toolbar.enabled_by_default: true`）和工具的 `advertise_modes`（§6.4，MB 上实测 1.1.3 通过）** | `activate` 拆成 `wire_into_chat`；`register_tool` 改为 `register_chat_tool`；`register_action` 放进 appbuilder 分支 | 无前端 | prompts 转 skill |
 | qualcomm-case-manager | 同上；`settings` 改为 `settings_schema`；`opens_panel`、`commands`、`actions` 放进 `x_appbuilder` | 2 个工具；12 个路由改为 `APIRouter`；附件上传改用 `UploadFile` | `api.fetch/panel/toast/sendPrompt/closePanel/SettingsForm` 按 §8 改写；目录 `web/` → `frontend/` | prompts 转 skill |
 | qualcomm-package-manager | 同上 | 5 个工具；5 个路由改为 `APIRouter`；sqlite 账本放在 `data_root / "ext_data" / <name>` | 同上 | prompts 转 skill |
 | qualcomm-skill-manager | 同上；`dynamic_mcp_servers` 放进 `x_appbuilder`；补 `requires.python: ["packaging"]` | 6 个路由改为 `APIRouter`；appbuilder 分支用 `set_mcp_servers` + `apply_mcp`（§7.5）；安装路由返回 `mcp_server` 规格；`Packages` 增加 `staged_id`、`is_installed`、`server_specs(exclude=)`；pip 不可用时回退 `uv pip install --target`（§7.6）；MB 上考虑按版本目录安装（§7.5） | 按 §8 改写；按 `host_name` 分支实现 §7.3 / §7.5 流程 | prompts 转 skill |
@@ -562,7 +613,7 @@ MB 的额外约束（已核实，appbuilder 加载时照此检查）：
 | P1 MB 改动【MB-1】 | schema 顶层 `properties` 加入 `x_appbuilder`；`sdk/manifest.md` §1.1 表格补一行 | MB 相关测试（含 `test_manifest_doc_keys.py`、Vite 插件测试）通过；带 `x_appbuilder` 的清单能被 MB 加载；其他未知顶层键仍被拒 |
 | P2 appbuilder 清单 | 新解析器：v2 字段 + `x_appbuilder`；安装时报错规则 | 单元测试覆盖必填、格式错误、未知字段忽略 |
 | P3 appbuilder 后端 | 钩子加载流程与阶段限制；`ctx` 子集（`data_root`、`secret_store()`、`host_settings()`）；`host_name`；`register_chat_tool`（async handler + schema）；`register_router` 挂载 / 卸载 / 排空；`GET/PUT /api/extensions/{name}/config`；`set_mcp_servers` / `apply_mcp`；保留 prompts、actions；删除 v1 解析与 `reload_runtime` 分发 | system-info 在 appbuilder 上通过 |
-| P4 appbuilder 前端 | `api` 子集：`i18n`、`http`、`composer`、`overlays`、`composerActions`、`settingsSections`、`components.useToast`、`host_name`；前端准入检查（入口、相对 import、禁 `eval`） | 一个最小的面板扩展（含设置页）在两边都能显示 |
+| P4 appbuilder 前端 | `api` 子集：`i18n`、`http`、`composer`、`overlays`、`composerActions`、`settingsSections`、`components.useToast`、`host_name`、`modes`（只使用工具栏）；前端准入检查（入口、相对 import、禁 `eval`） | 一个最小的面板扩展（含设置页）在两边都能显示 |
 | P5 扩展迁移 | 顺序：system-info → skill-manager → package-manager → case-manager | 每个扩展在两边各跑一遍主流程 |
 | P6 收尾 | 打包脚本排除 `__pycache__`；作者文档；MB 上的用户提示（另议） | — |
 
@@ -580,6 +631,7 @@ MB 的额外约束（已核实，appbuilder 加载时照此检查）：
 | MB 带前端的包没有宿主设置表单 | 有设置项的扩展需自带表单组件 | 做一个两边共用的通用 `settings_schema` 表单组件 |
 | `api.panel` 到 overlay + composerAction 的映射不顺 | 3 个带面板的扩展前端改写量增大 | P4 先做原型 |
 | MB SDK 未冻结，接口会变 | appbuilder 实现需要跟进 | 只实现子集；固定对照的 MB 版本；加兼容性测试 **【MB-17】** |
+| 无 mode 的用户包在 MB 上不出现在"扩展"菜单，工具也可能不提供给模型 | 4 个扩展里没有 mode 的在 MB 上看似"装了但不能用" | 迁移清单时统一加 mode 和 `advertise_modes`（§6.4）；后续可请 MB 说明无 mode 包的预期入口 |
 | MB 上 prompts 只能降级为 skill | 硬规则（如提交前确认）不再强制注入 | 关键约束同时在工具实现中强制，例如写操作必须走确认流程 |
 | MB 上卸载扩展后 MCP 服务器遗留 | MCP 面板留下失效条目 | 启动时对账；提示文案后续再定 |
 | HTTP 注册 MCP 不能声明 `secret_env_keys` | 以后有密钥 env 时会明文落盘 | 当前 skill-manager 不涉及；有需求时再评估 |

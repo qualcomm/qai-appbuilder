@@ -36,7 +36,6 @@ const entry = (tool_panels: unknown[]) => ({
   label: "Case",
   icon: "",
   description: "",
-  actions: [],
   commands: [],
   tool_panels,
 });

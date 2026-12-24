@@ -175,6 +175,7 @@ def build_user_extension_host(
         on_tool_added=_join_group,
         on_tool_removed=_leave_groups,
         is_disabled=state.is_disabled if state is not None else None,
+        sandbox_choice=state.sandbox if state is not None else None,
         secret_store=secret_store,
         proxy_url=proxy_url,
         ssl_verify=ssl_verify,
@@ -253,6 +254,12 @@ class UserExtensionManager:
             return self._host.reload(name)
 
         return self._change(op)
+
+    def set_sandbox(self, name: str, enabled: bool) -> ExtensionStatus:
+        with self._lock:
+            self._host.refresh_sandbox(name)  # validates the name before anything is written
+            self._require_state().set_sandbox(name, enabled)
+            return self._host.refresh_sandbox(name)
 
     # -- install ----------------------------------------------------------------
 
@@ -492,12 +499,35 @@ def prompt_addenda_for(container: Any, selected: frozenset[str]) -> PromptAddend
     host = getattr(manager, "host", None)
     if host is None:
         return PromptAddenda()
+    sandboxed = host.sandboxed_names()
+    always = host.prompt_fragments("always")
+    # A sandboxed extension's fixed text depends on the selection, so it goes with the
+    # per-turn context and the system prompt stays byte-stable.
+    context = [f for f in always if f.extension in sandboxed and f.extension in selected]
+    if selected:
+        context += host.prompt_fragments("active", extensions=selected)
     return PromptAddenda(
-        system_suffix=_render_fragments(host.prompt_fragments("always")),
-        context=_render_fragments(host.prompt_fragments("active", extensions=selected))
-        if selected
-        else "",
+        system_suffix=_render_fragments([f for f in always if f.extension not in sandboxed]),
+        context=_render_fragments(context),
     )
+
+
+def sandbox_blocked_for(container: Any, tools: Any, selected: frozenset[str]) -> frozenset[str]:
+    """Names a turn must not use: tool names (MCP ones included) and ``skill:<id>``."""
+    manager = getattr(container, "user_extensions", None)
+    host = getattr(manager, "host", None)
+    if host is None:
+        return frozenset()
+    names, skills, servers = host.sandbox_hidden(selected)
+    blocked = set(names) | {f"skill:{s}" for s in skills}
+    prefixes = tuple(p for s in servers for p in (f"{s}__", f"mcp__{s}__"))
+    schemas = getattr(tools, "schemas", None)
+    if prefixes and callable(schemas):
+        for schema in schemas():
+            name = (schema.get("function") or schema).get("name")
+            if isinstance(name, str) and name.startswith(prefixes):
+                blocked.add(name)
+    return frozenset(blocked)
 
 
 def _render_fragments(fragments: Any) -> str:

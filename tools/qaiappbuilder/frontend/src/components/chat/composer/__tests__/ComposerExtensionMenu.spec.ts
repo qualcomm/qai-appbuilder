@@ -31,24 +31,6 @@ const ENTRY = {
   label: "Remote Host",
   icon: "🖥",
   description: "d",
-  actions: [
-    {
-      id: "authorize",
-      label: "Authorize host",
-      description: "",
-      fields: [
-        {
-          key: "host",
-          type: "string",
-          label: "Host",
-          description: "",
-          required: true,
-          default: null,
-        },
-        { key: "password", type: "secret", label: "Password", description: "", required: false },
-      ],
-    },
-  ],
 };
 
 const mounted: { unmount: () => void }[] = [];
@@ -92,19 +74,22 @@ function serveModule(source: string): void {
 }
 
 describe("ComposerExtensionMenu", () => {
-  it("menu -> pick -> mode tag + action buttons; exit leaves the mode", async () => {
+  async function pick(w: ReturnType<typeof mountMenu>, name = "remote-host") {
+    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
+    await flushPromises();
+    await w.get(`[data-testid="ext-menu-item-${name}"]`).trigger("click");
+  }
+
+  it("menu -> pick -> mode tag; exit leaves the mode", async () => {
     const w = mountMenu();
     await flushPromises();
     expect(w.find('[data-testid="default-mode-button"]').exists()).toBe(true);
     expect(w.get('[data-testid="ext-mode"]').classes()).toContain("rit-left");
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
+    await pick(w);
 
     expect(w.get('[data-testid="ext-mode-exit"]').text()).toContain("Remote Host");
     expect(w.find('[data-testid="default-mode-button"]').exists()).toBe(false);
     expect(w.find('[data-testid="ext-mode-exit"] .rit-close').exists()).toBe(true);
-    expect(w.find('[data-testid="ext-action-authorize"]').exists()).toBe(true);
     expect(activeExtensionsFor("tab-1")).toEqual(["remote-host"]);
     expect(activeExtensionsFor("tab-2")).toEqual([]); // per tab
 
@@ -114,28 +99,14 @@ describe("ComposerExtensionMenu", () => {
     expect(w.find('[data-testid="default-mode-button"]').exists()).toBe(true);
   });
 
-  it("shows the menu entry, mode tag and buttons in the UI language, with a plain-label fallback", async () => {
+  it("shows the menu entry and mode tag in the UI language, with a plain-label fallback", async () => {
     const localized = {
       ...ENTRY,
       name: "sys-info",
       label: "System Info",
       labels: { en: "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊" },
-      actions: [
-        {
-          id: "overview",
-          label: "Overview",
-          labels: { en: "Overview", "zh-CN": "概览", "zh-TW": "總覽" },
-          description: "",
-          fields: [],
-        },
-        { id: "plain", label: "Plain", description: "", fields: [] }, // no per-language texts
-      ],
     };
-    apiJson.mockImplementation((method: string, path: string) =>
-      method === "GET" && path === "/api/extensions/ui"
-        ? Promise.resolve({ extensions: [localized, ENTRY] })
-        : Promise.reject(new Error(`unexpected ${method} ${path}`)),
-    );
+    apiJson.mockResolvedValue({ extensions: [localized, ENTRY] });
     const ui = useUiStore();
     const texts = async (locale: string) => {
       ui.locale = locale as typeof ui.locale;
@@ -148,112 +119,29 @@ describe("ComposerExtensionMenu", () => {
         w.get(`[data-testid="ext-menu-item-${n}"]`).findAll("span").at(-1)!.text(),
       );
       await w.get('[data-testid="ext-menu-item-sys-info"]').trigger("click");
-      const tag = w.get('[data-testid="ext-mode-exit"]').text();
-      const buttons = ["overview", "plain"].map((a) => w.get(`[data-testid="ext-action-${a}"]`).text());
-      return { menu, tag, buttons };
+      return { menu, tag: w.get('[data-testid="ext-mode-exit"]').text() };
     };
     const zh = await texts("zh-CN");
     expect(zh.menu).toEqual(["本机信息", "Remote Host"]); // an extension without labels keeps its plain name
     expect(zh.tag).toContain("本机信息");
-    expect(zh.buttons).toEqual(["概览", "Plain"]);
-    const en = await texts("en");
-    expect(en.menu[0]).toBe("System Info");
-    expect(en.buttons).toEqual(["Overview", "Plain"]);
+    expect((await texts("en")).menu[0]).toBe("System Info");
     expect((await texts("zh-TW")).menu[0]).toBe("本機資訊");
   });
 
-  it("a button without fields runs at once (no empty dialog) and sends its prompt", async () => {
-    const entry = {
-      ...ENTRY,
-      actions: [{ id: "overview", label: "Overview", description: "", fields: [] }],
-    };
-    apiJson.mockImplementation((method: string, path: string) => {
-      if (method === "GET" && path === "/api/extensions/ui") return Promise.resolve({ extensions: [entry] });
-      if (method === "POST" && path === "/api/extensions/remote-host/actions/overview")
-        return Promise.resolve({ ok: true, message: "", prompt: "summarise this computer" });
-      return Promise.reject(new Error(`unexpected ${method} ${path}`));
-    });
+  it("the extension's mode toolbar replaces the tag; its exit leaves the mode", async () => {
+    serveModule(`export function activate(api) {
+      const { h, defineComponent } = api.vue;
+      api.modes.register({ id: "remote-host", toolbarKey: "remote_host", labelKey: "ext.remote_host.mode",
+        toolbar: { classic: defineComponent({ props: ["exit"], setup: (props) => () =>
+          h("button", { "data-testid": "own-toolbar", onClick: () => props.exit() }, "Own") }) } });
+    }`);
     const w = mountMenu();
     await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await w.get('[data-testid="ext-action-overview"]').trigger("click");
-    await flushPromises();
-    expect(document.querySelector('[data-testid="ext-action-dialog"]')).toBeNull();
-    expect(w.emitted("send-prompt")).toEqual([["summarise this computer"]]);
-    expect(apiJson).toHaveBeenCalledWith(
-      "POST",
-      "/api/extensions/remote-host/actions/overview",
-      expect.objectContaining({ values: {} }),
-    );
-  });
-
-  it("a failing button without fields shows the error and leaves no dialog behind", async () => {
-    const entry = {
-      ...ENTRY,
-      actions: [{ id: "overview", label: "Overview", description: "", fields: [] }],
-    };
-    apiJson.mockImplementation((method: string, path: string) => {
-      if (method === "GET" && path === "/api/extensions/ui") return Promise.resolve({ extensions: [entry] });
-      return Promise.resolve({ ok: false, message: "boom", prompt: "" });
-    });
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await w.get('[data-testid="ext-action-overview"]').trigger("click");
-    await flushPromises();
-    expect(toast.error).toHaveBeenCalledWith("boom");
-    expect(document.querySelector('[data-testid="ext-action-dialog"]')).toBeNull();
-    expect(w.emitted("send-prompt")).toBeUndefined();
-  });
-
-  it("action dialog posts the values and sends the returned prompt", async () => {
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await w.get('[data-testid="ext-action-authorize"]').trigger("click");
-
-    apiJson.mockResolvedValueOnce({ ok: true, message: "authorized", prompt: "check host h1" });
-    const host = document.querySelector(
-      '[data-testid="ext-action-field-host"]',
-    ) as HTMLInputElement;
-    host.value = "h1";
-    host.dispatchEvent(new Event("input"));
-    (document.querySelector('[data-testid="ext-action-dialog"]') as HTMLFormElement).dispatchEvent(
-      new Event("submit"),
-    );
-    await flushPromises();
-
-    expect(apiJson).toHaveBeenLastCalledWith(
-      "POST",
-      "/api/extensions/remote-host/actions/authorize",
-      { values: { host: "h1", password: null }, conversation_id: "conv-1", tab_id: "tab-1" },
-    );
-    expect(toast.success).toHaveBeenCalledWith("authorized");
-    expect(w.emitted("send-prompt")).toEqual([["check host h1"]]);
-    expect(document.querySelector('[data-testid="ext-action-dialog"]')).toBeNull();
-  });
-
-  it("an extension error keeps the dialog open and shows the message", async () => {
-    const w = mountMenu();
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-btn"]').trigger("click");
-    await flushPromises();
-    await w.get('[data-testid="ext-menu-item-remote-host"]').trigger("click");
-    await w.get('[data-testid="ext-action-authorize"]').trigger("click");
-    apiJson.mockResolvedValueOnce({ ok: false, message: "RuntimeError: no route", prompt: "" });
-    (document.querySelector('[data-testid="ext-action-dialog"]') as HTMLFormElement).dispatchEvent(
-      new Event("submit"),
-    );
-    await flushPromises();
-    expect(toast.error).toHaveBeenCalledWith("RuntimeError: no route");
-    expect(document.querySelector('[data-testid="ext-action-dialog"]')).not.toBeNull();
-    expect(w.emitted("send-prompt")).toBeUndefined();
+    await pick(w);
+    await vi.waitFor(() => expect(w.find('[data-testid="own-toolbar"]').exists()).toBe(true));
+    expect(w.find('[data-testid="ext-mode-exit"]').exists()).toBe(false);
+    await w.get('[data-testid="own-toolbar"]').trigger("click");
+    expect(activeExtensionsFor("tab-1")).toEqual([]);
   });
 
   it("draws the composer buttons an extension registered and forwards appendText", async () => {

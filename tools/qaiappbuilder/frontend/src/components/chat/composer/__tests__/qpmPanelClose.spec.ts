@@ -48,7 +48,6 @@ beforeEach(() => {
             label: "Qualcomm Package Manager",
             icon: "📦",
             description: "d",
-            actions: [],
             module: moduleUrl,
           },
         ],

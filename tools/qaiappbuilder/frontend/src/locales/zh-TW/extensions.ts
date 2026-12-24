@@ -53,6 +53,7 @@ const extensions = {
     settings: "設定",
     enable: "啟用",
     disable: "停用",
+    installDeps: "安裝相依套件",
     reload: "重新載入",
     working: "處理中…",
     uninstall: "解除安裝",
@@ -83,9 +84,16 @@ const extensions = {
     message: "它的工具、技能、提示詞和 MCP 伺服器會立即移除。",
     purge: "同時刪除它的資料和已儲存的密鑰",
   },
+  sandbox: {
+    label: "僅在擴充功能內可用",
+    hint: "開啟後，只有從「擴充功能」選單進入它，才能使用它的工具、技能、提示詞和 MCP 服務。這只限制助理能看到什麼，不是安全隔離。",
+  },
   toast: {
+    sandboxOn: "已設為僅在擴充功能內可用",
+    sandboxOff: "已設為所有對話可用",
     loadFailed: "無法載入擴充清單：{error}",
     failed: "{name} 載入失敗：{error}",
+    depsInstalled: "相依套件已安裝",
     reloadedAll: "擴充已重新載入",
     reloaded: "{name} 已重新載入",
     enabled: "{name} 已啟用",
@@ -102,8 +110,6 @@ const extensions = {
     exit: "離開此擴充模式",
     none: "尚無擴充在這裡提供入口。",
     settings: "擴充設定…",
-    run: "執行",
-    actionFailed: "操作失敗",
   },
 };
 

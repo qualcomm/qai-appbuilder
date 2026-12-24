@@ -436,12 +436,6 @@ async function onBudgetContinue(): Promise<void> {
 
 /** An extension action asked to send a prompt: send it as the user's next
  *  message (same path as typing it; enqueued while the tab is streaming). */
-function sendExtensionPrompt(prompt: string): void {
-  text.value = prompt;
-  autoResize();
-  onSubmit();
-}
-
 /** Dialog "stop": leave the turn stopped; just close + refresh the badge. */
 function onBudgetStop(): void {
   budgetDecisionOpen.value = false;
@@ -2031,7 +2025,6 @@ const {
             v-if="effectiveMode === null"
             :tab-id="store.activeTab?.id ?? null"
             :conversation-id="store.activeTab?.conversationId ?? null"
-            @send-prompt="sendExtensionPrompt"
             @append-text="recallToDraft"
             @entered="exitMode"
           >

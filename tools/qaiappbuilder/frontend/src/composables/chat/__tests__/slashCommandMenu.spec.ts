@@ -27,7 +27,6 @@ const QPM = {
   labels: { en: "Package Manager", "zh-CN": "包管理" },
   icon: "",
   description: "",
-  actions: [],
   commands: [
     {
       name: "qpm",

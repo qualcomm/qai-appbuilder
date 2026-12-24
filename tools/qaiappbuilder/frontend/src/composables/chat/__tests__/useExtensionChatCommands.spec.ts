@@ -34,7 +34,6 @@ const entry = (name: string, label: string, commands: unknown[], extra: object =
   label,
   icon: "",
   description: "",
-  actions: [],
   ...extra,
   commands,
 });
@@ -105,7 +104,6 @@ describe("running a command", () => {
     const post = apiJson.mock.calls.find((c) => c[0] === "POST")!;
     expect(post[1]).toBe("/api/extensions/pkg/actions/open");
     expect(post[2]).toEqual({
-      values: {},
       conversation_id: "c1",
       tab_id: "t1",
       lang: "en",

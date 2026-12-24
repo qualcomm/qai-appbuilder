@@ -256,7 +256,7 @@ def _action(w, action_id: str, lang: str = "", arg: str = "") -> Any:
     found = w.host.action_handler(NAME, action_id)
     assert found is not None, "action not registered: " + action_id
     decl, handler = found
-    return asyncio.run(run_action(decl, handler, {}, lang=lang, arg=arg))
+    return asyncio.run(run_action(decl, handler, lang=lang, arg=arg))
 
 
 def _fields(**over: str) -> dict[str, str]:
@@ -1756,7 +1756,7 @@ def test_test_connection_is_a_settings_button_with_a_registered_handler(world) -
     assert world.host.route_handler(NAME, "POST", "credentials/test") is None, "the old route is gone"
     # and it is only in the settings form, not in the chat box's action bar
     (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
-    assert entry["actions"] == []
+    assert "actions" not in entry
 
 
 def test_test_connection_reports_one_line_in_each_language(world) -> None:

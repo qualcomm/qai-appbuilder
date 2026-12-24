@@ -76,7 +76,6 @@ __all__ = [
     "HOST_NAME",
     "ActionCall",
     "ActionResult",
-    "ActionValidationError",
     "BuiltinExtensionError",
     "ExtensionContext",
     "ExtensionError",
@@ -245,13 +244,11 @@ class SecretStoreLike(Protocol):
 class ActionCall:
     """What an ``x_appbuilder.ui.actions`` handler receives (appbuilder only).
 
-    ``values``: the dialog's fields, validated. ``lang``: the UI language for a
-    message the handler writes itself. ``arg``: for a slash command, the text
-    after the command name (empty for a button).
+    ``lang``: the UI language for a message the handler writes itself. ``arg``:
+    for a slash command, the text after the command name (empty for a button).
     """
 
     action_id: str
-    values: dict[str, Any]
     conversation_id: str
     tab_id: str
     lang: str = ""
@@ -313,6 +310,10 @@ class ExtensionStatus:
     unavailable_detail: str = ""
     #: Route prefixes currently mounted.
     routes: tuple[str, ...] = ()
+    #: ``requires.python`` entries that are not installed (the load then fails).
+    missing_python: tuple[str, ...] = ()
+    #: Usable only in turns where the user selected this extension.
+    sandbox: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -792,6 +793,7 @@ class UserExtensionHost:
         on_tool_added: ToolAddedHook | None = None,
         on_tool_removed: ToolRemovedHook | None = None,
         is_disabled: Callable[[str], bool] | None = None,
+        sandbox_choice: Callable[[str], bool | None] | None = None,
         secret_store: SecretStoreLike | None = None,
         proxy_url: Callable[[], str | None] | None = None,
         ssl_verify: Callable[[], bool] | None = None,
@@ -810,6 +812,8 @@ class UserExtensionHost:
         self._on_tool_added = on_tool_added or (lambda _n, _g: None)
         self._on_tool_removed = on_tool_removed or (lambda _n: None)
         self._is_disabled = is_disabled or (lambda _n: False)
+        self._sandbox_choice = sandbox_choice or (lambda _n: None)
+        self._sandbox_defaults: dict[str, bool] = {}
         self._secret_store = secret_store
         self._proxy_url = proxy_url
         self._ssl_verify = ssl_verify
@@ -904,6 +908,38 @@ class UserExtensionHost:
 
     def data_dir_of(self, name: str) -> Path:
         return self._data_root / DATA_DIRNAME / name
+
+    # -- sandbox ----------------------------------------------------------------------
+
+    def _sandboxed(self, name: str) -> bool:
+        choice = self._sandbox_choice(name)
+        return self._sandbox_defaults.get(name, False) if choice is None else choice
+
+    def refresh_sandbox(self, name: str) -> ExtensionStatus:
+        """The user changed the switch; nothing needs reloading."""
+        status = self._statuses.get(name)
+        if status is None:
+            raise UnknownExtensionError(name)
+        status.sandbox = self._sandboxed(name)
+        return status
+
+    def sandboxed_names(self) -> frozenset[str]:
+        return frozenset(s.name for s in self.statuses if s.sandbox)
+
+    def sandbox_hidden(
+        self, selected: frozenset[str]
+    ) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+        """``(tool names, skill ids, MCP server names)`` a turn must not use: those of
+        sandboxed extensions that are not ``selected``."""
+        tools: set[str] = set()
+        skills: set[str] = set()
+        servers: set[str] = set()
+        for status in self.statuses:
+            if status.sandbox and status.name not in selected:
+                tools.update(status.tools)
+                skills.update(status.skills)
+                servers.update(status.mcp_servers)
+        return frozenset(tools), frozenset(skills), frozenset(servers)
 
     def prompt_fragments(
         self, when: str, *, extensions: frozenset[str] | None = None
@@ -1042,6 +1078,8 @@ class UserExtensionHost:
         if manifest.name in self._loaded:
             status.error = "an extension with this name is already loaded"
             return status
+        self._sandbox_defaults[manifest.name] = manifest.sandbox
+        status.sandbox = self._sandboxed(manifest.name)
         if self._is_disabled(manifest.name):
             status.state = "disabled"
             return status
@@ -1051,6 +1089,7 @@ class UserExtensionHost:
                 r for r in manifest.requires_python if self._check_requirement(r) is not None
             ]
             if missing:
+                status.missing_python = tuple(missing)
                 reasons = "; ".join(f"{r}: {self._check_requirement(r)}" for r in missing)
                 raise ExtensionError(f"requires.python not satisfied ({reasons})")  # noqa: TRY301
             fragments = _read_prompts(manifest)
@@ -1122,7 +1161,9 @@ class UserExtensionHost:
             ctx._enter(ExtensionPhase.WIRE)
             wire = _hook(loaded.module, "wire_into_chat")
             if wire is not None:
-                _require_sync("wire_into_chat", wire(ctx, loaded.services))
+                _check_tool_names(
+                    _require_sync("wire_into_chat", wire(ctx, loaded.services))
+                )
         except KeyboardInterrupt:
             raise
         except BaseException as exc:  # noqa: BLE001 - untrusted code; incl. SystemExit
@@ -1464,7 +1505,8 @@ class UserExtensionHost:
                 continue
             manifest = loaded.manifest
             ui = manifest.ui
-            if ui is None and manifest.frontend is None:
+            # A sandboxed extension needs a menu entry, or it could never be used.
+            if ui is None and manifest.frontend is None and not status.sandbox:
                 continue
             handled = set(loaded.ctx._actions) if loaded.ctx is not None else set()
             out.append(
@@ -1475,18 +1517,8 @@ class UserExtensionHost:
                     "icon": ui.icon if ui is not None else "",
                     "description": manifest.description,
                     "descriptions": dict(manifest.descriptions),
+                    "sandbox": status.sandbox,
                     "module": self.ui_module_url(status.name),
-                    "actions": [
-                        {
-                            "id": a.id,
-                            "label": a.label,
-                            "labels": dict(a.labels),
-                            "description": a.description,
-                            "fields": [_field_wire(f) for f in a.fields],
-                        }
-                        for a in (ui.actions if ui is not None else ())
-                        if a.id in handled and not a.in_settings and not a.command_only
-                    ],
                     "tool_panels": [
                         {"tool": t.name, "panel": t.opens_panel, "key": t.opens_panel_key}
                         for t in manifest.tools
@@ -1843,6 +1875,16 @@ def _require_sync(hook: str, result: Any) -> Any:
     )
 
 
+def _check_tool_names(result: Any) -> None:
+    """MB does ``tuple(wire_into_chat(...))``: ``None`` there disables the extension."""
+    if isinstance(result, (tuple, list)) and all(isinstance(n, str) for n in result):
+        return
+    raise ExtensionError(
+        "wire_into_chat must return the names of the tools it registered, as a tuple "
+        f"(() when none); got {type(result).__name__} (ModelBuilder refuses it)"
+    )
+
+
 async def _as_coroutine(awaitable: Awaitable[Any]) -> Any:
     return await awaitable
 
@@ -2019,37 +2061,15 @@ def _field_wire(f: Any) -> dict[str, Any]:
 async def run_action(
     decl: Any,
     handler: Callable[[ActionCall], Any],
-    values: Mapping[str, Any],
     *,
     conversation_id: str = "",
     tab_id: str = "",
     lang: str = "",
     arg: str = "",
 ) -> ActionResult:
-    """Validate ``values`` against the action's fields, then call ``handler``.
-
-    Raises :class:`ActionValidationError` before any extension code runs; the
-    handler's own exception propagates.
-    """
-    fields = {f.key: f for f in decl.fields}
-    errors: dict[str, str] = {k: "is not a field of this action" for k in values if k not in fields}
-    clean: dict[str, Any] = {}
-    for key, f in fields.items():
-        value = values.get(key)
-        if value is None or value == "":
-            if f.required:
-                errors[key] = "is required"
-            clean[key] = f.default if f.type != "secret" and f.has_default else None
-            continue
-        try:
-            clean[key] = f.check(value)
-        except ValueError as exc:
-            errors[key] = str(exc)
-    if errors:
-        raise ActionValidationError(errors)
+    """Call ``handler``; its own exception propagates."""
     call = ActionCall(
         action_id=decl.id,
-        values=clean,
         conversation_id=conversation_id,
         tab_id=tab_id,
         lang=lang,
@@ -2073,14 +2093,6 @@ async def call_handler(handler: Callable[[Any], Any], arg: Any) -> Any:
     if inspect.isawaitable(result):
         result = await result
     return result
-
-
-class ActionValidationError(ValueError):
-    """``errors`` maps a field key to a user-facing reason."""
-
-    def __init__(self, errors: Mapping[str, str]) -> None:
-        self.errors = dict(errors)
-        super().__init__("; ".join(f"{k}: {v}" for k, v in self.errors.items()))
 
 
 def _freeze(value: Any) -> Any:

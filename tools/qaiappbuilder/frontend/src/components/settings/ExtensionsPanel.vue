@@ -22,8 +22,10 @@ import {
   discardExtensionInstall,
   listExtensions,
   reloadAllExtensions,
+  installExtensionDeps,
   reloadExtension,
   setExtensionEnabled,
+  setExtensionSandbox,
   stageExtensionFolderFiles,
   stageExtensionZip,
   uninstallExtension,
@@ -172,12 +174,24 @@ async function onReload(ext: ExtensionStatus): Promise<void> {
   reportStatus(await run(ext.name, () => reloadExtension(ext.name)), "extensions.toast.reloaded");
 }
 
+async function onInstallDeps(ext: ExtensionStatus): Promise<void> {
+  reportStatus(await run(ext.name, () => installExtensionDeps(ext.name)), "extensions.toast.depsInstalled");
+}
+
 async function onToggle(ext: ExtensionStatus): Promise<void> {
   const enable = ext.state === "disabled";
   reportStatus(
     await run(ext.name, () => setExtensionEnabled(ext.name, enable)),
     enable ? "extensions.toast.enabled" : "extensions.toast.disabled",
   );
+}
+
+async function onSandbox(ext: ExtensionStatus): Promise<void> {
+  const enable = !ext.sandbox;
+  const done = await run(ext.name, () => setExtensionSandbox(ext.name, enable));
+  if (done === undefined) return;
+  toast.success(t(enable ? "extensions.toast.sandboxOn" : "extensions.toast.sandboxOff"));
+  await refresh();
 }
 
 function toggleDetails(name: string): void {
@@ -471,6 +485,19 @@ onMounted(refresh);
           </div>
         </div>
         <div class="ext-card__actions">
+          <label
+            class="ext-card__sandbox"
+            :title="t('extensions.sandbox.hint')"
+          >
+            <input
+              type="checkbox"
+              :checked="!!ext.sandbox"
+              :disabled="!!busy"
+              :data-testid="`ext-sandbox-${ext.name}`"
+              @change="onSandbox(ext)"
+            />
+            {{ t("extensions.sandbox.label") }}
+          </label>
           <button
             type="button"
             class="btn btn-ghost btn-sm"
@@ -495,6 +522,17 @@ onMounted(refresh);
             @click="onToggle(ext)"
           >
             {{ ext.state === "disabled" ? t("extensions.action.enable") : t("extensions.action.disable") }}
+          </button>
+          <button
+            v-if="ext.missing_python?.length"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="!!busy"
+            :title="ext.missing_python.join(', ')"
+            :data-testid="`ext-install-deps-${ext.name}`"
+            @click="onInstallDeps(ext)"
+          >
+            {{ busy === ext.name ? t("extensions.action.working") : t("extensions.action.installDeps") }}
           </button>
           <button
             type="button"
@@ -712,6 +750,7 @@ onMounted(refresh);
 .ext-guide pre { overflow: auto; }
 .ext-guide table { display: block; overflow: auto; }
 .ext-panel { display: flex; flex-direction: column; gap: var(--space-4); }
+.ext-card__sandbox { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-secondary); cursor: pointer; }
 .ext-panel__head { display: flex; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 .ext-panel__title { margin: 0; font-size: var(--text-lg); color: var(--text-primary); }
 .ext-panel__subtitle, .ext-panel__muted { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-secondary); }

@@ -26,31 +26,8 @@
  */
 import { computed, reactive, ref } from "vue";
 
-import type { ExtensionSettingOption, SettingType } from "@/api/extensions";
 import { apiJson } from "@/api/http";
 import { syncExtensionFrontends } from "@/composables/useExtensionFrontend";
-
-export interface ExtensionUiField {
-  key: string;
-  type: SettingType;
-  label: string;
-  labels?: Record<string, string>;
-  placeholder?: string;
-  required: boolean;
-  options?: ExtensionSettingOption[];
-  min?: number | null;
-  max?: number | null;
-  default?: unknown;
-}
-
-export interface ExtensionUiAction {
-  id: string;
-  label: string;
-  /** One text per UI locale, when the manifest gave them (else absent / empty). */
-  labels?: Record<string, string>;
-  description: string;
-  fields: ExtensionUiField[];
-}
 
 /** A slash command an extension declared (`ui.commands[]`); only the ones it owns and can run. */
 export interface ExtensionUiCommand {
@@ -72,11 +49,12 @@ export interface ExtensionUiEntry {
   labels?: Record<string, string>;
   icon: string;
   description: string;
-  actions: ExtensionUiAction[];
   /** Slash commands this extension owns (empty when none, or all taken by another extension). */
   commands?: ExtensionUiCommand[];
   /** URL of the extension's front-end ES module (route A), `null` when it has none. */
   module?: string | null;
+  /** Its tools are usable only while the tab has it selected. */
+  sandbox?: boolean;
   /** Tools whose success opens one of the extension's panels (`tools[].opens_panel`). */
   tool_panels?: { tool: string; panel: string; key: string }[];
 }
@@ -146,7 +124,6 @@ export function activeExtensionsFor(tabId: string | null | undefined): string[] 
 async function runAction(
   extension: string,
   actionId: string,
-  values: Record<string, unknown>,
   ctx: {
     conversationId?: string | null;
     tabId?: string | null;
@@ -160,7 +137,6 @@ async function runAction(
     "POST",
     `/api/extensions/${encodeURIComponent(extension)}/actions/${encodeURIComponent(actionId)}`,
     {
-      values,
       conversation_id: ctx.conversationId ?? "",
       tab_id: ctx.tabId ?? "",
       ...(ctx.lang ? { lang: ctx.lang } : {}),

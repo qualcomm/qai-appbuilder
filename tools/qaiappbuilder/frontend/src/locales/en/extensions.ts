@@ -53,6 +53,7 @@ const extensions = {
     settings: "Settings",
     enable: "Enable",
     disable: "Disable",
+    installDeps: "Install dependencies",
     reload: "Reload",
     working: "Working…",
     uninstall: "Uninstall",
@@ -83,9 +84,16 @@ const extensions = {
     message: "Its tools, skills, prompts and MCP servers are removed at once.",
     purge: "Also delete its data and saved secrets",
   },
+  sandbox: {
+    label: "Only inside the extension",
+    hint: "Its tools, skills, prompts and MCP servers are usable only after picking it from the Extension menu. This limits what the assistant sees; it is not a security sandbox.",
+  },
   toast: {
+    sandboxOn: "Now only usable inside the extension",
+    sandboxOff: "Now usable in every chat",
     loadFailed: "Could not load extensions: {error}",
     failed: "{name} failed to load: {error}",
+    depsInstalled: "Dependencies installed",
     reloadedAll: "Extensions reloaded",
     reloaded: "{name} reloaded",
     enabled: "{name} enabled",
@@ -102,8 +110,6 @@ const extensions = {
     exit: "Leave this extension mode",
     none: "No extension adds an entry here yet.",
     settings: "Extension settings…",
-    run: "Run",
-    actionFailed: "The action failed",
   },
 };
 

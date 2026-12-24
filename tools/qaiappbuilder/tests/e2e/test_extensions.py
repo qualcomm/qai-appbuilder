@@ -88,6 +88,7 @@ _SCHEMA = {{
 
 def wire_into_chat(ctx, services):
     ctx.register_chat_tool({tool!r}, _run, schema=_SCHEMA)
+    return ()
 """
 
 
@@ -489,12 +490,12 @@ def test_ui_menu_and_action_route(be: tuple) -> None:
                 "ui": {
                     "icon": "*",
                     "actions": [
-                        {
-                            "id": "greet",
-                            "label": {"en": "Greet"},
-                            "fields": [{"key": "who", "type": "string", "label": {"en": "Who"}, "required": True}],
-                        },
+                        {"id": "greet", "label": {"en": "Greet"}},
                         {"id": "boom", "label": {"en": "Boom"}},
+                    ],
+                    "commands": [
+                        {"name": "greet", "action": "greet", "description": {"en": "Greet"}},
+                        {"name": "boom", "action": "boom", "description": {"en": "Boom"}},
                     ],
                 }
             },
@@ -506,28 +507,27 @@ def test_ui_menu_and_action_route(be: tuple) -> None:
             raise RuntimeError("kaput")
 
         def wire_into_chat(ctx, services):
-            ctx.register_action("greet", lambda c: ActionResult(message="hi " + c.values["who"], prompt="p"))
+            ctx.register_action("greet", lambda c: ActionResult(message="hi " + c.arg, prompt="p"))
             ctx.register_action("boom", _boom)
+            return ()
         """,
     )
     assert cl.post("/api/extensions/ui-ext/reload").json()["state"] == "loaded"
 
     entries = {e["name"]: e for e in cl.get("/api/extensions/ui").json()["extensions"]}
     assert entries["ui-ext"]["label"] == "UI Ext" and entries["ui-ext"]["icon"] == "*"
-    assert [a["id"] for a in entries["ui-ext"]["actions"]] == ["greet", "boom"]
+    assert [c["name"] for c in entries["ui-ext"]["commands"]] == ["greet", "boom"]
 
-    ok = cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {"who": "bob"}}).json()
+    ok = cl.post("/api/extensions/ui-ext/actions/greet", json={"arg": "bob"}).json()
     # ``open_panel`` (slash-command support, ff33c18c) is always present; "" = do not open a panel.
     assert ok == {"ok": True, "message": "hi bob", "prompt": "p", "open_panel": ""}
-    bad = cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {}})
-    assert bad.status_code == 400 and "who" in bad.json()["details"]["field_errors"]
     err = cl.post("/api/extensions/ui-ext/actions/boom", json={}).json()
     assert err["ok"] is False and "kaput" in err["message"]
     assert cl.post("/api/extensions/ui-ext/actions/nope", json={}).status_code == 404
 
     cl.post("/api/extensions/ui-ext/disable")
     assert "ui-ext" not in {e["name"] for e in cl.get("/api/extensions/ui").json()["extensions"]}
-    assert cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {"who": "x"}}).status_code == 404
+    assert cl.post("/api/extensions/ui-ext/actions/greet", json={}).status_code == 404
 
 
 # -- HTTP routers ---------------------------------------------------------------------

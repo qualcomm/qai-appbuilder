@@ -51,6 +51,7 @@ def build_services(ctx):
     return {"svc": 1}
 def wire_into_chat(ctx, services):
     EVENTS.append(("wire", ctx._phase.value, services))
+    return ()
 async def on_startup(ctx, *, is_primary):
     EVENTS.append(("startup", ctx._phase.value, is_primary))
 def on_shutdown(ctx):
@@ -311,7 +312,8 @@ def test_tool_registered_and_callable(make_ext, make_host, sink) -> None:
 @pytest.mark.parametrize(
     ("code", "match"),
     [
-        ("def wire_into_chat(ctx, s):\n    pass\n", "never registered"),
+        ("def wire_into_chat(ctx, s):\n    return ()\n", "never registered"),
+        ("def wire_into_chat(ctx, s):\n    pass\n", "must return the names"),
         (
             "def h(r): pass\ndef wire_into_chat(ctx, s):\n    ctx.register_chat_tool('demo_echo', h)\n",
             "async",
@@ -345,7 +347,7 @@ def test_tool_name_clash(make_ext, make_host) -> None:
 
 
 def test_report_availability(make_ext, make_host) -> None:
-    make_ext(code="def wire_into_chat(ctx, s):\n    ctx.report_availability(False, 'no device')\n")
+    make_ext(code="def wire_into_chat(ctx, s):\n    ctx.report_availability(False, 'no device')\n    return ()\n")
     host = make_host()
     (status,) = host.load_all()
     assert status.state == "loaded" and not status.available
@@ -456,11 +458,12 @@ def test_prompts(make_ext, make_host) -> None:
     ] == ["B"]
 
 
-def test_actions_and_ui_entries(make_ext, make_host) -> None:
+def test_commands_and_ui_entries(make_ext, make_host) -> None:
     make_ext(
         code="""
 def wire_into_chat(ctx, services):
-    ctx.register_action("hello", lambda call: "hi " + call.values.get("who", ""))
+    ctx.register_action("hello", lambda call: "hi " + call.arg)
+    return ()
 """,
         display_name={"en": "Demo"},
         frontend="frontend/index.js",
@@ -468,13 +471,13 @@ def wire_into_chat(ctx, services):
         x_appbuilder={
             "ui": {
                 "actions": [
-                    {
-                        "id": "hello",
-                        "label": {"en": "Hello"},
-                        "fields": [{"key": "who", "type": "string", "label": {"en": "Who"}}],
-                    },
+                    {"id": "hello", "label": {"en": "Hello"}},
                     {"id": "unhandled", "label": {"en": "X"}},
-                ]
+                ],
+                "commands": [
+                    {"name": "hi", "action": "hello", "description": {"en": "Hi"}},
+                    {"name": "nothing", "action": "unhandled", "description": {"en": "X"}},
+                ],
             }
         },
     )
@@ -482,13 +485,20 @@ def wire_into_chat(ctx, services):
     (status,) = host.load_all()
     assert any("unhandled" in w for w in status.warnings)
     (entry,) = host.ui_entries()
-    assert entry["label"] == "Demo" and [a["id"] for a in entry["actions"]] == ["hello"]
+    assert entry["label"] == "Demo" and "actions" not in entry
+    assert [c["name"] for c in entry["commands"]] == ["hi"]
     assert entry["module"].startswith("/api/ext/demo-ext/_ui/index.js?v=1.0.0-")
     from qai.platform.user_extensions import run_action
 
     decl, handler = host.action_handler("demo-ext", "hello")
-    result = asyncio.run(run_action(decl, handler, {"who": "bob"}))
+    result = asyncio.run(run_action(decl, handler, arg=" bob "))
     assert result.message == "hi bob"
+
+
+def test_a_composer_button_in_the_manifest_is_refused(make_ext, make_host) -> None:
+    make_ext(x_appbuilder={"ui": {"actions": [{"id": "go", "label": {"en": "Go"}}]}})
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "api.modes.register" in status.error
 
 
 def test_register_action_needs_declaration(make_ext, make_host) -> None:

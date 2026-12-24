@@ -27,7 +27,11 @@ _MANIFEST = manifest(
     contributes={"tools": [tool_decl("demo_echo", "command")]},
     x_appbuilder={"mcp_servers": [{"name": "srv", "command": "x"}]},
 )
-_CODE = "raise RuntimeError('must never run while staging')\n"
+_CODE = (
+    "raise RuntimeError('must never run while staging')\n"
+    "def wire_into_chat(ctx, services):\n"
+    "    return ()\n"
+)
 
 
 def _zip(files: dict[str, str | bytes], *, links: tuple[str, ...] = ()) -> io.BytesIO:

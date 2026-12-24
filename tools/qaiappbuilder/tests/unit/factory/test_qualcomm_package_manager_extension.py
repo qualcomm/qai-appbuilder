@@ -137,7 +137,7 @@ def call(world, tool: str, conversation: str = "c1", **arguments):
 def press(world, action: str, conversation: str = "c1", values: dict | None = None):
     decl, handler = world.host.action_handler(NAME, action)
     return asyncio.run(
-        run_action(decl, handler, values or {}, conversation_id=conversation, tab_id="t")
+        run_action(decl, handler, conversation_id=conversation, tab_id="t")
     )
 
 
@@ -349,7 +349,7 @@ def test_the_menu_has_a_name_in_every_language_two_panels_and_no_buttons(world) 
     entry = next(e for e in world.host.ui_entries() if e["name"] == NAME)
     assert set(entry["labels"]) == {"en", "zh-CN", "zh-TW"}
     # the old Confirm / Cancel buttons are gone: confirming happens inside the dialog
-    assert entry["actions"] == []
+    assert "actions" not in entry
     assert entry["module"].startswith(f"/api/ext/{NAME}/_ui/")  # the two dialogs
 
 
@@ -1793,7 +1793,7 @@ def test_a_diff_download_waits_at_least_60_s_and_follows_a_longer_setting(
 
 def qpm(world, arg: str = "", lang: str = "en"):
     decl, handler = world.host.action_handler(NAME, "open_qpm")
-    return asyncio.run(run_action(decl, handler, {}, arg=arg, lang=lang))
+    return asyncio.run(run_action(decl, handler, arg=arg, lang=lang))
 
 
 def test_every_subcommand_the_input_hint_offers_is_understood_by_open_qpm(world) -> None:
@@ -1837,7 +1837,7 @@ def test_qpm_is_a_command_without_a_toolbar_button(world) -> None:
     (command,) = entry["commands"]
     assert (command["name"], command["action"]) == ("qpm", "open_qpm")
     assert set(command["descriptions"]) == {"en", "zh-CN", "zh-TW"}
-    assert entry["actions"] == []  # no extra button next to the three panel buttons
+    assert "actions" not in entry  # no extra button next to the three panel buttons
     assert [b["id"] for b in world.host.settings_actions(NAME)] == ["test_connection"]
 
 
@@ -1907,7 +1907,7 @@ def test_test_connection_is_a_settings_button_and_not_a_chat_box_action(world) -
     assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
     assert buttons[0]["labels"]["zh-CN"] == "测试连接" and buttons[0]["labels"]["zh-TW"] == "測試連線"
     (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
-    assert entry["actions"] == []
+    assert "actions" not in entry
 
 
 def test_test_connection_without_a_key_says_so_in_each_language_and_calls_nothing(
@@ -1918,9 +1918,9 @@ def test_test_connection_without_a_key_says_so_in_each_language_and_calls_nothin
     en = press(world, "test_connection", values={}).message
     assert "No QSC API key is saved" in en
     decl, handler = world.host.action_handler(NAME, "test_connection")
-    zh = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    zh = asyncio.run(run_action(decl, handler, lang="zh-CN"))
     assert zh.ok is False and "还没有保存 QSC API key" in zh.message
-    tw = asyncio.run(run_action(decl, handler, {}, lang="zh-TW"))
+    tw = asyncio.run(run_action(decl, handler, lang="zh-TW"))
     assert "尚未儲存 QSC API key" in tw.message
 
 
@@ -1938,7 +1938,7 @@ def test_test_connection_with_a_working_key_is_one_light_read_with_one_attempt(
     monkeypatch.setattr(mod.net, "open_url", answer)
     world.env.settings = {"timeout": 45}
     decl, handler = world.host.action_handler(NAME, "test_connection")
-    out = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    out = asyncio.run(run_action(decl, handler, lang="zh-CN"))
     assert out.ok is True and out.message == "连接正常：已保存的 API key 可用。" and out.prompt == ""
     assert len(seen) == 1 and "/tools" in seen[0][0] and "pageSize=1" in seen[0][0]
     assert seen[0][1] == 45, "it uses the saved timeout"
@@ -1976,7 +1976,7 @@ def test_test_connection_with_a_rejected_key_asks_for_a_new_one(world, monkeypat
 
     monkeypatch.setattr(mod.net, "open_url", reject)
     decl, handler = world.host.action_handler(NAME, "test_connection")
-    zh = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    zh = asyncio.run(run_action(decl, handler, lang="zh-CN"))
     assert zh.ok is False and "无效或已过期" in zh.message
     assert "invalid or expired" in press(world, "test_connection").message
 

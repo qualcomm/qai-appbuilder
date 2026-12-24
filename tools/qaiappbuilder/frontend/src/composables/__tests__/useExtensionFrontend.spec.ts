@@ -28,6 +28,7 @@ vi.mock("@/locales", () => ({ getAppI18nGlobal: () => i18n }));
 
 import {
   openOverlay,
+  modeToolbarOf,
   openOverlayWhenReady,
   settingsSectionsOf,
   visibleComposerActions,
@@ -112,8 +113,27 @@ describe("the api", () => {
     expect(api.i18n.locale.value).toBe("zh-CN");
     expect(api.components.useToast()).toBe(toast);
     expect(Object.isFrozen(api.vue)).toBe(true);
-    expect(api.modes).toBeUndefined();
     expect(api.panel).toBeUndefined();
+  });
+
+  it("accepts MB's modes.register with MB's validation", async () => {
+    const spec = (over = "") =>
+      `{ id: "demo-mode", toolbarKey: "demo_mode", labelKey: "ext.demo_ext.mode", icon: { classic: "x" } ${over} }`;
+    expect(await activate(`api.modes.register(${spec()});`)).toBe("");
+    expect(await activate(`api.modes.register(${spec()}); api.modes.register(${spec()});`)).toContain("already");
+    expect(
+      await activate(`api.modes.register({ id: "demo-mode", toolbarKey: "demo_mode", labelKey: "other.key" });`),
+    ).toContain("labelKey");
+    expect(await activate(`api.modes.register({ id: "Bad_Id", toolbarKey: "demo_mode", labelKey: "ext.demo_ext.m" });`))
+      .toContain("kebab-case");
+  });
+
+  it("keeps the mode's toolbar for the composer, and drops it on unload", async () => {
+    await activate(`api.modes.register({ id: "demo-mode", toolbarKey: "demo_mode",
+      labelKey: "ext.demo_ext.mode", toolbar: { classic: ${C} } });`);
+    expect(modeToolbarOf("demo-ext")).not.toBeNull();
+    unloadExtensionFrontend("demo-ext");
+    expect(modeToolbarOf("demo-ext")).toBeNull();
   });
 
   it("http.json takes a full app path and a JSON string body", async () => {

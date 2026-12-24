@@ -22,6 +22,10 @@
  *   api.composerActions          { register({id, order, component, when}) }
  *   api.settingsSections         { register({id, titleKey, order, icon, component}) }
  *   api.components.useToast
+ *   api.modes                    { register(spec), has(id) } -- only `toolbar` is used: it is
+ *                                drawn in the composer while the extension is selected (props as on
+ *                                MB: tab, shell, exitable, exit, fillPrompt). One toolbar per
+ *                                extension (the first); every other field of the spec is ignored
  *
  * Every other MB member is `undefined`. `register*` / `i18n.merge` are only legal while
  * `activate()` runs; ids start with `<name>:`. A panel the host opens itself (slash
@@ -47,6 +51,7 @@ import {
   type ComposerActionEntry,
   type OverlayEntry,
   type SettingsSectionEntry,
+  setModeToolbar,
 } from "@/composables/extensionRegistry";
 import { resolveLocalizedText, type LocalizedText } from "@/composables/extensionText";
 import { useToast } from "@/composables/useToast";
@@ -211,6 +216,9 @@ function buildApi(name: string) {
   const settingsSections: SettingsSectionEntry[] = [];
   const messages: [string, Record<string, unknown>][] = [];
   const ids = new Set<string>();
+  const modeIds = new Set<string>();
+  const modeKeys = new Set<string>();
+  let modeToolbar: Component | null = null;
   let registering = true;
 
   function assertRegistering(): void {
@@ -327,6 +335,41 @@ function buildApi(name: string) {
       },
     }),
     components: Object.freeze({ useToast }),
+    // MB's `api.modes`, minimally: appbuilder has no modes, so a registration is checked with
+    // MB's own rules (so a bad one fails here as it would on MB) and then dropped.
+    modes: Object.freeze({
+      register(spec: {
+        id?: unknown;
+        toolbarKey?: unknown;
+        labelKey?: unknown;
+        toolbar?: unknown;
+      }): string {
+        assertRegistering();
+        const { id, toolbarKey, labelKey } = spec ?? {};
+        if (typeof id !== "string" || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(id)) {
+          throw new TypeError(`${name}: mode id must be kebab-case`);
+        }
+        if (typeof toolbarKey !== "string" || !/^[a-z][a-z0-9_]*$/.test(toolbarKey)) {
+          throw new TypeError(`${name}: mode "${id}" toolbarKey must be snake_case`);
+        }
+        if (typeof labelKey !== "string" || !labelKey.startsWith(keyPrefix)) {
+          throw new ExtensionRegistrationError(
+            "prefix",
+            `${name}: mode "${id}" labelKey must start with "${keyPrefix}"`,
+          );
+        }
+        if (modeIds.has(id) || modeKeys.has(toolbarKey)) {
+          throw new ExtensionRegistrationError("duplicate", `${name}: mode "${id}" is already registered`);
+        }
+        modeIds.add(id);
+        modeKeys.add(toolbarKey);
+        modeToolbar ??= classicOf(spec.toolbar);
+        return id;
+      },
+      has(id: string): boolean {
+        return modeIds.has(id);
+      },
+    }),
   });
 
   return {
@@ -338,6 +381,7 @@ function buildApi(name: string) {
       const target = getAppI18nGlobal();
       for (const [locale, tree] of messages) target?.mergeLocaleMessage(locale, tree);
       contribute({ overlays, composerActions, settingsSections });
+      if (modeToolbar) setModeToolbar(name, modeToolbar);
     },
   };
 }

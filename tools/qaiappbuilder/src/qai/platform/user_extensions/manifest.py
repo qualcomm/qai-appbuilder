@@ -242,13 +242,13 @@ _SETTING_TEXT_MAX: Final[int] = 4000
 # -- x_appbuilder ------------------------------------------------------------
 
 _X_KEYS: Final[frozenset[str]] = frozenset(
-    {"prompts", "ui", "tools", "mcp_servers", "dynamic_mcp_servers", "settings"}
+    {"prompts", "ui", "tools", "mcp_servers", "dynamic_mcp_servers", "settings", "sandbox"}
 )
 _X_TOOL_KEYS: Final[frozenset[str]] = frozenset({"opens_panel", "opens_panel_key"})
 _X_SETTING_KEYS: Final[frozenset[str]] = frozenset({"reveal"})
 _UI_KEYS: Final[frozenset[str]] = frozenset({"icon", "actions", "commands"})
 _ACTION_KEYS: Final[frozenset[str]] = frozenset(
-    {"id", "label", "description", "fields", "in_settings", "requires_saved", "command_only"}
+    {"id", "label", "description", "in_settings", "requires_saved"}
 )
 _COMMAND_KEYS: Final[frozenset[str]] = frozenset({"name", "description", "action", "subcommands"})
 _SUBCOMMAND_KEYS: Final[frozenset[str]] = frozenset({"name", "description"})
@@ -416,20 +416,18 @@ class SettingDeclaration:
 
 @dataclass(frozen=True, slots=True)
 class ActionDeclaration:
-    """One ``x_appbuilder.ui.actions[]`` entry: a button; ``fields`` open a dialog first."""
+    """One ``x_appbuilder.ui.actions[]`` entry: a settings-form button (``in_settings``) or
+    what a slash command runs. Composer buttons come from the front end's ``api.modes``."""
 
     id: str
     label: str
     description: str = ""
-    fields: tuple[SettingDeclaration, ...] = ()
     labels: Mapping[str, str] = field(default_factory=dict)
     descriptions: Mapping[str, str] = field(default_factory=dict)
-    #: Also a button in the settings form (no ``fields``: it runs at once).
+    #: A button in the settings form.
     in_settings: bool = False
     #: With ``in_settings``: off while the form has unsaved changes.
     requires_saved: bool = False
-    #: Only a slash command runs it (no toolbar button).
-    command_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,6 +512,8 @@ class ExtensionManifest:
     mcp_servers: tuple[McpServerDeclaration, ...] = ()
     #: The code may set MCP servers at run time (``ctx.set_mcp_servers``).
     dynamic_mcp_servers: bool = False
+    #: Default of the user's switch: usable only while the extension is selected.
+    sandbox: bool = False
 
     @property
     def tool_names(self) -> frozenset[str]:
@@ -616,6 +616,9 @@ def parse_manifest(raw: Any, *, root: Path) -> ExtensionManifest:
         raise ManifestError(
             "x_appbuilder.ui.actions requires python_package (the code that handles them)"
         )
+    sandbox = x_raw.get("sandbox", False)
+    if not isinstance(sandbox, bool):
+        raise ManifestError("x_appbuilder.sandbox must be true or false")
     dynamic = x_raw.get("dynamic_mcp_servers", False)
     if not isinstance(dynamic, bool):
         raise ManifestError("x_appbuilder.dynamic_mcp_servers must be true or false")
@@ -642,6 +645,7 @@ def parse_manifest(raw: Any, *, root: Path) -> ExtensionManifest:
         ui=ui,
         mcp_servers=_parse_mcp_servers(x_raw.get("mcp_servers"), settings),
         dynamic_mcp_servers=dynamic,
+        sandbox=sandbox,
     )
 
 
@@ -952,31 +956,14 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check pe
             raise ManifestError(f"{where}.id {action_id!r} must match ^[a-z][a-z0-9_]{{0,63}}$")
         if any(a.id == action_id for a in actions):
             raise ManifestError(f"{where}.id {action_id!r} is declared twice")
-        raw_fields = entry.get("fields", [])
-        if not isinstance(raw_fields, list):
-            raise ManifestError(f"{where}.fields must be an array")
-        fields: list[SettingDeclaration] = []
-        for fi, field_raw in enumerate(raw_fields):
-            f = _parse_setting(field_raw, where=f"{where}.fields[{fi}]")
-            if any(x.key == f.key for x in fields):
-                raise ManifestError(f"{where}.fields[{fi}].key {f.key!r} is declared twice")
-            fields.append(f)
         flags: dict[str, bool] = {}
-        for flag in ("in_settings", "requires_saved", "command_only"):
+        for flag in ("in_settings", "requires_saved"):
             value = entry.get(flag, False)
             if not isinstance(value, bool):
                 raise ManifestError(f"{where}.{flag} must be true or false")
             flags[flag] = value
-        if flags["command_only"] and (flags["in_settings"] or fields):
-            raise ManifestError(
-                f"{where}.command_only cannot be combined with in_settings or fields"
-            )
         if flags["requires_saved"] and not flags["in_settings"]:
             raise ManifestError(f"{where}.requires_saved is only valid with in_settings")
-        if flags["in_settings"] and fields:
-            raise ManifestError(
-                f"{where}: an in_settings action cannot have fields (it runs at once)"
-            )
         labels = _i18n(entry["label"], f"{where}.label")
         descriptions = (
             _i18n(entry["description"], f"{where}.description") if "description" in entry else {}
@@ -988,7 +975,6 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check pe
                 labels=labels,
                 description=descriptions.get("en", ""),
                 descriptions=descriptions,
-                fields=tuple(fields),
                 **flags,
             )
         )
@@ -996,11 +982,16 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check pe
         raise ManifestError(
             f"x_appbuilder.ui.actions: at most {_MAX_SETTINGS_ACTIONS} actions can have in_settings"
         )
-    return UiDeclaration(
-        icon=icon,
-        actions=tuple(actions),
-        commands=_parse_commands(obj.get("commands", []), actions),
-    )
+    commands = _parse_commands(obj.get("commands", []), actions)
+    used = {c.action for c in commands}
+    for a in actions:
+        if not a.in_settings and a.id not in used:
+            raise ManifestError(
+                f"x_appbuilder.ui.actions: {a.id!r} is neither in_settings nor run by a command; "
+                "composer buttons are drawn by the front end (api.modes.register, as on "
+                "ModelBuilder)"
+            )
+    return UiDeclaration(icon=icon, actions=tuple(actions), commands=commands)
 
 
 def _parse_commands(raw: Any, actions: list[ActionDeclaration]) -> tuple[CommandDeclaration, ...]:

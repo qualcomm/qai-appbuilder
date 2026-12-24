@@ -4542,7 +4542,11 @@ class AgentToolHandler:
         # AUTHORITATIVE handler-layer backstop — even a hallucinated / stale
         # tool_call for a disabled tool is refused without executing. Distinct
         # ``[tool_disabled]`` signal (not an error) so the sub-agent's LLM adapts.
-        if tool_name in disabled_tools:
+        if tool_name in disabled_tools or (
+            tool_name == "skill"
+            and isinstance(arguments, dict)
+            and f"skill:{arguments.get('name')}" in disabled_tools
+        ):
             return (
                 f"[tool_disabled] tool {tool_name!r} is turned off for this "
                 f"conversation (per-session setting)"

@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""System Info extension: one read-only tool, ``system_info``, and two buttons.
+"""System Info extension: one read-only tool, ``system_info``.
 
 Nothing here changes the machine: it only reads CPU, memory, disk and network
-state through ``psutil``. Runs on appbuilder and on ModelBuilder (MB); the
-buttons exist on appbuilder only.
+state through ``psutil``. Runs on appbuilder and on ModelBuilder (MB); the two
+toolbar buttons are in ``frontend/``.
 """
 
 from __future__ import annotations
@@ -44,25 +44,13 @@ _DESCRIPTION = (
     "from this machine. Use it instead of guessing. Returns JSON."
 )
 
-_PROMPTS = {
-    "overview": (
-        "Give me an overview of this computer: CPU, memory, disk space and network status. "
-        "Use the system_info tool and keep it short; point out anything that looks tight "
-        "(high memory use, a nearly full drive)."
-    ),
-    "exposed_ports": (
-        "Which ports on this computer are open to the network? Use the system_info tool with "
-        "the listening section, group them by process, and say which ones are only local."
-    ),
-}
-
 _SCHEMA: dict[str, Any] = {
     "type": "function",
     "function": {"name": "system_info", "description": _DESCRIPTION, "parameters": _PARAMETERS},
 }
 
 
-def wire_into_chat(ctx: Any, services: Any) -> None:
+def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
     async def system_info(call: Any) -> str:
         raw = call.arguments.get("sections")
         sections = [str(s) for s in raw] if isinstance(raw, list) else None
@@ -74,18 +62,4 @@ def wire_into_chat(ctx: Any, services: Any) -> None:
         return json.dumps(data, ensure_ascii=False, default=str)
 
     ctx.register_chat_tool("system_info", system_info, schema=_SCHEMA)
-    if getattr(ctx, "host_name", None) == "x_appbuilder":
-        _register_buttons(ctx)
-
-
-def _register_buttons(ctx: Any) -> None:
-    from qai.ext import ActionCall, ActionResult  # noqa: PLC0415 - appbuilder only
-
-    def ask(prompt: str):
-        def handler(_call: ActionCall) -> ActionResult:
-            return ActionResult(prompt=prompt)
-
-        return handler
-
-    for action_id, prompt in _PROMPTS.items():
-        ctx.register_action(action_id, ask(prompt))
+    return ("system_info",)  # MB requires the registered tool names

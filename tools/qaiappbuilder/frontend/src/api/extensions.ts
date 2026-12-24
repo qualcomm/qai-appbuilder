@@ -42,6 +42,10 @@ export interface ExtensionStatus {
   unavailable_detail?: string;
   /** Ships with the app (factory/extensions): can be disabled, not uninstalled. */
   builtin?: boolean;
+  /** Declared Python packages that are not installed. */
+  missing_python?: string[];
+  /** Usable only while the user has selected this extension. */
+  sandbox?: boolean;
 }
 
 export interface ExtensionListResponse {
@@ -113,8 +117,17 @@ export function reloadExtension(name: string): Promise<ExtensionStatus> {
   return apiJson<ExtensionStatus>("POST", `${BASE}/${enc(name)}/reload`);
 }
 
+/** Install the `requires.python` packages the extension lacks, then reload it. */
+export function installExtensionDeps(name: string): Promise<ExtensionStatus> {
+  return apiJson<ExtensionStatus>("POST", `/api/extensions/${encodeURIComponent(name)}/install-deps`);
+}
+
 export function setExtensionEnabled(name: string, enabled: boolean): Promise<ExtensionStatus> {
   return apiJson<ExtensionStatus>("POST", `${BASE}/${enc(name)}/${enabled ? "enable" : "disable"}`);
+}
+
+export function setExtensionSandbox(name: string, enabled: boolean): Promise<ExtensionStatus> {
+  return apiJson<ExtensionStatus>("PUT", `${BASE}/${enc(name)}/sandbox`, { enabled });
 }
 
 export async function uninstallExtension(name: string, purgeData: boolean): Promise<void> {
@@ -152,14 +165,13 @@ export interface ExtensionActionResult {
   prompt: string;
 }
 
-/** Run one of the extension's actions that has no fields (the settings form's buttons). */
+/** Run one of the settings form's buttons. */
 export function runExtensionAction(
   name: string,
   actionId: string,
   lang = "",
 ): Promise<ExtensionActionResult> {
   return apiJson<ExtensionActionResult>("POST", `${BASE}/${enc(name)}/actions/${enc(actionId)}`, {
-    values: {},
     conversation_id: "",
     tab_id: "",
     lang,

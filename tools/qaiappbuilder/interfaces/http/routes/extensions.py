@@ -55,6 +55,7 @@ containers); ``404 extensions.not_found`` for an unknown extension name.
 
 from __future__ import annotations
 
+import asyncio
 import io
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -73,7 +74,6 @@ from qai.platform.errors import (
 )
 from qai.platform.logging import get_logger
 from qai.platform.user_extensions import (
-    ActionValidationError,
     BuiltinExtensionError,
     ConfigValidationError,
     ExtensionStatus,
@@ -82,6 +82,7 @@ from qai.platform.user_extensions import (
     UnknownExtensionError,
     run_action,
 )
+from qai.platform.user_extensions.dependencies import DependencyError, install_requirements
 from qai.platform.user_extensions.installer import MAX_FILES
 
 _LOG = get_logger("interfaces.http.extensions")
@@ -95,6 +96,10 @@ __all__ = ["build_router", "status_to_wire"]
 
 class SettingsUpdate(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
+
+
+class SandboxUpdate(BaseModel):
+    enabled: bool
 
 
 class ConfigUpdate(BaseModel):
@@ -113,7 +118,6 @@ class InstallCommit(BaseModel):
 
 
 class ActionRun(BaseModel):
-    values: dict[str, Any] = Field(default_factory=dict)
     conversation_id: str = Field(default="", max_length=128)
     tab_id: str = Field(default="", max_length=128)
     #: The UI language, for a message the handler writes itself (empty = not said).
@@ -142,6 +146,8 @@ def status_to_wire(status: ExtensionStatus) -> dict[str, Any]:
         "available": status.available,
         "unavailable_detail": status.unavailable_detail,
         "builtin": status.builtin,
+        "missing_python": list(status.missing_python),
+        "sandbox": status.sandbox,
     }
 
 
@@ -221,18 +227,11 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             result = await run_action(
                 decl,
                 handler,
-                body.values,
                 conversation_id=body.conversation_id,
                 tab_id=body.tab_id,
                 lang=body.lang,
                 arg=body.arg,
             )
-        except ActionValidationError as exc:
-            raise ValidationError(
-                "extensions.invalid_action_values",
-                "some fields are invalid",
-                field_errors={k: [v] for k, v in exc.errors.items()},
-            ) from None
         except Exception as exc:  # noqa: BLE001 - the extension's error, shown to the user
             _LOG.warning("user_extensions.action_failed", exc_info=True)
             return {
@@ -352,6 +351,19 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
         manager = _manager()
         return status_to_wire(await _run(name, manager.reload, name))
 
+    @router.post("/{name}/install-deps")
+    async def install_deps(name: str) -> dict[str, Any]:
+        """Install what the manifest's ``requires.python`` lacks, then reload."""
+        manager = _manager()
+        status = next((s for s in manager.statuses if s.name == name), None)
+        if status is None:
+            raise NotFoundError("extensions.not_found", "extension", name)
+        try:
+            await asyncio.to_thread(install_requirements, status.missing_python)
+        except DependencyError as exc:
+            raise ValidationError("extensions.dependency_install_failed", str(exc)) from None
+        return status_to_wire(await _run(name, manager.reload, name))
+
     @router.post("/{name}/enable")
     async def enable(name: str) -> dict[str, Any]:
         manager = _manager()
@@ -361,6 +373,11 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
     async def disable(name: str) -> dict[str, Any]:
         manager = _manager()
         return status_to_wire(await _run(name, manager.set_enabled, name, False))
+
+    @router.put("/{name}/sandbox")
+    async def set_sandbox(name: str, body: SandboxUpdate) -> dict[str, Any]:
+        manager = _manager()
+        return status_to_wire(await _run(name, manager.set_sandbox, name, body.enabled))
 
     @router.delete("/{name}", status_code=204)
     async def remove(name: str, purge_data: bool = False) -> Response:

@@ -718,6 +718,19 @@ def _conversation_delete_hook(container: Any, scheduler: Any) -> Callable[[Any],
     return _hook
 
 
+def _extension_sandbox(
+    container: Container, tools: Any
+) -> Callable[[frozenset[str]], frozenset[str]]:
+    """Late-bound, like ``_extension_prompt_addenda``."""
+
+    def _provider(selected: frozenset[str]) -> frozenset[str]:
+        from ._user_extensions_di import sandbox_blocked_for
+
+        return sandbox_blocked_for(container, tools, selected)
+
+    return _provider
+
+
 def _extension_prompt_addenda(container: Container) -> Callable[[frozenset[str]], Any]:
     """Late-bound provider of user-extension prompt fragments (see
     ``_user_extensions_di.prompt_addenda_for``)."""
@@ -2694,6 +2707,7 @@ def build_chat_services(container: Container) -> ChatServices:
         # User extensions' prompt fragments. Late-bound: the extension host is
         # wired at the end of phase 2, after this use case is built.
         prompt_addenda_provider=_extension_prompt_addenda(container),
+        sandbox_provider=_extension_sandbox(container, tools),
         budget_tracker=enforcement_tracker,
         budget_raise_pct=int(
             getattr(chat_settings, "chat_budget_raise_pct", 20)
@@ -3109,6 +3123,7 @@ def build_chat_services(container: Container) -> ChatServices:
         #   the discussion loop (same registry the main + sub-agent + question
         #   tool all share — one tab id, one handle).
         orchestrate_discussion=OrchestrateDiscussionUseCase(
+            sandbox_provider=_extension_sandbox(container, tools),
             llm=llm,
             tools=tools,
             conversations=conversations,

@@ -10,27 +10,19 @@
  *   loaded extensions that declare `ui`, plus "Extension settings…".
  * - Buttons an extension's front end registered (`api.composerActions`) are
  *   drawn at the end of the row, whether or not a mode is selected (as on MB).
- * - Selected: a mode tag "<icon> <label> ✕" followed by the extension's
- *   action buttons. ✕ leaves the mode. The conversation is never switched
- *   or cleared.
- * - An action button opens a modal generated from the action's fields
- *   (same field types as the settings card; secrets are never prefilled).
- *   On submit the backend runs the extension's handler; its `message` is
- *   shown, and its optional `prompt` is sent as the next chat message
- *   (`send-prompt` event).
+ * - Selected: the extension's own toolbar (`api.modes`, as on MB), or just a
+ *   mode tag "<icon> <label> ✕" when it has none. ✕ leaves the mode. The
+ *   conversation is never switched or cleared.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
-import { ApiError } from "@/api/errors";
-import { useToast } from "@/composables/useToast";
-import {
-  useExtensionModes,
-  type ExtensionUiAction,
-} from "@/composables/useExtensionModes";
+import { useExtensionModes } from "@/composables/useExtensionModes";
 import {
   cancelWaitingOverlay,
+  modeToolbarOf,
+  noteComposerClick,
   openOverlayWhenReady,
   visibleComposerActions,
 } from "@/composables/extensionRegistry";
@@ -42,7 +34,6 @@ const props = defineProps<{
   conversationId: string | null;
 }>();
 const emit = defineEmits<{
-  "send-prompt": [prompt: string];
   /** An extension's composer button adds text to the draft. */
   "append-text": [chunk: string];
   /** An extension mode was entered: the parent leaves any built-in mode. */
@@ -51,12 +42,14 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const router = useRouter();
-const toast = useToast();
 const modes = useExtensionModes();
 
 const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 const current = computed(() => modes.selectedFor(props.tabId));
+// The extension's own MB-style toolbar replaces the tag.
+const toolbar = computed(() => (current.value ? modeToolbarOf(current.value.name) : null));
+const toolbarTab = computed(() => ({ id: props.tabId, conversationId: props.conversationId }));
 
 // The selected extension's front-end module, if it failed to load.
 const frontend = useExtensionFrontend();
@@ -69,6 +62,11 @@ function shown(item: { label: string; labels?: Record<string, string> }): string
   return labels && Object.keys(labels).length > 0
     ? resolveLocalizedText(labels, ui.locale) || item.label
     : item.label;
+}
+// A panel opened by a button in this row appears above that button (ExtensionOverlayHost).
+function onRowClick(e: MouseEvent): void {
+  const button = e.target instanceof Element ? e.target.closest("button") : null;
+  if (button) noteComposerClick(button);
 }
 function appendText(chunk: string): void {
   if (typeof chunk === "string" && chunk !== "") emit("append-text", chunk);
@@ -121,66 +119,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("mousedown", onDocClick);
 });
 
-// ── Action dialog ─────────────────────────────────────────────────────────
-const action = ref<ExtensionUiAction | null>(null);
-const values = ref<Record<string, unknown>>({});
-const fieldErrors = ref<Record<string, string>>({});
-const running = ref(false);
-
-function openAction(a: ExtensionUiAction): void {
-  values.value = Object.fromEntries(
-    a.fields.map((f) => [
-      f.key,
-      f.type === "secret" ? "" : (f.default ?? (f.type === "boolean" ? false : "")),
-    ]),
-  );
-  fieldErrors.value = {};
-  // Nothing to ask the user: run it at once instead of showing an empty dialog.
-  if (a.fields.length === 0) {
-    void run(a);
-    return;
-  }
-  action.value = a;
-}
-
-/** The dialog's submit (the form handler: it takes no argument of its own). */
-function submit(): Promise<void> {
-  return action.value ? run(action.value) : Promise.resolve();
-}
-
-async function run(a: ExtensionUiAction): Promise<void> {
-  const ext = current.value;
-  if (!ext || running.value) return;
-  const payload: Record<string, unknown> = {};
-  for (const f of a.fields) {
-    const v = values.value[f.key];
-    if (f.type === "number") payload[f.key] = v === "" || v === null ? null : Number(v);
-    else payload[f.key] = v === "" ? null : v;
-  }
-  running.value = true;
-  try {
-    const r = await modes.runAction(ext.name, a.id, payload, {
-      conversationId: props.conversationId,
-      tabId: props.tabId,
-    });
-    if (!r.ok) {
-      toast.error(r.message || t("extensions.mode.actionFailed"));
-      return;
-    }
-    action.value = null;
-    if (r.message) toast.success(r.message);
-    if (r.prompt) emit("send-prompt", r.prompt);
-  } catch (err) {
-    const fe = err instanceof ApiError ? (err.details?.field_errors as Record<string, string[]> | undefined) : undefined;
-    if (fe) {
-      fieldErrors.value = Object.fromEntries(Object.entries(fe).map(([k, v]) => [k, v.join(", ")]));
-    } else {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  } finally {
-    running.value = false;
-  }
-}
 </script>
 
 <template>
@@ -188,8 +126,19 @@ async function run(a: ExtensionUiAction): Promise<void> {
     ref="root"
     class="rit-left ext-mode"
     data-testid="ext-mode"
+    @click.capture="onRowClick"
   >
-    <template v-if="current">
+    <component
+      :is="toolbar"
+      v-if="current && toolbar"
+      :key="current.name"
+      :tab="toolbarTab"
+      shell="classic"
+      :exitable="true"
+      :exit="exitMode"
+      :fill-prompt="appendText"
+    />
+    <template v-else-if="current">
       <button
         type="button"
         class="rit-mode-badge ext-mode__tag"
@@ -206,21 +155,6 @@ async function run(a: ExtensionUiAction): Promise<void> {
           class="rit-close"
           aria-hidden="true"
         >✕</span>
-      </button>
-      <span
-        v-if="current.actions.length"
-        class="rit-sep"
-      ></span>
-      <button
-        v-for="a in current.actions"
-        :key="a.id"
-        type="button"
-        class="rit-btn"
-        :title="a.description || shown(a)"
-        :data-testid="`ext-action-${a.id}`"
-        @click="openAction(a)"
-      >
-        <span>{{ shown(a) }}</span>
       </button>
       <span
         v-if="panelError"
@@ -296,100 +230,6 @@ async function run(a: ExtensionUiAction): Promise<void> {
       :append-text="appendText"
       :disabled="false"
     />
-
-    <Teleport to="body">
-      <div
-        v-if="action && current"
-        class="ext-modal-overlay"
-        @click.self="action = null"
-      >
-        <form
-          class="ext-modal"
-          role="dialog"
-          aria-modal="true"
-          data-testid="ext-action-dialog"
-          @submit.prevent="submit"
-          @keydown.esc="action = null"
-        >
-          <h3 class="ext-modal__title">
-            {{ shown(current) }} — {{ shown(action) }}
-          </h3>
-          <p
-            v-if="action.description"
-            class="ext-panel__muted"
-          >
-            {{ action.description }}
-          </p>
-          <label
-            v-for="f in action.fields"
-            :key="f.key"
-            class="ext-field"
-          >
-            <span class="ext-field__label">
-              {{ shown(f) }}<span
-                v-if="f.required"
-                class="ext-field__req"
-              >*</span>
-            </span>
-            <input
-              v-if="f.type === 'boolean'"
-              v-model="values[f.key]"
-              type="checkbox"
-            />
-            <select
-              v-else-if="f.type === 'select'"
-              v-model="values[f.key]"
-              class="input"
-            >
-              <option value="">—</option>
-              <option
-                v-for="o in f.options"
-                :key="o.value"
-                :value="o.value"
-              >{{ shown(o) }}</option>
-            </select>
-            <input
-              v-else-if="f.type === 'number'"
-              v-model="values[f.key]"
-              type="number"
-              class="input"
-              :min="f.min ?? undefined"
-              :max="f.max ?? undefined"
-            />
-            <input
-              v-else
-              v-model="values[f.key]"
-              :type="f.type === 'secret' ? 'password' : 'text'"
-              :autocomplete="f.type === 'secret' ? 'new-password' : 'off'"
-              class="input"
-              :placeholder="f.placeholder"
-              :data-testid="`ext-action-field-${f.key}`"
-            />
-            <span
-              v-if="fieldErrors[f.key]"
-              class="ext-field__error"
-            >{{ fieldErrors[f.key] }}</span>
-          </label>
-          <div class="ext-modal__buttons">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              @click="action = null"
-            >
-              {{ t("common.cancel") }}
-            </button>
-            <button
-              type="submit"
-              class="btn btn-primary btn-sm"
-              :disabled="running"
-              data-testid="ext-action-submit"
-            >
-              {{ running ? t("extensions.action.working") : t("extensions.mode.run") }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </Teleport>
   </div>
 </template>
 
@@ -420,5 +260,4 @@ async function run(a: ExtensionUiAction): Promise<void> {
 .ext-mode__icon { width: 18px; text-align: center; flex-shrink: 0; }
 .ext-mode__empty { margin: 4px 10px; font-size: var(--text-xs); color: var(--text-secondary); }
 .ext-mode__sep { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
-.ext-field__error { font-size: var(--text-xs); color: var(--error); }
 </style>

@@ -61,6 +61,7 @@ def build_services(ctx):
 def wire_into_chat(ctx, services):
     ctx.register_chat_tool({tool!r}, _tool, schema={schema!r})
     ctx.register_chat_tool({tool!r} + "_fail", _failing)
+    return ()
 """
 
 

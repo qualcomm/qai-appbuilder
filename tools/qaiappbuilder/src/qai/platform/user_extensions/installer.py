@@ -41,6 +41,7 @@ from typing import IO, Any, Final
 
 from .manifest import MANIFEST_FILENAME, ExtensionManifest, ManifestError, load_manifest
 from .package_check import PackageError, check_package
+from .portability import portability_errors, portability_warnings
 
 __all__ = [
     "MAX_FILES",
@@ -279,7 +280,13 @@ class ExtensionInstaller:
             check_package(manifest)
         except PackageError as exc:
             raise InstallError("extensions.invalid_package", str(exc)) from None
-        warnings: list[str] = []
+        refused = portability_errors(manifest)
+        if refused:
+            raise InstallError(
+                "extensions.invalid_package",
+                "ModelBuilder would refuse this package: " + "; ".join(refused[:5]),
+            )
+        warnings: list[str] = portability_warnings(manifest)
         skills_dir = ext_dir / manifest.skills_dir
         skills = tuple(
             sorted(

@@ -55,7 +55,7 @@ import asyncio
 import contextlib
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -884,7 +884,17 @@ class OrchestrateDiscussionUseCase:
         "_roster_templates",
         "_system_prompt_builder",
         "_tools",
+        "_sandbox_provider",
     )
+
+    def _sandbox_blocked(self) -> frozenset[str]:
+        if self._sandbox_provider is None:
+            return frozenset()
+        try:
+            return self._sandbox_provider(frozenset())
+        except Exception as exc:  # noqa: BLE001 - optional contribution
+            _log.warning("chat.extension_sandbox_failed", error=str(exc))
+            return frozenset()
 
     def __init__(
         self,
@@ -947,9 +957,11 @@ class OrchestrateDiscussionUseCase:
         # budget pool (``Conversation.meta['budget']``) — one cap covers the
         # whole session (main agent + sub-agents + every discussion speaker).
         budget_tracker: BudgetTrackerPort | None = None,
+        sandbox_provider: Callable[[frozenset[str]], frozenset[str]] | None = None,
     ) -> None:
         self._llm = llm
         self._tools = tools
+        self._sandbox_provider = sandbox_provider
         self._conversations = conversations
         self._participants = participants
         self._clock = clock
@@ -4856,6 +4868,10 @@ class OrchestrateDiscussionUseCase:
                 # this path, so pass ``None`` (which ``tool_result_slice_start``
                 # maps to offset 1).
                 return ("[tool_error] no tool executor wired", False, None)
+            blocked = self._sandbox_blocked()
+            if name in blocked or (name == "skill" and f"skill:{args.get('name')}" in blocked):
+                reason = f"[tool_disabled] tool {name!r} is only usable inside its extension"
+                return (reason, False, None)
             req = ToolInvocationRequest(
                 tab_id=tab_id,
                 conversation_id=conv.id,
@@ -5131,6 +5147,8 @@ class OrchestrateDiscussionUseCase:
             fn = s.get("function")
             return fn.get("name") if isinstance(fn, dict) else None
 
+        # A discussion never has an extension selected: sandboxed ones stay out.
+        effective_set = effective_set - self._sandbox_blocked()
         out: list[dict[str, Any]] = []
         for s in advertised:
             if not isinstance(s, dict):
@@ -5334,7 +5352,7 @@ class OrchestrateDiscussionUseCase:
         enabled_ids = frozenset(
             s
             for s in (speaker.config or {}).get("enabled_skills", []) or []
-            if isinstance(s, str)
+            if isinstance(s, str) and f"skill:{s}" not in self._sandbox_blocked()
         )
         provider = getattr(
             self._system_prompt_builder,

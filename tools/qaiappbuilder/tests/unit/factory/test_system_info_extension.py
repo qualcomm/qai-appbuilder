@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from qai.platform.user_extensions import UserExtensionHost, run_action
+from qai.platform.user_extensions import UserExtensionHost
 
 ROOT = Path(__file__).resolve().parents[3]
 EXT = ROOT / "factory" / "extensions" / "system-info"
@@ -371,25 +371,20 @@ def test_the_extension_loads_clean_with_a_read_only_tool(host) -> None:
     assert set(schema["parameters"]["properties"]["sections"]["items"]["enum"]) == set(col.SECTIONS)
 
 
-def test_the_menu_entry_has_a_name_and_buttons_for_every_language(host) -> None:
+def test_wire_into_chat_returns_the_tool_names_as_modelbuilder_requires(host) -> None:
+    """MB does ``tuple(wire_into_chat(...))``: ``None`` makes the extension unavailable."""
+    wire = sys.modules["qai_ext_system_info"].wire_into_chat
+    ctx = SimpleNamespace(register_chat_tool=lambda *a, **k: None)  # no host_name, like MB
+    assert wire(ctx, None) == ("system_info",)
+
+
+def test_the_menu_entry_has_a_name_and_the_shared_toolbar(host) -> None:
     h, _ = host
     entry = next(e for e in h.ui_entries() if e["name"] == "system-info")
     assert entry["labels"] == {"en": "System Info", "zh-CN": "本机信息", "zh-TW": "本機資訊"}
     assert entry["label"] == "System Info"
-    assert {a["id"] for a in entry["actions"]} == {"overview", "exposed_ports"}
-    for a in entry["actions"]:
-        assert set(a["labels"]) == {"en", "zh-CN", "zh-TW"}
-
-
-def test_a_button_sends_a_prompt_that_names_the_tool(host) -> None:
-    h, _ = host
-    manifest = h.manifest("system-info")
-    for action in manifest.ui.actions:
-        found = h.action_handler("system-info", action.id)
-        assert found is not None
-        decl, handler = found
-        result = asyncio.run(run_action(decl, handler, {}))
-        assert result.ok and "system_info" in result.prompt
+    # The two buttons are drawn by frontend/ (MB toolbar), not by manifest actions.
+    assert entry["module"] and "actions" not in entry
 
 
 def test_the_active_prompt_is_registered(host) -> None:

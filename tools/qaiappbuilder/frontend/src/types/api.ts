@@ -8303,10 +8303,6 @@ export interface components {
         };
         /** ActionRun */
         ActionRun: {
-            /** Values */
-            values?: {
-                [key: string]: unknown;
-            };
             /**
              * Conversation Id
              * @default

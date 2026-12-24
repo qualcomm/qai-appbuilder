@@ -41,12 +41,24 @@ export interface SettingsSectionEntry {
 interface OverlayState {
   open: boolean;
   props: Readonly<Record<string, unknown>>;
+  anchor?: OverlayAnchor;
 }
 
 const overlays = shallowReactive(new Map<string, OverlayEntry>());
 const overlayStates = shallowReactive(new Map<string, OverlayState>());
 const composerActions = shallowReactive(new Map<string, ComposerActionEntry>());
 const settingsSections = shallowReactive(new Map<string, SettingsSectionEntry>());
+/** MB `api.modes`: only the toolbar is used (keyed by the owning extension). */
+const modeToolbars = shallowReactive(new Map<string, Component>());
+
+/** The toolbar the extension's mode registered, `null` when it has none. */
+export function modeToolbarOf(owner: string): Component | null {
+  return modeToolbars.get(owner) ?? null;
+}
+
+export function setModeToolbar(owner: string, toolbar: Component): void {
+  modeToolbars.set(owner, toolbar);
+}
 /** An open the host asked for before the overlay's module had finished loading. */
 let waiting: { id: string; props: Record<string, unknown> } | null = null;
 
@@ -67,10 +79,38 @@ export function hasRegistration(id: string): boolean {
   return overlays.has(id) || composerActions.has(id) || settingsSections.has(id);
 }
 
+/** Where an overlay opened from a composer button goes: the button's left edge, and the
+ *  distance from the viewport bottom to the button's top. */
+export interface OverlayAnchor {
+  x: number;
+  bottom: number;
+}
+
+/** The composer button just clicked. Short-lived, so a later open (a slash command, a finished
+ *  tool) is not attached to it; long enough for a handler that awaits a request first. */
+let clicked: { anchor: OverlayAnchor; at: number } | null = null;
+const ANCHOR_TTL_MS = 2000;
+
+export function noteComposerClick(button: Element): void {
+  const rect = button.getBoundingClientRect();
+  clicked = { anchor: { x: rect.left, bottom: window.innerHeight - rect.top }, at: Date.now() };
+}
+
 /** Open overlay `id` with `props` (replacing earlier ones). Unknown id: a no-op (`false`). */
 export function openOverlay(id: string, props: Record<string, unknown> = {}): boolean {
-  if (!overlays.has(id)) return false;
-  overlayStates.set(id, { open: true, props: Object.freeze({ ...props }) });
+  const entry = overlays.get(id);
+  if (!entry) return false;
+  const anchor = clicked && Date.now() - clicked.at < ANCHOR_TTL_MS ? clicked.anchor : undefined;
+  clicked = null;
+  // One window above the toolbar at a time: the owner's others would sit under this one.
+  if (anchor) {
+    for (const [other, state] of [...overlayStates]) {
+      if (other !== id && state.anchor && overlays.get(other)?.owner === entry.owner) {
+        closeOverlay(other);
+      }
+    }
+  }
+  overlayStates.set(id, { open: true, props: Object.freeze({ ...props }), anchor });
   return true;
 }
 
@@ -85,7 +125,7 @@ export function cancelWaitingOverlay(): void {
 
 export function closeOverlay(id: string): void {
   const state = overlayStates.get(id);
-  if (state) overlayStates.set(id, { open: false, props: state.props });
+  if (state) overlayStates.set(id, { ...state, open: false });
 }
 
 /** Make the registrations of one successful `activate()` live. */
@@ -102,6 +142,7 @@ export function contribute(batch: {
 
 /** Withdraw everything one extension registered (unload / reload). */
 export function removeOwner(owner: string): void {
+  modeToolbars.delete(owner);
   for (const [id, e] of [...overlays]) {
     if (e.owner !== owner) continue;
     overlays.delete(id);
@@ -133,7 +174,9 @@ export function settingsSectionsOf(owner: string): SettingsSectionEntry[] {
 export function __resetExtensionRegistryForTests(): void {
   overlays.clear();
   overlayStates.clear();
+  clicked = null;
   composerActions.clear();
+  modeToolbars.clear();
   settingsSections.clear();
   waiting = null;
 }

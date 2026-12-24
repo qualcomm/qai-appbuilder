@@ -52,6 +52,7 @@ def wire_into_chat(ctx, services):
                 },
             },
         )
+    return ()
 """
 
 _PKG = "qai_ext_demo_ext"
@@ -255,6 +256,7 @@ async def test_app_services_reach_the_context(data_root: Path) -> None:
                     return None
                 ctx.register_chat_tool("demo_echo", _probe)
                 ctx.register_chat_tool("demo_run", _run)
+                return ()
             """
         ),
         encoding="utf-8",

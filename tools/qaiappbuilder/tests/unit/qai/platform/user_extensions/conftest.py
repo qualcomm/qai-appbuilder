@@ -55,6 +55,7 @@ async def _echo(request):
 
 def wire_into_chat(ctx, services):
     ctx.register_chat_tool({tool!r}, _echo, schema={schema!r})
+    return ()
 """
 
 
