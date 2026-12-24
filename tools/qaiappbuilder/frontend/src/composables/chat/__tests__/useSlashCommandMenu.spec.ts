@@ -27,7 +27,6 @@ const EXT = {
   label: "Pkg",
   icon: "",
   description: "",
-  actions: [],
   commands: [
     {
       name: "qpm",

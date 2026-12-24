@@ -3,32 +3,40 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // ---------------------------------------------------------------------
 
-// Route A: the host loads an extension's ES module at run time and gives it `api`.
+// The host loads an extension's ES module at run time and gives it the MB `api` subset.
 // Real `import()` of a data: URL, so the loader's actual code path runs.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiJson = vi.fn();
-vi.mock("@/api/http", () => ({ apiJson: (...a: unknown[]) => apiJson(...a) }));
-const getExtensionSettings = vi.fn();
-const saveExtensionSettings = vi.fn();
-vi.mock("@/api/extensions", () => ({
-  getExtensionSettings: (...a: unknown[]) => getExtensionSettings(...a),
-  saveExtensionSettings: (...a: unknown[]) => saveExtensionSettings(...a),
+const apiUpload = vi.fn();
+vi.mock("@/api/http", () => ({
+  apiJson: (...a: unknown[]) => apiJson(...a),
+  apiUpload: (...a: unknown[]) => apiUpload(...a),
+}));
+const enqueueChatFill = vi.fn();
+const enqueueChatSubmit = vi.fn();
+vi.mock("@/composables/chat/usePendingChatSubmit", () => ({
+  enqueueChatFill: (...a: unknown[]) => enqueueChatFill(...a),
+  enqueueChatSubmit: (...a: unknown[]) => enqueueChatSubmit(...a),
 }));
 const toast = { success: vi.fn(), error: vi.fn() };
-const uiState = { locale: "en" };
 vi.mock("@/composables/useToast", () => ({ useToast: () => toast }));
-vi.mock("@/stores/ui", () => ({ useUiStore: () => uiState }));
+vi.mock("@/stores/ui", () => ({ useUiStore: () => ({ locale: "zh-CN" }) }));
+const i18n = { mergeLocaleMessage: vi.fn(), t: vi.fn((key: string) => `t:${key}`) };
+vi.mock("@/locales", () => ({ getAppI18nGlobal: () => i18n }));
 
-import type { Component } from "vue";
-
+import {
+  openOverlay,
+  modeToolbarOf,
+  openOverlayWhenReady,
+  settingsSectionsOf,
+  visibleComposerActions,
+  visibleOverlays,
+} from "../extensionRegistry";
 import {
   __resetExtensionFrontendForTests,
   loadExtensionFrontend,
-  resolveLocalizedText,
-  setExtensionPanelCloser,
-  setExtensionPromptSender,
   syncExtensionFrontends,
   unloadExtensionFrontend,
   useExtensionFrontend,
@@ -42,310 +50,184 @@ function mod(source: string): string {
 }
 
 const fe = useExtensionFrontend();
+const seen = globalThis as Record<string, unknown>;
+
+/** Load a module and hand back the `api` it was given. */
+async function apiOf(name = "demo-ext"): Promise<any> {
+  await loadExtensionFrontend(name, mod("export function activate(api) { globalThis.__api = api; }"));
+  return seen.__api;
+}
+
+/** Load a module whose activate() is `body`; returns the recorded error (`""` = loaded). */
+async function activate(body: string, name = "demo-ext"): Promise<string> {
+  await loadExtensionFrontend(name, mod(`export function activate(api) { ${body} }`));
+  return fe.errorOf(name);
+}
+
+const C = "{ render: () => null }";
 
 beforeEach(() => {
   vi.clearAllMocks();
-  uiState.locale = "en";
   __resetExtensionFrontendForTests();
 });
 
 describe("loading", () => {
-  it("imports the module, calls activate(api) once and keeps its panel", async () => {
-    const url = mod(`
-      export function activate(api) {
-        const { h, defineComponent } = api.vue;
-        api.panel({ title: "T", component: defineComponent({ render: () => h("i", "x") }) });
-        globalThis.__seen = (globalThis.__seen || 0) + 1;
-        globalThis.__name = api.name;
-      }`);
+  it("calls activate(api) once per version", async () => {
+    const url = mod("export function activate() { globalThis.__n = (globalThis.__n || 0) + 1; }");
+    seen.__n = 0;
+    await loadExtensionFrontend("demo-ext", url);
     await loadExtensionFrontend("demo-ext", url);
     expect(fe.isLoaded("demo-ext")).toBe(true);
-    expect(fe.panelOf("demo-ext")?.title).toBe("T");
-    expect((globalThis as Record<string, unknown>).__name).toBe("demo-ext");
-
-    await loadExtensionFrontend("demo-ext", url); // same version: nothing runs again
-    expect((globalThis as Record<string, unknown>).__seen).toBe(1);
+    expect(seen.__n).toBe(1);
   });
 
-  it("a module without activate, or one that throws, is reported and not loaded", async () => {
-    await loadExtensionFrontend("a-ext", mod("export const x = 1;"));
-    expect(fe.errorOf("a-ext")).toContain("no activate()");
-    expect(fe.isLoaded("a-ext")).toBe(false);
-
-    await loadExtensionFrontend(
-      "b-ext",
-      mod("export function activate() { throw new Error('boom'); }"),
-    );
-    expect(fe.errorOf("b-ext")).toBe("boom");
-    expect(fe.panelOf("b-ext")).toBeNull();
+  it("reports a module without activate, or one that throws", async () => {
+    await loadExtensionFrontend("a", mod("export const x = 1;"));
+    expect(fe.errorOf("a")).toContain("no activate()");
+    expect(await activate("throw new Error('boom');", "b")).toBe("boom");
+    expect(fe.isLoaded("b")).toBe(false);
   });
 
-  it('a bare `import "vue"` is the documented mistake and is reported', async () => {
-    await loadExtensionFrontend(
-      "c-ext",
-      mod('import { h } from "vue"; export function activate() {}'),
-    );
-    expect(fe.errorOf("c-ext")).not.toBe("");
-    expect(fe.isLoaded("c-ext")).toBe(false);
+  it("refuses an async activate", async () => {
+    await loadExtensionFrontend("a", mod("export async function activate() {}"));
+    expect(fe.errorOf("a")).toContain("synchronous");
   });
 
-  it("a failed activate runs the dispose callbacks it already registered", async () => {
-    (globalThis as Record<string, unknown>).__d = 0;
-    await loadExtensionFrontend(
-      "d-ext",
-      mod(
-        "export function activate(api) { api.onDispose(() => { globalThis.__d++; }); throw new Error('x'); }",
-      ),
-    );
-    expect((globalThis as Record<string, unknown>).__d).toBe(1);
+  it("registers nothing when activate() throws part-way", async () => {
+    await activate(`api.overlays.register({ id: "demo-ext:p", component: ${C} }); throw new Error("x");`);
+    expect(visibleOverlays(null)).toEqual([]);
   });
 
-  it("api.panel accepts a per-locale title and resolves it with fallbacks", async () => {
-    await loadExtensionFrontend(
-      "l-ext",
-      mod(`export function activate(api) { api.panel({
-        title: { en: "Settings", "zh-CN": "设置" },
-        component: api.vue.defineComponent({ render: () => null }) }); }`),
-    );
-    const title = fe.panelOf("l-ext")!.title;
-    expect(resolveLocalizedText(title, "zh-CN")).toBe("设置");
-    expect(resolveLocalizedText(title, "zh-TW")).toBe("设置");
-    expect(resolveLocalizedText(title, "en")).toBe("Settings");
-    expect(resolveLocalizedText("Fixed", "zh-CN")).toBe("Fixed");
+  it("closes the registration window after activate()", async () => {
+    const api = await apiOf();
+    expect(() => api.overlays.register({ id: "demo-ext:late", component: {} })).toThrow(/activate/);
+    expect(() => api.i18n.merge({})).toThrow(/activate/);
+  });
+});
+
+describe("the api", () => {
+  it("is MB's subset, with the appbuilder host marker", async () => {
+    const api = await apiOf();
+    expect(api.name).toBe("demo-ext");
+    expect(api.host_name).toBe("x_appbuilder");
+    expect(api.i18n.locale.value).toBe("zh-CN");
+    expect(api.components.useToast()).toBe(toast);
+    expect(Object.isFrozen(api.vue)).toBe(true);
+    expect(api.panel).toBeUndefined();
   });
 
-  it("api.panel can register several panels, in order, each with its own id", async () => {
-    await loadExtensionFrontend(
-      "m-ext",
-      mod(`export function activate(api) {
-        const c = api.vue.defineComponent({ render: () => null });
-        api.panel({ id: "guide", title: "Guide", component: c });
-        api.panel({ id: "submit", title: "Submit", component: c });
-      }`),
-    );
-    expect(fe.panelsOf("m-ext").map((p) => [p.id, p.title])).toEqual([
-      ["guide", "Guide"],
-      ["submit", "Submit"],
-    ]);
-    expect(fe.panelOf("m-ext", "submit")?.title).toBe("Submit");
-    expect(fe.panelOf("m-ext", "nope")).toBeNull();
-    expect(fe.panelsOf("nobody")).toEqual([]);
+  it("accepts MB's modes.register with MB's validation", async () => {
+    const spec = (over = "") =>
+      `{ id: "demo-mode", toolbarKey: "demo_mode", labelKey: "ext.demo_ext.mode", icon: { classic: "x" } ${over} }`;
+    expect(await activate(`api.modes.register(${spec()});`)).toBe("");
+    expect(await activate(`api.modes.register(${spec()}); api.modes.register(${spec()});`)).toContain("already");
+    expect(
+      await activate(`api.modes.register({ id: "demo-mode", toolbarKey: "demo_mode", labelKey: "other.key" });`),
+    ).toContain("labelKey");
+    expect(await activate(`api.modes.register({ id: "Bad_Id", toolbarKey: "demo_mode", labelKey: "ext.demo_ext.m" });`))
+      .toContain("kebab-case");
   });
 
-  it("a panel without an id is the default one (old extensions keep working)", async () => {
-    await loadExtensionFrontend(
-      "o-ext",
-      mod(`export function activate(api) {
-        api.panel({ title: "Old", component: api.vue.defineComponent({ render: () => null }) });
-      }`),
-    );
-    expect(fe.panelsOf("o-ext").map((p) => p.id)).toEqual(["default"]);
-    expect(fe.panelOf("o-ext")?.title).toBe("Old");
+  it("keeps the mode's toolbar for the composer, and drops it on unload", async () => {
+    await activate(`api.modes.register({ id: "demo-mode", toolbarKey: "demo_mode",
+      labelKey: "ext.demo_ext.mode", toolbar: { classic: ${C} } });`);
+    expect(modeToolbarOf("demo-ext")).not.toBeNull();
+    unloadExtensionFrontend("demo-ext");
+    expect(modeToolbarOf("demo-ext")).toBeNull();
   });
 
-  it("registering an id again replaces that panel and keeps its place", async () => {
-    await loadExtensionFrontend(
-      "r-ext",
-      mod(`export function activate(api) {
-        const c = api.vue.defineComponent({ render: () => null });
-        api.panel({ id: "a", title: "A1", component: c });
-        api.panel({ id: "b", title: "B", component: c });
-        api.panel({ id: "a", title: "A2", component: c });
-      }`),
-    );
-    expect(fe.panelsOf("r-ext").map((p) => [p.id, p.title])).toEqual([
-      ["a", "A2"],
-      ["b", "B"],
-    ]);
+  it("http.json takes a full app path and a JSON string body", async () => {
+    const api = await apiOf();
+    await api.http.json("/api/ext/demo-ext/x", { method: "post", body: '{"a":1}' });
+    expect(apiJson).toHaveBeenCalledWith("POST", "/api/ext/demo-ext/x", { a: 1 }, {});
+    for (const path of ["x", "//host/x", "https://host/x"]) {
+      await expect(api.http.json(path)).rejects.toThrow(TypeError);
+    }
+    await expect(api.http.json("/api/x", { body: { a: 1 } })).rejects.toThrow(/JSON string/);
   });
 
-  it.each(["", "Bad", "1x", "has space", "a/b", "x".repeat(33)])(
-    "api.panel rejects the id %j",
-    async (id) => {
-      await loadExtensionFrontend(
-        "i-ext",
-        mod(`export function activate(api) { api.panel({ id: ${JSON.stringify(id)}, title: "T",
-          component: api.vue.defineComponent({ render: () => null }) }); }`),
-      );
-      expect(fe.errorOf("i-ext")).toContain("panel id");
-      expect(fe.isLoaded("i-ext")).toBe(false);
-    },
-  );
-
-  it("an extension can register at most 8 panels", async () => {
-    await loadExtensionFrontend(
-      "x-ext",
-      mod(`export function activate(api) {
-        const c = api.vue.defineComponent({ render: () => null });
-        for (let i = 0; i < 9; i++) api.panel({ id: "p" + i, title: "P" + i, component: c });
-      }`),
-    );
-    expect(fe.errorOf("x-ext")).toContain("at most 8");
-    await loadExtensionFrontend(
-      "y-ext",
-      mod(`export function activate(api) {
-        const c = api.vue.defineComponent({ render: () => null });
-        for (let i = 0; i < 8; i++) api.panel({ id: "p" + i, title: "P" + i, component: c });
-      }`),
-    );
-    expect(fe.panelsOf("y-ext")).toHaveLength(8);
+  it("http.upload and postForm post FormData", async () => {
+    const api = await apiOf();
+    const form = new FormData();
+    form.append("file", new Blob(["abc"]));
+    const progress = vi.fn();
+    await api.http.upload("/api/ext/demo-ext/up", form, progress);
+    await api.http.postForm("/api/ext/demo-ext/up", form);
+    expect(apiUpload).toHaveBeenCalledTimes(2);
+    expect(progress).toHaveBeenCalledWith(3, 3);
   });
 
-  it("api.panel rejects a malformed spec", async () => {
-    await loadExtensionFrontend(
-      "e-ext",
-      mod("export function activate(api) { api.panel({ title: 3 }); }"),
+  it("composer fills or submits", async () => {
+    const api = await apiOf();
+    api.composer.fillPrompt("draft");
+    api.composer.submit("go");
+    expect(enqueueChatFill).toHaveBeenCalledWith("draft");
+    expect(enqueueChatSubmit).toHaveBeenCalledWith("go");
+  });
+
+  it("i18n merges only its own keys", async () => {
+    expect(await activate('api.i18n.merge({ en: { ext: { demo_ext: { hi: "Hi" } } } });')).toBe("");
+    expect(i18n.mergeLocaleMessage).toHaveBeenCalledWith("en", { ext: { demo_ext: { hi: "Hi" } } });
+    expect(await activate('api.i18n.merge({ en: { common: { save: "x" } } });')).toContain(
+      "ext.demo_ext.",
     );
-    expect(fe.errorOf("e-ext")).toContain("panel(");
-    await loadExtensionFrontend(
-      "f-ext",
-      mod("export function activate(api) { api.panel({ title: {}, component: {} }); }"),
-    );
-    expect(fe.errorOf("f-ext")).toContain("panel(");
+  });
+});
+
+describe("registries", () => {
+  it("overlays open with props, also when asked before the module loaded", async () => {
+    openOverlayWhenReady("demo-ext:p", { draft_id: "1" });
+    await activate(`api.overlays.register({ id: "demo-ext:p", component: ${C} });`);
+    expect(visibleOverlays(null)[0]).toMatchObject({ open: true, props: { draft_id: "1" } });
+    expect(openOverlay("demo-ext:unknown")).toBe(false);
+  });
+
+  it("orders composer actions and hides one whose `when` is false or throws", async () => {
+    await activate(`
+      const component = ${C};
+      api.composerActions.register({ id: "demo-ext:b", order: 2, component });
+      api.composerActions.register({ id: "demo-ext:a", order: 1, component });
+      api.composerActions.register({ id: "demo-ext:no", order: 0, component, when: () => false });
+      api.composerActions.register({ id: "demo-ext:bad", order: 0, component,
+        when: () => { throw new Error("x"); } });`);
+    expect(visibleComposerActions.value.map((a) => a.id)).toEqual(["demo-ext:a", "demo-ext:b"]);
+  });
+
+  it("registers settings sections", async () => {
+    await activate(`api.settingsSections.register({ id: "demo-ext:s", order: 1,
+      titleKey: "ext.demo_ext.title", component: { classic: ${C}, terminal: ${C} } });`);
+    expect(settingsSectionsOf("demo-ext").map((s) => s.id)).toEqual(["demo-ext:s"]);
+  });
+
+  it.each([
+    [`api.overlays.register({ id: "other:p", component: ${C} });`, "must start with"],
+    [`api.overlays.register({ id: "demo-ext:p" });`, "needs a component"],
+    [`api.composerActions.register({ id: "demo-ext:p", component: ${C} });`, "finite number"],
+    [`const s = { id: "demo-ext:p", component: ${C} };
+      api.overlays.register(s); api.overlays.register(s);`, "already registered"],
+    [`api.settingsSections.register({ id: "demo-ext:s", order: 1, titleKey: "x", component: ${C} });`, "titleKey"],
+  ])("rejects %s", async (body, message) => {
+    expect(await activate(body)).toContain(message);
   });
 });
 
 describe("reload / unload", () => {
-  it("a new URL disposes the old version and takes over", async () => {
-    (globalThis as Record<string, unknown>).__disposed = 0;
-    const v1 = mod(`export function activate(api) {
-      api.onDispose(() => { globalThis.__disposed++; });
-      api.panel({ title: "v1", component: api.vue.defineComponent({ render: () => null }) }); }`);
-    const v2 = mod(`export function activate(api) {
-      api.panel({ title: "v2", component: api.vue.defineComponent({ render: () => null }) }); }`);
-    await loadExtensionFrontend("r-ext", v1);
-    await loadExtensionFrontend("r-ext", v2);
-    expect((globalThis as Record<string, unknown>).__disposed).toBe(1);
-    expect(fe.panelOf("r-ext")?.title).toBe("v2");
-  });
+  const reg = (id: string): string =>
+    `export function activate(api) { api.overlays.register({ id: "${id}", component: ${C} }); }`;
 
-  it("unload runs dispose once; a throwing dispose does not stop the others", async () => {
-    (globalThis as Record<string, unknown>).__u = 0;
-    await loadExtensionFrontend(
-      "u-ext",
-      mod(`export function activate(api) {
-        api.onDispose(() => { throw new Error("bad"); });
-        api.onDispose(() => { globalThis.__u++; }); }`),
-    );
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    unloadExtensionFrontend("u-ext");
-    unloadExtensionFrontend("u-ext");
-    expect((globalThis as Record<string, unknown>).__u).toBe(1);
-    expect(fe.isLoaded("u-ext")).toBe(false);
-    warn.mockRestore();
+  it("a new URL withdraws the old registrations", async () => {
+    await loadExtensionFrontend("demo-ext", mod(reg("demo-ext:one")));
+    await loadExtensionFrontend("demo-ext", mod(reg("demo-ext:two")));
+    expect(visibleOverlays(null).map((o) => o.id)).toEqual(["demo-ext:two"]);
+    unloadExtensionFrontend("demo-ext");
+    expect(visibleOverlays(null)).toEqual([]);
   });
 
   it("sync loads what the server lists and drops what went away", async () => {
-    const a = mod(
-      "export function activate(api) { api.panel({ title: 'A', component: api.vue.defineComponent({ render: () => null }) }); }",
-    );
-    const b = mod(
-      "export function activate(api) { api.panel({ title: 'B', component: api.vue.defineComponent({ render: () => null }) }); }",
-    );
-    await syncExtensionFrontends([
-      { name: "a-ext", module: a },
-      { name: "b-ext", module: b },
-      { name: "n-ext", module: null },
-    ]);
-    expect(fe.isLoaded("a-ext") && fe.isLoaded("b-ext")).toBe(true);
-    expect(fe.isLoaded("n-ext")).toBe(false);
-
-    await syncExtensionFrontends([{ name: "b-ext", module: b }]);
-    expect(fe.isLoaded("a-ext")).toBe(false);
-    expect(fe.isLoaded("b-ext")).toBe(true);
-  });
-});
-
-describe("the api handed to the module", () => {
-  async function api<T>(body: string): Promise<T> {
-    await loadExtensionFrontend(
-      "x-ext",
-      mod(`export async function activate(api) { globalThis.__api = api; ${body} }`),
-    );
-    return (globalThis as Record<string, unknown>).__api as T;
-  }
-
-  it("fetch goes to this extension's own /api/ext/<name>/ and never outside it", async () => {
-    apiJson.mockResolvedValue({ ok: 1 });
-    const a = await api<{ fetch: (p: string, i?: object) => Promise<unknown> }>("");
-    await a.fetch("/hosts/1", { method: "post", body: { a: 1 } });
-    expect(apiJson).toHaveBeenCalledWith("POST", "/api/ext/x-ext/hosts/1", { a: 1 });
-    await expect(a.fetch("../other-ext/hosts")).rejects.toThrow("inside the extension");
-    await expect(a.fetch("a/../../x")).rejects.toThrow("inside the extension");
-  });
-
-  it("settings.get returns the non-secret values only", async () => {
-    apiJson.mockResolvedValue({
-      settings: [
-        { key: "endpoint", type: "text", value: "https://a" },
-        { key: "token", type: "secret", is_set: true, value: "LEAK" },
-      ],
-    });
-    const a = await api<{ settings: { get: () => Promise<Record<string, unknown>> } }>("");
-    expect(await a.settings.get()).toEqual({ endpoint: "https://a" });
-  });
-
-  it("api.components.SettingsForm is the host form, bound to THIS extension", async () => {
-    getExtensionSettings.mockResolvedValue([
-      { key: "timeout", type: "number", label: "Timeout", description: "", required: false, value: 60 },
-    ]);
-    const a = await api<{ components: { SettingsForm: Component } }>("");
-    expect(Object.isFrozen(a.components)).toBe(true);
-    const { mount, flushPromises } = await import("@vue/test-utils");
-    const { createPinia, setActivePinia } = await import("pinia");
-    const { createI18n } = await import("vue-i18n");
-    const en = (await import("@/locales/en/extensions")).default;
-    setActivePinia(createPinia());
-    const w = mount(a.components.SettingsForm, {
-      // an extension cannot aim the form at another extension
-      props: { extension: "other-ext" } as never,
-      global: {
-        plugins: [
-          createI18n({ legacy: false, locale: "en", messages: { en: { extensions: en, common: { save: "Save", cancel: "Cancel" } } } }),
-        ],
-      },
-    });
-    await flushPromises();
-    expect(getExtensionSettings).toHaveBeenCalledWith("x-ext");
-    expect(getExtensionSettings).not.toHaveBeenCalledWith("other-ext");
-    expect(w.find('[data-testid="ext-field-timeout"]').exists()).toBe(true);
-  });
-
-  it("closePanel() calls the host's closer, and is harmless with none registered", async () => {
-    const a = await api<{ closePanel: () => void }>("");
-    expect(() => a.closePanel()).not.toThrow();
-    const close = vi.fn();
-    setExtensionPanelCloser(close);
-    a.closePanel();
-    expect(close).toHaveBeenCalledTimes(1);
-  });
-
-  it("exposes the active locale, toast, sendPrompt and the frozen host vue", async () => {
-    const send = vi.fn();
-    setExtensionPromptSender(send);
-    const a = await api<{
-      locale: string;
-      toast: { success: (t: string) => void; error: (t: string) => void };
-      sendPrompt: (t: string) => void;
-      vue: Record<string, unknown>;
-    }>("");
-    expect(a.locale).toBe("en");
-    uiState.locale = "zh-TW";
-    expect(a.locale).toBe("zh-TW");
-    a.toast.success("ok");
-    a.toast.error("bad");
-    a.sendPrompt("hello");
-    a.sendPrompt("   ");
-    expect(toast.success).toHaveBeenCalledWith("ok");
-    expect(toast.error).toHaveBeenCalledWith("bad");
-    expect(send.mock.calls).toEqual([["hello"]]);
-    expect(
-      Object.isFrozen(a.vue) && typeof a.vue.h === "function" && typeof a.vue.ref === "function",
-    ).toBe(true);
-    expect(Object.isFrozen(a)).toBe(true);
-    expect(() => {
-      "use strict";
-      (a as unknown as Record<string, unknown>).name = "other";
-    }).toThrow();
+    await syncExtensionFrontends([{ name: "a", module: mod(reg("a:p")) }, { name: "b" }]);
+    expect(fe.isLoaded("a")).toBe(true);
+    await syncExtensionFrontends([]);
+    expect(fe.isLoaded("a")).toBe(false);
+    expect(visibleOverlays(null)).toEqual([]);
   });
 });

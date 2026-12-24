@@ -32,17 +32,18 @@ from typing import Any
 
 import pytest
 
-from qai.ext import ExtensionError, RouteRequest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from qai.platform.user_extensions import (
     UserExtensionHost,
-    call_handler,
-    module_name_for,
     run_action,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
 EXT = ROOT / "factory" / "extensions" / "qualcomm-package-manager"
 NAME = "qualcomm-package-manager"
+PACKAGE = "qai_ext_qualcomm_package_manager"
 KEY = "qsc-key-SECRET-0123456789"
 PROXY = "http://user:proxy-pass@proxy.example:8080"
 
@@ -99,7 +100,7 @@ def world(tmp_path: Path):
     scan.mkdir()
     builtin = tmp_path / "builtin"
     shutil.copytree(EXT, builtin / NAME, ignore=shutil.ignore_patterns("__pycache__"))
-    prefix = module_name_for(NAME)
+    prefix = PACKAGE
     before = {k for k in sys.modules if k == prefix or k.startswith(prefix + ".")}
     sink, store, env = Sink(), SecretStore(), Env()
     host = UserExtensionHost(
@@ -108,11 +109,12 @@ def world(tmp_path: Path):
         data_root=tmp_path,
         builtin_root=builtin,
         secret_store=store,
-        stored_settings=lambda _n: env.settings,
+        config_values=SimpleNamespace(read=lambda _n: env.settings, write=lambda _n, _v: None),
         proxy_url=lambda: env.proxy,
         ssl_verify=lambda: env.verify,
     )
     host.load_all()
+    host.start(None)  # like the app: on_shutdown runs only for a started extension
     try:
         yield SimpleNamespace(host=host, sink=sink, store=store, env=env, tmp=tmp_path)
     finally:
@@ -124,7 +126,7 @@ def world(tmp_path: Path):
 
 def pkg(world, module: str):
     """A submodule of the loaded extension (the same module objects the tools use)."""
-    return sys.modules[f"{module_name_for(NAME)}.{module}"]
+    return sys.modules[f"{PACKAGE}.{module}"]
 
 
 def call(world, tool: str, conversation: str = "c1", **arguments):
@@ -134,10 +136,14 @@ def call(world, tool: str, conversation: str = "c1", **arguments):
     return asyncio.run(world.sink.tools[tool][0](req))
 
 
+def form_error(world) -> type[Exception]:
+    return sys.modules[PACKAGE].FormError
+
+
 def press(world, action: str, conversation: str = "c1", values: dict | None = None):
     decl, handler = world.host.action_handler(NAME, action)
     return asyncio.run(
-        run_action(decl, handler, values or {}, conversation_id=conversation, tab_id="t")
+        run_action(decl, handler, conversation_id=conversation, tab_id="t")
     )
 
 
@@ -349,14 +355,14 @@ def test_the_menu_has_a_name_in_every_language_two_panels_and_no_buttons(world) 
     entry = next(e for e in world.host.ui_entries() if e["name"] == NAME)
     assert set(entry["labels"]) == {"en", "zh-CN", "zh-TW"}
     # the old Confirm / Cancel buttons are gone: confirming happens inside the dialog
-    assert entry["actions"] == []
+    assert "actions" not in entry
     assert entry["module"].startswith(f"/api/ext/{NAME}/_ui/")  # the two dialogs
 
 
 def test_the_api_key_is_a_secret_setting_that_is_never_stored_by_the_extension(world) -> None:
     settings = {s.key: s for s in world.host.manifest(NAME).settings}
-    assert settings["qsc_api_key"].type == "secret" and settings["qsc_api_key"].required
-    assert "qsc_api_key" not in dict(world.host._contexts[NAME].settings)  # secrets are not here
+    assert settings["qsc_api_key"].type == "secret"
+    assert "qsc_api_key" not in world.host._loaded[NAME].ctx.host_settings()  # secrets are not here
 
 
 # ---- the doors: what each tool may reach ---------------------------------------------------
@@ -408,7 +414,7 @@ def test_blocking_wait_is_not_passed_through_to_a_lookup(world, monkeypatch) -> 
         return real(intent, **kw)
 
     monkeypatch.setattr(disp, "dispatch", spy)
-    monkeypatch.setattr(sys.modules[module_name_for(NAME)], "dispatcher", disp)
+    monkeypatch.setattr(sys.modules[PACKAGE], "dispatcher", disp)
     call(world, "qpm_query", intent="check_job", params={"job_id": "nope", "wait": "true"})
     assert "wait" not in seen
 
@@ -614,7 +620,7 @@ def test_confirm_runs_the_checked_write_exactly_once(world, qsc) -> None:
 
 
 def test_confirm_needs_a_token_and_an_unknown_one_runs_nothing(world, qsc) -> None:
-    with pytest.raises(ExtensionError):
+    with pytest.raises(form_error(world)):
         route(world, "POST", "write/confirm", {})
     out = confirm(world, "0" * 32)
     assert not out["ok"] and "not found" in out["message"] and qsc.added == []
@@ -657,7 +663,7 @@ def test_a_check_needs_a_clear_not_fixed(world, qsc, verdict) -> None:
 
 
 def test_a_write_needs_a_baseline(world, qsc) -> None:
-    with pytest.raises(ExtensionError, match="baseline"):
+    with pytest.raises(form_error(world), match="baseline"):
         check(world, base_build="   ")
     assert qsc.requests == []
 
@@ -710,7 +716,7 @@ def test_creating_an_sr_is_checked_then_confirmed(world, qsc, monkeypatch) -> No
     ],
 )
 def test_a_malformed_form_is_refused_before_qsc_is_asked(world, qsc, form) -> None:
-    with pytest.raises(ExtensionError):
+    with pytest.raises(form_error(world)):
         check(world, **form)
     assert qsc.requests == [] and qsc.added == []
 
@@ -727,7 +733,7 @@ def test_a_malformed_form_is_refused_before_qsc_is_asked(world, qsc, form) -> No
 )
 def test_a_malformed_create_form_is_refused(world, qsc, form) -> None:
     base = {"kind": "create_sr", "sp": "SP.1", "cr_ids": "1", "base_build": "B"}
-    with pytest.raises(ExtensionError):
+    with pytest.raises(form_error(world)):
         route(world, "POST", "write/prepare", {**base, **form})
     assert qsc.requests == []
 
@@ -735,7 +741,7 @@ def test_a_malformed_create_form_is_refused(world, qsc, form) -> None:
 def test_the_dialog_check_cannot_run_a_read_or_a_confirmation(world, qsc) -> None:
     # `kind` only ever maps to the two prepare intents; nothing the browser sends picks another
     for kind in ("confirm_add_cr", "cancel_op", "list_st_crs", "release_diff_download"):
-        with pytest.raises(ExtensionError):
+        with pytest.raises(form_error(world)):
             route(world, "POST", "write/prepare", {"kind": kind, "base_build": "B", "cr_ids": "1"})
     assert qsc.requests == []
 
@@ -744,7 +750,7 @@ def test_the_check_route_has_its_own_door_even_if_the_form_parser_were_wrong(
     world, qsc, monkeypatch
 ) -> None:
     """Defence in depth: the route runs only prepare intents, whatever the parser returns."""
-    init = sys.modules[module_name_for(NAME)]
+    init = sys.modules[PACKAGE]
     for intent in ("list_st_crs", "confirm_add_cr", "cancel_op", "release_diff_download"):
         monkeypatch.setattr(init, "_write_params", lambda _b, i=intent: (i, {"st_id": 1}))
         out = route(world, "POST", "write/prepare", {})
@@ -852,7 +858,7 @@ def test_ledger_query_binds_filters_and_preserves_order(world, monkeypatch, filt
 
 def test_the_ledger_lives_in_the_extension_data_dir_not_the_home_dir(world) -> None:
     where = pkg(world, "ledger")._db_path()
-    data_dir = world.tmp / "extensions-data" / NAME
+    data_dir = world.tmp / "ext_data" / NAME
     assert where == data_dir / "ledger.db"
     assert "qpm_skill" not in where.parts  # not the old ~/.qpm_skill folder
 
@@ -870,7 +876,7 @@ def test_log_lines_carry_the_extension_tag_and_never_a_secret(world, caplog, mon
         )
 
     monkeypatch.setattr(client.net, "open_url", refuse)
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         pkg(world, "log").info("hello %s", "world")
         out = call(world, "qpm_query", intent="get_st_build", params={"st_id": 1})
     assert out.startswith("ERROR")  # it failed, so the error path really ran
@@ -889,7 +895,7 @@ def test_confirmation_lifecycle_never_logs_or_echoes_codes(world, caplog) -> Non
     def fail():
         raise RuntimeError("simulated failure")
 
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         done = SimpleNamespace(ok=True, message="done", data=None)
         success = gate.prepare("add_cr", "summary", lambda: done, conversation_id="A")
         codes.append(success.token)
@@ -907,7 +913,7 @@ def test_confirmation_lifecycle_never_logs_or_echoes_codes(world, caplog) -> Non
         for result in (gate.execute(unknown), gate.cancel(unknown)):
             assert not result.ok
             assert unknown not in result.message
-    records = [r for r in caplog.records if r.name == f"qai.user_extension.{NAME}"]
+    records = [r for r in caplog.records if r.name == f"qai.ext.{NAME}"]
     text = "\n".join(r.getMessage() for r in records)
     for code in codes:
         assert code not in text
@@ -971,7 +977,7 @@ def test_the_log_carries_qscs_message_and_trace_id_but_no_secret(
     world, qsc_answers, caplog
 ) -> None:
     qsc_answers.queue.append(Answer(500, UPSTREAM))
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         get_cr(world)
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert f"[{NAME}] POST /chipSoftware/changeRequests/details -> HTTP 500" in text
@@ -983,7 +989,7 @@ def test_a_4xx_answer_is_reported_with_qscs_message_too(world, qsc_answers, capl
     qsc_answers.queue.append(
         Answer(400, '{"message":"Missing inputs: crList","traceId":"abc-123"}')
     )
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         out = get_cr(world)
     assert "Invalid request (HTTP 400)" in out and "Missing inputs: crList" in out
     assert "abc-123" in out and len(qsc_answers.seen) == 1  # a 400 is not retried
@@ -1032,7 +1038,7 @@ def test_only_message_and_trace_id_are_taken_from_the_answer(world, qsc_answers,
             '{"message":"boom","traceId":"t-9","detail":"' + secret_ish + '","stack":"at x.y"}',
         )
     )
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         out = get_cr(world)
     text = out + "\n".join(r.getMessage() for r in caplog.records)
     assert "boom" in out and "t-9" in out
@@ -1115,7 +1121,7 @@ def test_a_400_does_not_copy_the_raw_answer_back(world, qsc_answers, caplog) -> 
             ),
         )
     )
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         out = get_cr(world)
     text = out + "\n".join(r.getMessage() for r in caplog.records)
     assert "Missing inputs: crList" in out and "t-4" in out
@@ -1189,7 +1195,7 @@ def test_an_empty_sr_list_does_not_infer_the_saved_id_is_wrong(world, qsc) -> No
 
 
 def test_the_prompt_forbids_guessing_a_cause_for_a_server_error() -> None:
-    text = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
+    text = (EXT / "skills" / NAME / "SKILL.md").read_text(encoding="utf-8")
     assert "traceId" in text and "5xx" in text
     assert "Do **not** list possible causes" in text
     assert "e-mail" in text
@@ -1198,51 +1204,41 @@ def test_the_prompt_forbids_guessing_a_cause_for_a_server_error() -> None:
 # ---- the dialogs' routes: status and key ----------------------------------------------
 
 
-def route(world, method: str, path: str, body=None):
-    found = world.host.route_handler(NAME, method, path)
-    assert found is not None, f"{method} {path} is not served"
-    handler, params, _decl = found
-    req = RouteRequest(method=method, path=path, params=params, query={}, body=body, headers={})
-    return asyncio.run(call_handler(handler, req))
+def route(world, method: str, path: str, body: Any = None):
+    """One request to the extension's router; a refused form raises ``FormError``."""
+    init = sys.modules[PACKAGE]
+    app = FastAPI()
+    app.include_router(init._router_factory(None, None), prefix="/x")
+    response = TestClient(app).request(method, f"/x/{path}", json=body)
+    assert response.status_code == 200, response.text
+    out = response.json()
+    if out.get("invalid"):
+        raise init.FormError(out["message"])
+    return out
 
 
-def save_settings(world, **values):
-    """Save the way the settings form does: through the host's update (validated, all or nothing).
+def save_settings(world, **values) -> None:
+    """What ``PUT /api/extensions/<name>/config`` does."""
+    from qai.platform.user_extensions import config_put
 
-    The API key is required, so a key is saved first when none is (as a user has to).
-    """
-    from qai.platform.user_extensions import ExtensionStateStore, update_settings
-
-    state = ExtensionStateStore(world.tmp / "state.json")
-    world.state = getattr(world, "state", state)
-    manifest, secrets = world.host.manifest(NAME), world.host.secrets_of(NAME)
-    if "qsc_api_key" not in values and "qsc_api_key" not in secrets.keys():
-        values = {"qsc_api_key": KEY, **values}
-    update_settings(manifest, world.state, secrets, values)
-    world.env.settings = world.state.settings(NAME)
-
+    store = SimpleNamespace(
+        read=lambda _n: dict(world.env.settings),
+        write=lambda _n, new: setattr(world.env, "settings", dict(new)),
+    )
+    config_put(world.host.manifest(NAME), store, world.host.secrets_of(NAME), values)
 
 def test_only_the_dialog_routes_are_served(world) -> None:
-    for method, path in (
+    router = sys.modules[PACKAGE]._router_factory(None, None)
+    served = {(method, r.path.lstrip("/")) for r in router.routes for method in r.methods}
+    assert served == {
         ("GET", "status"),
+        ("GET", "forms-latest"),
+        ("GET", "forms/{form_id}"),
         ("POST", "write/prepare"),
         ("POST", "write/confirm"),
         ("POST", "write/cancel"),
-    ):
-        assert world.host.route_handler(NAME, method, path) is not None
-    for method, path in (
-        ("POST", "key"),  # the host's settings form saves these now
-        ("POST", "user"),
-        ("GET", "key"),
-        ("POST", "status"),
-        ("GET", "write/prepare"),
-        ("PUT", "write/confirm"),
-        ("POST", "write"),
-        ("POST", "write/execute"),
-        ("DELETE", "key"),
-        ("GET", "dump"),
-    ):
-        assert world.host.route_handler(NAME, method, path) is None
+        ("POST", "test"),
+    }
 
 
 def test_status_says_whether_a_key_is_saved_and_never_returns_it(world) -> None:
@@ -1254,7 +1250,7 @@ def test_status_says_whether_a_key_is_saved_and_never_returns_it(world) -> None:
 
 
 def test_the_key_saved_by_the_settings_form_is_seen_at_once_and_never_echoed(world, caplog) -> None:
-    with caplog.at_level(logging.DEBUG, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.DEBUG, logger=f"qai.ext.{NAME}"):
         save_settings(world, qsc_api_key=KEY)
     assert world.store.get(f"ext.{NAME}", "qsc_api_key") == KEY
     assert pkg(world, "config").read_api_key() == KEY  # the tools see it at once
@@ -1267,34 +1263,36 @@ def test_the_key_saved_by_the_settings_form_is_seen_at_once_and_never_echoed(wor
 
 
 def settings_view(world):
-    from qai.platform.user_extensions import ExtensionStateStore
     from qai.platform.user_extensions import settings_view as view
 
-    state = getattr(world, "state", None) or ExtensionStateStore(world.tmp / "state.json")
-    return view(world.host.manifest(NAME), state, world.host.secrets_of(NAME))
+    values = SimpleNamespace(read=lambda _n: world.env.settings)
+    out = view(world.host.manifest(NAME), values, world.host.secrets_of(NAME))
+    return out
+
 
 # ---- the QSC user id: a settings field that is shown back, with no format check ---------------
 
 
 def test_the_user_id_is_a_shown_setting_and_the_key_is_not(world) -> None:
     by_key = {s.key: s for s in world.host.manifest(NAME).settings}
-    assert by_key["qsc_user_id"].reveal is True and by_key["qsc_user_id"].type == "secret"
-    assert by_key["qsc_api_key"].reveal is False and by_key["qsc_api_key"].required is True
+    assert by_key["qsc_user_id"].type == "string"  # both hosts show a plain setting
+    assert by_key["qsc_api_key"].type == "secret" and by_key["qsc_api_key"].reveal is False
+
 
 
 def test_saving_the_user_id_stores_it_and_the_card_and_status_show_it(world) -> None:
     save_settings(world, qsc_user_id="jsmith")
-    assert world.store.get(f"ext.{NAME}", "qsc_user_id") == "jsmith"
+    assert world.env.settings["qsc_user_id"] == "jsmith"
     assert route(world, "GET", "status")["user_id"] == "jsmith"
     assert pkg(world, "config").read_user_id() == "jsmith"  # the tools see it at once
     view = {s["key"]: s for s in settings_view(world)}
-    assert view["qsc_user_id"]["value"] == "jsmith" and view["qsc_user_id"]["reveal"] is True
+    assert view["qsc_user_id"]["value"] == "jsmith"
 
 
 def test_an_empty_user_id_clears_it(world) -> None:
     save_settings(world, qsc_user_id="jsmith")
     save_settings(world, qsc_user_id=None)
-    assert not world.store.exists(f"ext.{NAME}", "qsc_user_id")
+    assert not world.env.settings.get("qsc_user_id")
     assert route(world, "GET", "status")["user_id"] == ""
 
 
@@ -1302,7 +1300,7 @@ def test_an_empty_user_id_clears_it(world) -> None:
 def test_the_user_id_is_not_checked_the_user_answers_for_it(world, any_id) -> None:
     """A wrong ID just lists nothing; the user is responsible for it, so it is not refused."""
     save_settings(world, qsc_user_id=any_id)
-    assert world.store.get(f"ext.{NAME}", "qsc_user_id") == any_id
+    assert world.env.settings["qsc_user_id"] == any_id
 
 def test_listing_my_requests_uses_the_saved_user_id_in_the_filter(world, qsc) -> None:
     seen: list[dict] = []
@@ -1342,7 +1340,7 @@ def test_a_user_id_saved_in_settings_is_seen_by_the_very_next_call_in_the_same_c
 
 
 def test_the_prompt_tells_the_assistant_to_call_again_after_settings_change() -> None:
-    text = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
+    text = (EXT / "skills" / NAME / "SKILL.md").read_text(encoding="utf-8")
     assert "call the tool again" in text and "earlier error" in text
     assert "An empty result is a normal result" in text
 
@@ -1351,18 +1349,16 @@ def test_the_prompt_tells_the_assistant_to_call_again_after_settings_change() ->
 
 
 def test_the_panel_module_is_shipped_and_keeps_the_key_out_of_storage() -> None:
-    source = (EXT / "web" / "index.js").read_text(encoding="utf-8")
-    assert "export function activate(api)" in source
+    source = (EXT / "frontend" / "index.js").read_text(encoding="utf-8")
+    assert "export function activate(host)" in source
     assert "import " not in source.replace("// ", "")  # no imports: the host's Vue only
     assert "getting-started" in source and "API Keys" in source and "Generate" in source
-    assert "api.closePanel" in source and "api.sendPrompt" in source
     assert source.count("api.panel(") == 3  # Get started + Submit SR + Settings
     assert "write/prepare" in source and "write/confirm" in source
     assert "Confirm QSC write" not in source  # the old button is gone
-    # the key field is the host settings form: it hides what is typed and has its own tests
-    assert "api.components.SettingsForm" in source and "write-only" in source
-    assert "api.fetch(\"key\"" not in source and "api.fetch(\"user\"" not in source
+    assert '"password"' in source and "write-only" in source  # the key is never read back
     assert "localStorage" not in source and "sessionStorage" not in source
+
 
 
 # ---- reload / unload ----------------------------------------------------------------------------
@@ -1591,7 +1587,7 @@ def test_st_id_new_name_and_old_alias_are_service_task_only(world, qsc):
     assert confirm(world, out["token"])["ok"]
     assert any(path == "/chipSoftware/serviceRequests/5/changeRequests" for _, path in qsc.requests)
     assert not any("standardRequests" in path for _, path in qsc.requests)
-    with pytest.raises(ExtensionError, match="Conflicting"):
+    with pytest.raises(form_error(world), match="Conflicting"):
         check(world, st_id="6")
 
 
@@ -1793,7 +1789,7 @@ def test_a_diff_download_waits_at_least_60_s_and_follows_a_longer_setting(
 
 def qpm(world, arg: str = "", lang: str = "en"):
     decl, handler = world.host.action_handler(NAME, "open_qpm")
-    return asyncio.run(run_action(decl, handler, {}, arg=arg, lang=lang))
+    return asyncio.run(run_action(decl, handler, arg=arg, lang=lang))
 
 
 def test_every_subcommand_the_input_hint_offers_is_understood_by_open_qpm(world) -> None:
@@ -1837,7 +1833,7 @@ def test_qpm_is_a_command_without_a_toolbar_button(world) -> None:
     (command,) = entry["commands"]
     assert (command["name"], command["action"]) == ("qpm", "open_qpm")
     assert set(command["descriptions"]) == {"en", "zh-CN", "zh-TW"}
-    assert entry["actions"] == []  # no extra button next to the three panel buttons
+    assert "actions" not in entry  # no extra button next to the three panel buttons
     assert [b["id"] for b in world.host.settings_actions(NAME)] == ["test_connection"]
 
 
@@ -1858,7 +1854,7 @@ def test_qpm_opens_the_panel_the_argument_names(world, arg: str, panel: str) -> 
 
 
 def test_qpm_opens_only_panels_the_front_end_really_has(world) -> None:
-    source = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    source = (EXT / "frontend" / "index.js").read_text(encoding="utf-8")
     for arg in ("", "settings", "submit"):
         assert f'id: "{qpm(world, arg).open_panel}"' in source
 
@@ -1907,7 +1903,7 @@ def test_test_connection_is_a_settings_button_and_not_a_chat_box_action(world) -
     assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
     assert buttons[0]["labels"]["zh-CN"] == "测试连接" and buttons[0]["labels"]["zh-TW"] == "測試連線"
     (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
-    assert entry["actions"] == []
+    assert "actions" not in entry
 
 
 def test_test_connection_without_a_key_says_so_in_each_language_and_calls_nothing(
@@ -1918,9 +1914,9 @@ def test_test_connection_without_a_key_says_so_in_each_language_and_calls_nothin
     en = press(world, "test_connection", values={}).message
     assert "No QSC API key is saved" in en
     decl, handler = world.host.action_handler(NAME, "test_connection")
-    zh = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    zh = asyncio.run(run_action(decl, handler, lang="zh-CN"))
     assert zh.ok is False and "还没有保存 QSC API key" in zh.message
-    tw = asyncio.run(run_action(decl, handler, {}, lang="zh-TW"))
+    tw = asyncio.run(run_action(decl, handler, lang="zh-TW"))
     assert "尚未儲存 QSC API key" in tw.message
 
 
@@ -1938,7 +1934,7 @@ def test_test_connection_with_a_working_key_is_one_light_read_with_one_attempt(
     monkeypatch.setattr(mod.net, "open_url", answer)
     world.env.settings = {"timeout": 45}
     decl, handler = world.host.action_handler(NAME, "test_connection")
-    out = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    out = asyncio.run(run_action(decl, handler, lang="zh-CN"))
     assert out.ok is True and out.message == "连接正常：已保存的 API key 可用。" and out.prompt == ""
     assert len(seen) == 1 and "/tools" in seen[0][0] and "pageSize=1" in seen[0][0]
     assert seen[0][1] == 45, "it uses the saved timeout"
@@ -1976,7 +1972,7 @@ def test_test_connection_with_a_rejected_key_asks_for_a_new_one(world, monkeypat
 
     monkeypatch.setattr(mod.net, "open_url", reject)
     decl, handler = world.host.action_handler(NAME, "test_connection")
-    zh = asyncio.run(run_action(decl, handler, {}, lang="zh-CN"))
+    zh = asyncio.run(run_action(decl, handler, lang="zh-CN"))
     assert zh.ok is False and "无效或已过期" in zh.message
     assert "invalid or expired" in press(world, "test_connection").message
 
@@ -2064,7 +2060,7 @@ def test_each_poll_logs_status_and_key_names_at_info_and_the_body_only_at_debug(
         def get(self, path, params=None):
             return next(answers)
 
-    ext_logger = f"qai.user_extension.{NAME}"
+    ext_logger = f"qai.ext.{NAME}"
     with caplog.at_level(logging.DEBUG, logger=ext_logger):
         runner.poll_qsc_async(
             Client(), lambda: {"id": "r"}, lambda _: "/s", lambda _: "/s", "test", poll_interval=0
@@ -2127,7 +2123,7 @@ def test_a_finished_job_logs_one_end_line_with_outcome_and_reason(
             raise RuntimeError("boom at https://internal.corp.example/y")
         return skill(ok=result == "ok", message=messages.get(result, "fine"))
 
-    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.INFO, logger=f"qai.ext.{NAME}"):
         job_id = _run_job(runner, worker)
         # the end line is logged after the state flips; give the thread a moment
         deadline = time.monotonic() + 5
@@ -2158,7 +2154,7 @@ def test_the_qsc_request_id_is_logged_once_the_job_is_accepted(world, monkeypatc
         def get(self, path, params=None):
             return {"status": "Complete", "data": []}
 
-    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.INFO, logger=f"qai.ext.{NAME}"):
         job_id = runner.poll_qsc_async(
             Client(), lambda: {"requestId": "cdf48f06-bd61"}, lambda _: "/s", lambda _: "/s", "t"
         )
@@ -2171,7 +2167,7 @@ def test_the_tool_line_carries_the_duration(world, monkeypatch, caplog):
     monkeypatch.setattr(
         pkg(world, "dispatcher"), "dispatch", lambda *a, **kw: SimpleNamespace(ok=True, message="m")
     )
-    with caplog.at_level(logging.INFO, logger=f"qai.user_extension.{NAME}"):
+    with caplog.at_level(logging.INFO, logger=f"qai.ext.{NAME}"):
         call(world, "qpm_query", intent="get_cr_detail", params={"cr_ids": [1]})
     lines = [r.getMessage() for r in caplog.records if "tool intent=" in r.getMessage()]
     assert len(lines) == 1
@@ -2940,7 +2936,7 @@ def test_cr_details_partial_batch_reports_missing_ids_not_missing_optional_field
 
 
 def test_cr_display_instructions_require_original_values_without_extra_status_explanation(world):
-    prompt = (EXT / "prompts" / "active.md").read_text(encoding="utf-8")
+    prompt = (EXT / "skills" / NAME / "SKILL.md").read_text(encoding="utf-8")
     assert "Preserve CR field values verbatim in their original language" in prompt
     assert "Translate only if the user explicitly requests" in prompt
     assert 'Do not append an unsolicited "About status"' in prompt
@@ -3048,7 +3044,7 @@ def test_a_drafted_st_form_is_served_to_the_dialog_and_sends_nothing(world, stqs
 
 
 def test_an_unknown_form_id_is_refused(world, stqsc) -> None:
-    with pytest.raises(ExtensionError):
+    with pytest.raises(form_error(world)):
         route(world, "GET", "forms/nope")
 
 

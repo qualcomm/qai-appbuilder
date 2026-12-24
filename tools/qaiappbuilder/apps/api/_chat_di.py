@@ -701,6 +701,36 @@ def _build_lazy_hook_engine(container: Container) -> Any:
     return LazyReloadHookEngine(lambda: _load_chat_hooks(container))
 
 
+def _conversation_delete_hook(container: Any, scheduler: Any) -> Callable[[Any], Any]:
+    """Run before a conversation row is deleted: scheduled tasks, then extensions."""
+
+    async def _hook(cid: Any) -> None:
+        if scheduler is not None:
+            try:
+                await scheduler.remove_by_conversation(cid.value)
+            except Exception:  # noqa: BLE001 - the next step must still run
+                _log.warning("chat.conversation_delete_tasks_failed", exc_info=True)
+        manager = getattr(container, "user_extensions", None)
+        host = getattr(manager, "host", None)
+        if host is not None:
+            await host.close_conversation(cid.value, reason="deleted")
+
+    return _hook
+
+
+def _extension_sandbox(
+    container: Container, tools: Any
+) -> Callable[[frozenset[str]], frozenset[str]]:
+    """Late-bound, like ``_extension_prompt_addenda``."""
+
+    def _provider(selected: frozenset[str]) -> frozenset[str]:
+        from ._user_extensions_di import sandbox_blocked_for
+
+        return sandbox_blocked_for(container, tools, selected)
+
+    return _provider
+
+
 def _extension_prompt_addenda(container: Container) -> Callable[[frozenset[str]], Any]:
     """Late-bound provider of user-extension prompt fragments (see
     ``_user_extensions_di.prompt_addenda_for``)."""
@@ -2677,6 +2707,7 @@ def build_chat_services(container: Container) -> ChatServices:
         # User extensions' prompt fragments. Late-bound: the extension host is
         # wired at the end of phase 2, after this use case is built.
         prompt_addenda_provider=_extension_prompt_addenda(container),
+        sandbox_provider=_extension_sandbox(container, tools),
         budget_tracker=enforcement_tracker,
         budget_raise_pct=int(
             getattr(chat_settings, "chat_budget_raise_pct", 20)
@@ -2970,16 +3001,9 @@ def build_chat_services(container: Container) -> ChatServices:
             events=events,
             # Cascade: stop + delete the conversation's scheduled tasks BEFORE
             # the conversation row is removed, so no task keeps firing against a
-            # gone conversation. ``None`` when the scheduling feature is dark.
-            on_delete=(
-                (
-                    lambda cid, _s=scheduling_scheduler: _s.remove_by_conversation(
-                        cid.value
-                    )
-                )
-                if scheduling_scheduler is not None
-                else None
-            ),
+            # gone conversation. Then user extensions' ``on_conversation_close``
+            # (MB hook, reason "deleted"). Each step is best-effort.
+            on_delete=_conversation_delete_hook(container, scheduling_scheduler),
         ),
         context_decision_use_case=GetContextDecisionUseCase(
             conversations=conversations,
@@ -3099,6 +3123,7 @@ def build_chat_services(container: Container) -> ChatServices:
         #   the discussion loop (same registry the main + sub-agent + question
         #   tool all share — one tab id, one handle).
         orchestrate_discussion=OrchestrateDiscussionUseCase(
+            sandbox_provider=_extension_sandbox(container, tools),
             llm=llm,
             tools=tools,
             conversations=conversations,

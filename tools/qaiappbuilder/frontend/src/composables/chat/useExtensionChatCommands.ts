@@ -89,7 +89,6 @@ export function useExtensionChatCommands() {
       result = await modes.runAction(
         extension,
         command.action,
-        {},
         {
           conversationId: io.conversationId,
           tabId: io.tabId,
@@ -112,7 +111,14 @@ export function useExtensionChatCommands() {
     if (result.open_panel) {
       modes.openExtensionPanel(io.tabId, extension, result.open_panel, io.leaveBuiltInMode);
     }
-    if (result.ok && result.prompt) io.sendPrompt(result.prompt);
+    if (result.ok && result.prompt) {
+      // A sandboxed extension's tools are only there while the tab has it selected.
+      if (modes.entries.value.some((e) => e.name === extension && e.sandbox)) {
+        io.leaveBuiltInMode();
+        modes.select(io.tabId, extension);
+      }
+      io.sendPrompt(result.prompt);
+    }
     return true;
   }
 

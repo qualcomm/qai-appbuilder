@@ -239,6 +239,11 @@ def make_lifespan(
         # advertised without the user re-adding them. Returns immediately: the
         # actual (slow, npx-download) connect runs as a background task so it
         # NEVER blocks service startup. No-op / best-effort when disabled.
+        # User extensions' ``on_startup`` runs first, so MCP servers they set
+        # there are in the first sync (done by the background connect).
+        from ._user_extensions_di import start_user_extensions
+
+        await start_user_extensions(container)
         await _connect_mcp_servers(container)
 
         # State-Truth-First 铁律 (AGENTS.md 🔴): at startup no stream can
@@ -1176,11 +1181,10 @@ def make_lifespan(
                         "lifespan.conversation_write_queue_close_failed",
                         exc_info=True,
                     )
-            # User extensions -- unregister their tools and run their
-            # ``on_unload`` callbacks (close connections, flush files).
-            # Synchronous extension code, so off the event loop. Best-effort.
-            # Bounded: a reload still running holds the lock for up to 5s, and a
-            # hanging ``on_unload`` callback is abandoned after 10s overall.
+            # User extensions -- unmount their routes, unregister their tools and
+            # run ``on_shutdown`` (worker thread; a coroutine hook runs on this
+            # loop). Bounded: a running operation holds the lock for up to 5s, and
+            # a hanging hook is abandoned after 10s overall.
             _extensions = getattr(container, "user_extensions", None)
             if _extensions is not None:
                 try:

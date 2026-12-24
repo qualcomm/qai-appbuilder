@@ -41,6 +41,7 @@ import { connectGlobalEvents } from "@/api/globalEvents";
 import { resumeConversationIfRunning } from "@/composables/chat/useActiveChatRunAttach";
 import { apiBaseUrl } from "@/api/base";
 import { useExtensionModes } from "@/composables/useExtensionModes";
+import ExtensionOverlayHost from "@/components/extensions/ExtensionOverlayHost.vue";
 import { setAuthRequiredHandler, releaseAuthGate } from "@/api/http";
 import { silentLogin } from "@/api/auth";
 import { installGuards } from "@/router";
@@ -794,6 +795,7 @@ onBeforeUnmount(() => {
     <SecurityDialog />
     <LoginPrompt />
     <GalleryUploadIndicator />
+    <ExtensionOverlayHost />
   </div>
 </template>
 

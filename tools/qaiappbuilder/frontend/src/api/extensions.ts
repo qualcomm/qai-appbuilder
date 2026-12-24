@@ -35,8 +35,17 @@ export interface ExtensionStatus {
   prompts: Record<string, number>;
   /** App-wide names of the extension's running MCP servers. */
   mcp_servers: string[];
+  /** URL prefixes of the HTTP routers the extension registered. */
+  routes?: string[];
+  /** `false` while the extension reports itself unavailable. */
+  available?: boolean;
+  unavailable_detail?: string;
   /** Ships with the app (factory/extensions): can be disabled, not uninstalled. */
   builtin?: boolean;
+  /** Declared Python packages that are not installed. */
+  missing_python?: string[];
+  /** Usable only while the user has selected this extension. */
+  sandbox?: boolean;
 }
 
 export interface ExtensionListResponse {
@@ -45,18 +54,23 @@ export interface ExtensionListResponse {
   extensions: ExtensionStatus[];
 }
 
-export type SettingType = "text" | "secret" | "bool" | "number" | "select";
+export type SettingType = "string" | "secret" | "boolean" | "number" | "select";
+
+export interface ExtensionSettingOption {
+  value: string;
+  label: string;
+  labels?: Record<string, string>;
+}
 
 export interface ExtensionSetting {
   key: string;
   type: SettingType;
   label: string;
-  description: string;
   /** One text per UI locale, when the manifest gave them (else absent). */
   labels?: Record<string, string>;
-  descriptions?: Record<string, string>;
+  placeholder?: string;
   required: boolean;
-  options?: string[];
+  options?: ExtensionSettingOption[];
   min?: number | null;
   max?: number | null;
   default?: unknown;
@@ -103,8 +117,17 @@ export function reloadExtension(name: string): Promise<ExtensionStatus> {
   return apiJson<ExtensionStatus>("POST", `${BASE}/${enc(name)}/reload`);
 }
 
+/** Install the `requires.python` packages the extension lacks, then reload it. */
+export function installExtensionDeps(name: string): Promise<ExtensionStatus> {
+  return apiJson<ExtensionStatus>("POST", `/api/extensions/${encodeURIComponent(name)}/install-deps`);
+}
+
 export function setExtensionEnabled(name: string, enabled: boolean): Promise<ExtensionStatus> {
   return apiJson<ExtensionStatus>("POST", `${BASE}/${enc(name)}/${enabled ? "enable" : "disable"}`);
+}
+
+export function setExtensionSandbox(name: string, enabled: boolean): Promise<ExtensionStatus> {
+  return apiJson<ExtensionStatus>("PUT", `${BASE}/${enc(name)}/sandbox`, { enabled });
 }
 
 export async function uninstallExtension(name: string, purgeData: boolean): Promise<void> {
@@ -142,14 +165,13 @@ export interface ExtensionActionResult {
   prompt: string;
 }
 
-/** Run one of the extension's actions that has no fields (the settings form's buttons). */
+/** Run one of the settings form's buttons. */
 export function runExtensionAction(
   name: string,
   actionId: string,
   lang = "",
 ): Promise<ExtensionActionResult> {
   return apiJson<ExtensionActionResult>("POST", `${BASE}/${enc(name)}/actions/${enc(actionId)}`, {
-    values: {},
     conversation_id: "",
     tab_id: "",
     lang,

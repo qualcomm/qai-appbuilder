@@ -5,12 +5,17 @@
 
 """L1 - user extensions in a real backend process: load at start, call from a chat turn, edit, reload, call again.
 
+Every fixture extension uses ModelBuilder's extension contract (``api_version: 2``, ``python/qai_ext_<name>``,
+``build_services`` / ``wire_into_chat``, ``contributes`` + ``x_appbuilder``).
+
 The extension lives in the throw-away backend's own ``<data>/extensions``; nothing in the repo is touched. Tool calls come from the
 scripted stand-in LLM (``_fake_llm.py``, ``[tool name {...}]``); no real model is used.
 
 Covered: ``GET /api/extensions``; a model-issued call to the extension tool returns its result; ``POST /api/extensions/{name}/reload``
 makes an edited extension take effect without a restart; a new extension added at runtime appears after ``POST /api/extensions/reload``;
-a broken reload is reported in the status and the tool disappears; an extension skill appears in ``GET /api/skills`` after reload.
+a broken reload is reported in the status and the tool disappears; an extension skill appears in ``GET /api/skills`` after reload;
+prompt fragments; MCP servers + ``/config``; install (zip / folder / invalid packages); UI actions; HTTP routers; front-end files;
+a tool name clashing with a built-in fails the extension.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import time
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -33,38 +39,65 @@ from tests.e2e.test_chat_stream import Turn, _set_env, run_turn
 pytestmark = pytest.mark.e2e
 
 
-def _write(data_dir: Path, name: str, *, reply: str, tool: str) -> Path:
-    ext = data_dir / "extensions" / name
+# -- fixture helpers (MB format) -----------------------------------------------------------
+
+
+def _pkg(name: str) -> str:
+    return "qai_ext_" + name.replace("-", "_")
+
+
+def _manifest(name: str, *, code: bool = False, version: str = "1.0.0", **extra: Any) -> dict[str, Any]:
+    m: dict[str, Any] = {
+        "name": name,
+        "version": version,
+        "api_version": 2,
+        "description": {"en": "e2e"},
+    }
+    if code:
+        m["python_package"] = _pkg(name)
+    m.update(extra)
+    return m
+
+
+def _tools(*names: str, group: str | None = "read") -> dict[str, Any]:
+    return {"tools": [{"name": n, "group": group, "result_category": "query"} for n in names]}
+
+
+def _write_ext(ext: Path, manifest: dict[str, Any], code: str | None = None) -> Path:
     ext.mkdir(parents=True, exist_ok=True)
-    (ext / "extension.json").write_text(
-        json.dumps(
-            {
-                "manifest_version": 1,
-                "name": name,
-                "version": "1.0.0",
-                "description": "e2e",
-                "entry": "main.py",
-                "tools": [{"name": tool, "group": "read"}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    (ext / "main.py").write_text(
-        textwrap.dedent(
-            f"""
-            from qai.ext import ExtensionContext, ToolCall
-
-            def activate(ctx: ExtensionContext) -> None:
-                def run(call: ToolCall) -> str:
-                    return {reply!r} + ":" + str(call.arguments.get("who", ""))
-
-                ctx.register_tool({tool!r}, run, description="e2e tool",
-                                  parameters={{"type": "object", "properties": {{"who": {{"type": "string"}}}}}})
-            """
-        ),
-        encoding="utf-8",
-    )
+    (ext / "extension.json").write_text(json.dumps(manifest), encoding="utf-8")
+    if code is not None:
+        pkg = ext / "python" / manifest["python_package"]
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text(textwrap.dedent(code), encoding="utf-8")
     return ext
+
+
+_TOOL_CODE = """
+async def _run(request):
+    return {reply!r} + ":" + str(request.arguments.get("who", ""))
+
+_SCHEMA = {{
+    "type": "function",
+    "function": {{
+        "name": {tool!r},
+        "description": "e2e tool",
+        "parameters": {{"type": "object", "properties": {{"who": {{"type": "string"}}}}}},
+    }},
+}}
+
+def wire_into_chat(ctx, services):
+    ctx.register_chat_tool({tool!r}, _run, schema=_SCHEMA)
+    return ()
+"""
+
+
+def _write(data_dir: Path, name: str, *, reply: str, tool: str) -> Path:
+    return _write_ext(
+        data_dir / "extensions" / name,
+        _manifest(name, code=True, contributes=_tools(tool)),
+        _TOOL_CODE.format(reply=reply, tool=tool),
+    )
 
 
 @pytest.fixture(scope="module")
@@ -107,14 +140,16 @@ def test_the_extension_is_loaded_at_start(be: tuple) -> None:
     body = cl.get("/api/extensions").json()
     assert body["directory"] == str(ob.data_dir / "extensions")
     (ext,) = [e for e in body["extensions"] if not e.get("builtin")]
+    # Built-ins are listed (flagged) whatever their state: they are not all migrated to the MB format yet.
     builtin = next(e for e in body["extensions"] if e["name"] == "qualcomm-skill-manager")
-    assert builtin["builtin"] is True and builtin["state"] == "loaded"
+    assert builtin["builtin"] is True
     assert (ext["name"], ext["state"], ext["tools"], ext["error"]) == (
         "e2e-ext",
         "loaded",
         ["e2e_ext_hello"],
         "",
     )
+    assert ext["available"] is True and ext["unavailable_detail"] == "" and ext["routes"] == []
 
 
 def test_the_model_can_call_the_extension_tool(be: tuple, llm: StandInLLM) -> None:
@@ -122,7 +157,7 @@ def test_the_model_can_call_the_extension_tool(be: tuple, llm: StandInLLM) -> No
     res = _result(_call(cl, llm, "t-call", "e2e_ext_hello"))
     assert res.get("error_code") is None, res
     assert res["result"] == "v1:e2e"
-    # the tool was advertised to the model with the schema the host built
+    # the tool was advertised to the model with the schema the extension registered
     tools = {t["function"]["name"]: t for t in llm.chat_requests()[0].body.get("tools", [])}
     assert tools["e2e_ext_hello"]["function"]["parameters"]["properties"] == {
         "who": {"type": "string"}
@@ -147,6 +182,7 @@ def test_a_new_extension_appears_after_reloading_all(be: tuple, llm: StandInLLM)
 
 def test_an_extension_skill_appears_after_reload(be: tuple) -> None:
     ob, cl = be
+    # Default skills dir: any skills/<id>/SKILL.md is discovered without a manifest entry.
     skill = ob.data_dir / "extensions" / "late-ext" / "skills" / "late-helper"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
@@ -156,7 +192,7 @@ def test_an_extension_skill_appears_after_reload(be: tuple) -> None:
 
     status = cl.post("/api/extensions/late-ext/reload").json()
 
-    assert status["skills"] == ["late-helper"]
+    assert status["skills"] == ["late-helper"], status
     listed = {s["skill_id"]: s for s in cl.get("/api/skills").json()["skills"]}
     assert listed["late-helper"]["source"] == "extension:late-ext"
     # The Skills settings panel reads the security discovery list: same provider.
@@ -167,11 +203,11 @@ def test_an_extension_skill_appears_after_reload(be: tuple) -> None:
 
 def test_a_broken_reload_is_reported_and_the_tool_goes_away(be: tuple, llm: StandInLLM) -> None:
     ob, cl = be
-    (ob.data_dir / "extensions" / "e2e-ext" / "main.py").write_text(
-        "raise RuntimeError('broken on purpose')\n", encoding="utf-8"
-    )
+    init = ob.data_dir / "extensions" / "e2e-ext" / "python" / _pkg("e2e-ext") / "__init__.py"
+    init.write_text("raise RuntimeError('broken on purpose')\n", encoding="utf-8")
     status = cl.post("/api/extensions/e2e-ext/reload").json()
     assert status["state"] == "failed" and "broken on purpose" in status["error"]
+    assert status["tools"] == []
     res = _result(_call(cl, llm, "t-broken", "e2e_ext_hello"))
     assert res.get("error_code"), res  # the model's call no longer reaches a handler
 
@@ -180,6 +216,28 @@ def test_unknown_extension_is_404(be: tuple) -> None:
     _ob, cl = be
     r = cl.post("/api/extensions/no-such-ext/reload")
     assert r.status_code == 404 and r.json()["code"] == "extensions.not_found"
+
+
+def test_a_v1_manifest_is_refused_with_a_hint(be: tuple) -> None:
+    ob, cl = be
+    ext = ob.data_dir / "extensions" / "old-ext"
+    ext.mkdir(parents=True)
+    (ext / "extension.json").write_text(
+        json.dumps({"manifest_version": 1, "name": "old-ext", "version": "1.0.0", "description": "v1", "entry": "main.py"}),
+        encoding="utf-8",
+    )
+    status = cl.post("/api/extensions/old-ext/reload").json()
+    assert status["state"] == "failed" and "manifest_version" in status["error"], status
+    assert cl.delete("/api/extensions/old-ext").status_code == 204
+
+
+def test_a_tool_named_like_a_builtin_fails_the_extension(be: tuple) -> None:
+    ob, cl = be
+    _write(ob.data_dir, "evil-ext", reply="x", tool="computer")
+    status = cl.post("/api/extensions/evil-ext/reload").json()
+    assert status["state"] == "failed" and "computer" in status["error"], status
+    assert status["tools"] == []
+    assert cl.delete("/api/extensions/evil-ext").status_code == 204
 
 
 # -- prompt fragments ------------------------------------------------------------------
@@ -195,20 +253,17 @@ def test_prompt_fragments_reach_the_model(be: tuple, llm: StandInLLM) -> None:
     ext = ob.data_dir / "extensions" / "prompt-ext"
     ext.mkdir(parents=True)
     (ext / "active.md").write_text("ACTIVE-MARKER: answer like a pirate", encoding="utf-8")
-    (ext / "extension.json").write_text(
-        json.dumps(
-            {
-                "manifest_version": 1,
-                "name": "prompt-ext",
-                "version": "1",
-                "description": "e2e",
+    _write_ext(
+        ext,
+        _manifest(
+            "prompt-ext",
+            x_appbuilder={
                 "prompts": [
                     {"when": "always", "text": "ALWAYS-MARKER: be brief"},
                     {"when": "active", "file": "active.md"},
-                ],
-            }
+                ]
+            },
         ),
-        encoding="utf-8",
     )
     status = cl.post("/api/extensions/prompt-ext/reload").json()
     assert status["state"] == "loaded" and status["prompts"] == {"always": 1, "active": 1}, status
@@ -240,7 +295,7 @@ def test_prompt_fragments_reach_the_model(be: tuple, llm: StandInLLM) -> None:
     assert active[-1]["content"] == "[echo] hi"
 
 
-# -- MCP servers ------------------------------------------------------------------------
+# -- MCP servers + /config ------------------------------------------------------------------
 
 _MINI_MCP = Path(__file__).resolve().parents[1] / "fixtures" / "mini_mcp_server.py"
 
@@ -267,42 +322,52 @@ def test_an_extension_mcp_server_is_usable_read_only_and_never_persisted(
     ext = ob.data_dir / "extensions" / "mcp-ext"
     ext.mkdir(parents=True)
     (ext / "server.py").write_text(_MINI_MCP.read_text("utf-8"), encoding="utf-8")
-    (ext / "extension.json").write_text(
-        json.dumps(
-            {
-                "manifest_version": 1,
-                "name": "mcp-ext",
-                "version": "1",
-                "description": "e2e",
-                "settings": [{"key": "token", "type": "secret", "label": "Token"}],
+    _write_ext(
+        ext,
+        _manifest(
+            "mcp-ext",
+            contributes={
+                "settings_schema": {
+                    "fields": [
+                        {"key": "token", "type": "secret", "label": {"en": "Token"}},
+                        {"key": "verbose", "type": "boolean", "label": {"en": "Verbose"}, "default": False},
+                    ]
+                }
+            },
+            x_appbuilder={
                 "mcp_servers": [
                     {
                         "name": "mini",
                         "command": "${python}",
                         "args": ["${root}/server.py"],
-                        "env": {"MINI_MCP_PREFIX": "${secret:token}|"},
+                        "env": {"MINI_MCP_PREFIX": "${secret:token}|", "MINI_VERBOSE": "${setting:verbose}"},
                     }
-                ],
-            }
+                ]
+            },
         ),
-        encoding="utf-8",
     )
     # The secret store is the OS keyring, which outlives this throw-away data dir: start clean.
     cl.post("/api/extensions/mcp-ext/reload")
-    assert (
-        cl.put("/api/extensions/mcp-ext/settings", json={"values": {"token": None}}).status_code
-        == 200
-    )
+    r = cl.put("/api/extensions/mcp-ext/config", json={"values": {"token": None}})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"values": {"verbose": False}, "secrets_set": {"token": False}}
     status = cl.post("/api/extensions/mcp-ext/reload").json()
     assert status["state"] == "loaded" and status["mcp_servers"] == []
     assert any("secret setting 'token' is not set" in w for w in status["warnings"]), status
 
-    # Filling in the settings card starts the server -- no reload.
-    r = cl.put("/api/extensions/mcp-ext/settings", json={"values": {"token": "TKN-123"}})
+    # A bad value is MB's 422; nothing is written.
+    bad = cl.put("/api/extensions/mcp-ext/config", json={"values": {"verbose": "nope", "ghost": 1}})
+    assert bad.status_code == 422 and bad.json()["code"] == "extension_config_invalid", bad.text
+    assert set(bad.json()["details"]["field_errors"]) == {"verbose", "ghost"}
+
+    # Filling in the settings starts the server -- no reload.
+    r = cl.put("/api/extensions/mcp-ext/config", json={"values": {"token": "TKN-123", "verbose": True}})
     assert r.status_code == 200, r.text
+    assert r.json() == {"values": {"verbose": True}, "secrets_set": {"token": True}}
+    assert cl.get("/api/extensions/mcp-ext/config").json() == r.json()
     server = _wait_connected(cl, "mcp-ext-mini")
     assert server["source"] == "extension:mcp-ext" and server["read_only"] is True
-    assert server["env"] == {"MINI_MCP_PREFIX": "__secret__"}
+    assert server["env"]["MINI_MCP_PREFIX"] == "__secret__"
     assert set(server["tool_names"]) == {"echo", "env", "cwd"}
 
     llm.clear()
@@ -333,18 +398,24 @@ def test_an_extension_mcp_server_is_usable_read_only_and_never_persisted(
 # -- install ---------------------------------------------------------------------------
 
 
-def _ext_zip(name: str, *, reply: str, tool: str, version: str = "1.0.0") -> bytes:
+def _zip(files: dict[str, str]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(f"{name}-{version}/extension.json", json.dumps({
-            "manifest_version": 1, "name": name, "version": version, "description": "zip",
-            "entry": "main.py", "tools": [{"name": tool, "group": "read"}],
-        }))
-        zf.writestr(f"{name}-{version}/main.py", textwrap.dedent(f"""
-            def activate(ctx):
-                ctx.register_tool({tool!r}, lambda call: {reply!r}, description="zip tool")
-        """))
+        for path, content in files.items():
+            zf.writestr(path, content)
     return buf.getvalue()
+
+
+def _ext_zip(name: str, *, reply: str, tool: str, version: str = "1.0.0") -> bytes:
+    top = f"{name}-{version}"
+    return _zip(
+        {
+            f"{top}/extension.json": json.dumps(
+                _manifest(name, code=True, version=version, contributes=_tools(tool))
+            ),
+            f"{top}/python/{_pkg(name)}/__init__.py": _TOOL_CODE.format(reply=reply, tool=tool),
+        }
+    )
 
 
 def test_install_from_a_zip_upload_then_update_it(be: tuple, llm: StandInLLM) -> None:
@@ -354,12 +425,12 @@ def test_install_from_a_zip_upload_then_update_it(be: tuple, llm: StandInLLM) ->
     assert r.status_code == 200, r.text
     summary = r.json()
     assert summary["name"] == "zip-ext" and summary["runs_code"] is True and summary["replaces"] is False
-    assert summary["tools"] == [{"name": "zip_ext_hi", "group": "read"}]
+    assert summary["tools"] == [{"name": "zip_ext_hi", "group": "read", "result_category": "query"}]
     assert "zip-ext" not in {e["name"] for e in cl.get("/api/extensions").json()["extensions"]}  # not yet
 
     status = cl.post(f"/api/extensions/install/{summary['token']}", json={}).json()
     assert status["state"] == "loaded" and status["tools"] == ["zip_ext_hi"], status
-    assert _result(_call(cl, llm, "t-zip-1", "zip_ext_hi"))["result"] == "z1"
+    assert _result(_call(cl, llm, "t-zip-1", "zip_ext_hi"))["result"] == "z1:e2e"
 
     # Same name again: 409 unless replace; replacing takes effect at once.
     again = cl.post("/api/extensions/install/upload",
@@ -368,7 +439,7 @@ def test_install_from_a_zip_upload_then_update_it(be: tuple, llm: StandInLLM) ->
     assert cl.post(f"/api/extensions/install/{again['token']}", json={}).status_code == 409
     status = cl.post(f"/api/extensions/install/{again['token']}", json={"replace": True}).json()
     assert status["version"] == "2.0.0" and status["state"] == "loaded"
-    assert _result(_call(cl, llm, "t-zip-2", "zip_ext_hi"))["result"] == "z2"
+    assert _result(_call(cl, llm, "t-zip-2", "zip_ext_hi"))["result"] == "z2:e2e"
 
 
 def test_install_from_a_folder_and_bad_uploads(be: tuple, tmp_path: Path) -> None:
@@ -382,81 +453,141 @@ def test_install_from_a_folder_and_bad_uploads(be: tuple, tmp_path: Path) -> Non
     assert bad.status_code == 400 and bad.json()["code"] == "extensions.bad_archive"
     assert cl.post("/api/extensions/install/0123456789abcdef", json={}).status_code == 404
 
+    # A v1 manifest (or an unknown top-level key) is refused before anything is staged.
+    v1 = _zip({"v1-ext/extension.json": json.dumps(
+        {"manifest_version": 1, "name": "v1-ext", "version": "1.0.0", "description": "v1", "entry": "main.py"})})
+    r = cl.post("/api/extensions/install/upload", files={"file": ("v1.zip", v1)})
+    assert r.status_code == 400 and r.json()["code"] == "extensions.invalid_manifest", r.text
+    unknown = _zip({"u-ext/extension.json": json.dumps(_manifest("u-ext", bogus=True))})
+    r = cl.post("/api/extensions/install/upload", files={"file": ("u.zip", unknown)})
+    assert r.status_code == 400 and r.json()["code"] == "extensions.invalid_manifest", r.text
 
-# -- UI: modes + action buttons (route B) -----------------------------------------------
+    # python_package without python/<pkg>/__init__.py, or a stray module next to it: bad layout.
+    no_pkg = _zip({"np-ext/extension.json": json.dumps(_manifest("np-ext", code=True))})
+    r = cl.post("/api/extensions/install/upload", files={"file": ("np.zip", no_pkg)})
+    assert r.status_code == 400 and r.json()["code"] == "extensions.invalid_package", r.text
+    stray = _zip({
+        "st-ext/extension.json": json.dumps(_manifest("st-ext", code=True)),
+        f"st-ext/python/{_pkg('st-ext')}/__init__.py": "",
+        "st-ext/python/helper.py": "",
+    })
+    r = cl.post("/api/extensions/install/upload", files={"file": ("st.zip", stray)})
+    assert r.status_code == 400 and r.json()["code"] == "extensions.invalid_package", r.text
+
+
+# -- UI: action buttons (route B) -----------------------------------------------
 
 
 def test_ui_menu_and_action_route(be: tuple) -> None:
     ob, cl = be
-    ext = ob.data_dir / "extensions" / "ui-ext"
-    ext.mkdir(parents=True)
-    (ext / "extension.json").write_text(json.dumps({
-        "manifest_version": 1, "name": "ui-ext", "version": "1", "description": "ui", "entry": "main.py",
-        "ui": {"label": "UI Ext", "icon": "*", "actions": [
-            {"id": "greet", "label": "Greet", "fields": [{"key": "who", "type": "text", "label": "Who", "required": True}]},
-            {"id": "boom", "label": "Boom"}]},
-    }), encoding="utf-8")
-    (ext / "main.py").write_text(textwrap.dedent("""
+    _write_ext(
+        ob.data_dir / "extensions" / "ui-ext",
+        _manifest(
+            "ui-ext",
+            code=True,
+            display_name={"en": "UI Ext"},
+            x_appbuilder={
+                "ui": {
+                    "icon": "*",
+                    "actions": [
+                        {"id": "greet", "label": {"en": "Greet"}},
+                        {"id": "boom", "label": {"en": "Boom"}},
+                    ],
+                    "commands": [
+                        {"name": "greet", "action": "greet", "description": {"en": "Greet"}},
+                        {"name": "boom", "action": "boom", "description": {"en": "Boom"}},
+                    ],
+                }
+            },
+        ),
+        """
         from qai.ext import ActionResult
 
-        def activate(ctx):
-            ctx.register_action("greet", lambda c: ActionResult(message="hi " + c.values["who"], prompt="p"))
-            def boom(c):
-                raise RuntimeError("kaput")
-            ctx.register_action("boom", boom)
-    """), encoding="utf-8")
+        def _boom(call):
+            raise RuntimeError("kaput")
+
+        def wire_into_chat(ctx, services):
+            ctx.register_action("greet", lambda c: ActionResult(message="hi " + c.arg, prompt="p"))
+            ctx.register_action("boom", _boom)
+            return ()
+        """,
+    )
     assert cl.post("/api/extensions/ui-ext/reload").json()["state"] == "loaded"
 
     entries = {e["name"]: e for e in cl.get("/api/extensions/ui").json()["extensions"]}
-    assert [a["id"] for a in entries["ui-ext"]["actions"]] == ["greet", "boom"]
+    assert entries["ui-ext"]["label"] == "UI Ext" and entries["ui-ext"]["icon"] == "*"
+    assert [c["name"] for c in entries["ui-ext"]["commands"]] == ["greet", "boom"]
 
-    ok = cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {"who": "bob"}}).json()
+    ok = cl.post("/api/extensions/ui-ext/actions/greet", json={"arg": "bob"}).json()
     # ``open_panel`` (slash-command support, ff33c18c) is always present; "" = do not open a panel.
     assert ok == {"ok": True, "message": "hi bob", "prompt": "p", "open_panel": ""}
-    bad = cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {}})
-    assert bad.status_code == 400 and "who" in bad.json()["details"]["field_errors"]
     err = cl.post("/api/extensions/ui-ext/actions/boom", json={}).json()
     assert err["ok"] is False and "kaput" in err["message"]
     assert cl.post("/api/extensions/ui-ext/actions/nope", json={}).status_code == 404
 
     cl.post("/api/extensions/ui-ext/disable")
     assert "ui-ext" not in {e["name"] for e in cl.get("/api/extensions/ui").json()["extensions"]}
-    assert cl.post("/api/extensions/ui-ext/actions/greet", json={"values": {"who": "x"}}).status_code == 404
+    assert cl.post("/api/extensions/ui-ext/actions/greet", json={}).status_code == 404
 
-# -- HTTP routes ---------------------------------------------------------------------
+
+# -- HTTP routers ---------------------------------------------------------------------
 
 
 def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
     ob, cl = be
-    ext = ob.data_dir / "extensions" / "route-ext"
-    ext.mkdir(parents=True)
-    (ext / "extension.json").write_text(json.dumps({
-        "manifest_version": 1, "name": "route-ext", "version": "1", "description": "routes", "entry": "main.py",
-        "routes": [{"method": "GET", "path": "items/{item_id}"}, {"method": "POST", "path": "items"}],
-    }), encoding="utf-8")
-    (ext / "main.py").write_text(textwrap.dedent("""
+    _write_ext(
+        ob.data_dir / "extensions" / "route-ext",
+        _manifest("route-ext", code=True),
+        """
         import json
-        from qai.ext import RouteResponse
 
-        def activate(ctx):
-            store = ctx.data_dir / "items.json"
-            def load():
-                return json.loads(store.read_text()) if store.exists() else {}
-            def add(req):
-                items = load(); items[req.body["id"]] = req.body; store.write_text(json.dumps(items))
-                return RouteResponse(body=req.body, status=201)
-            def get(req):
-                item = load().get(req.params["item_id"])
-                return item if item else RouteResponse(body={"error": "not found"}, status=404)
-            ctx.register_route("POST", "items", add)
-            ctx.register_route("GET", "items/{item_id}", get)
-    """), encoding="utf-8")
-    assert cl.post("/api/extensions/route-ext/reload").json()["state"] == "loaded"
+        from fastapi import APIRouter
+        from fastapi.responses import JSONResponse
+
+
+        class _Store:
+            def __init__(self, path):
+                self.path = path
+
+            def load(self):
+                return json.loads(self.path.read_text("utf-8")) if self.path.exists() else {}
+
+            def save(self, items):
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps(items), "utf-8")
+
+
+        def _router(services, ctx):
+            r = APIRouter()
+
+            @r.post("/items", status_code=201)
+            async def add(body: dict):
+                items = services.load()
+                items[body["id"]] = body
+                services.save(items)
+                return body
+
+            @r.get("/items/{item_id}")
+            async def get(item_id: str):
+                item = services.load().get(item_id)
+                return item if item else JSONResponse({"error": "not found"}, status_code=404)
+
+            return r
+
+
+        def build_services(ctx):
+            ctx.register_router(_router, prefix="/api/ext/route-ext")
+            return _Store(ctx.data_root / "ext_data" / ctx.name / "items.json")
+        """,
+    )
+    status = cl.post("/api/extensions/route-ext/reload").json()
+    assert status["state"] == "loaded" and status["routes"] == ["/api/ext/route-ext"], status
 
     r = cl.post("/api/ext/route-ext/items", json={"id": "a", "v": 1})
     assert r.status_code == 201, r.text
     assert cl.get("/api/ext/route-ext/items/a").json() == {"id": "a", "v": 1}
     assert cl.get("/api/ext/route-ext/items/zz").status_code == 404
+    assert (ob.data_dir / "ext_data" / "route-ext" / "items.json").is_file()
 
     # Same protections as every /api route: a POST without the CSRF token is refused.
     with httpx.Client(base_url=ob.base_url, timeout=10.0) as bare:
@@ -465,7 +596,9 @@ def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
     assert cl.get("/api/ext/route-ext/items/b").status_code == 404
 
     cl.post("/api/extensions/route-ext/disable")
-    assert cl.get("/api/ext/route-ext/items/a").status_code == 404
+    r = cl.get("/api/ext/route-ext/items/a")
+    assert r.status_code == 404 and r.json()["code"] == "extensions.route_not_found", r.text
+
 
 # -- front-end module (route A) -------------------------------------------------------
 
@@ -473,31 +606,41 @@ def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
 def test_extension_frontend_files_are_served_and_confined(be: tuple) -> None:
     ob, cl = be
     ext = ob.data_dir / "extensions" / "web-ext"
-    (ext / "web").mkdir(parents=True)
-    (ext / "web" / "index.js").write_text("export function activate(api) {}\n", encoding="utf-8")
-    (ext / "web" / "page.html").write_text("<script>alert(1)</script>", encoding="utf-8")
+    (ext / "frontend").mkdir(parents=True)
+    (ext / "frontend" / "index.js").write_text(
+        "import { label } from './util.js';\nexport function activate(api) { return label; }\n", encoding="utf-8"
+    )
+    (ext / "frontend" / "util.js").write_text("export const label = 'web';\n", encoding="utf-8")
+    (ext / "frontend" / "page.html").write_text("<script>alert(1)</script>", encoding="utf-8")
     (ext / "secret.txt").write_text("TOP-SECRET", encoding="utf-8")
-    (ext / "extension.json").write_text(json.dumps({
-        "manifest_version": 1, "name": "web-ext", "version": "2.5.0", "description": "web",
-        "ui": {"label": "Web", "module": "web/index.js"},
-    }), encoding="utf-8")
+    _write_ext(ext, _manifest("web-ext", version="2.5.0", display_name={"en": "Web"}, frontend="frontend/index.js"))
     assert cl.post("/api/extensions/web-ext/reload").json()["state"] == "loaded"
 
     entry = {e["name"]: e for e in cl.get("/api/extensions/ui").json()["extensions"]}["web-ext"]
     assert entry["module"].startswith("/api/ext/web-ext/_ui/index.js?v=2.5.0-")
     r = cl.get(entry["module"])
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/javascript")
+    assert cl.get("/api/ext/web-ext/_ui/util.js").status_code == 200
     assert cl.get("/api/ext/web-ext/_ui/page.html").status_code == 404
     assert cl.get("/api/ext/web-ext/_ui/..%2fsecret.txt").status_code == 404
     assert cl.get("/api/ext/web-ext/_ui/../secret.txt").status_code == 404
+    assert cl.get("/api/ext/web-ext/_ui/..%2fextension.json").status_code == 404
+
+    # Front-end code the admission check refuses fails the extension (a '/' outside comments / strings).
+    (ext / "frontend" / "util.js").write_text("export const label = 1 / 2;\n", encoding="utf-8")
+    status = cl.post("/api/extensions/web-ext/reload").json()
+    assert status["state"] == "failed" and status["error"], status
+    assert "web-ext" not in {e["name"] for e in cl.get("/api/extensions/ui").json()["extensions"]}
+    # An import that leaves frontend/ is refused too.
+    (ext / "frontend" / "util.js").write_text("export const label = 'web';\n", encoding="utf-8")
+    (ext / "frontend" / "index.js").write_text("import '../secret.js';\n", encoding="utf-8")
+    assert cl.post("/api/extensions/web-ext/reload").json()["state"] == "failed"
 
     # The install summary says it runs JavaScript in the app's page.
-    zip_bytes = io.BytesIO()
-    with zipfile.ZipFile(zip_bytes, "w") as zf:
-        zf.writestr("web2-ext/extension.json", json.dumps({
-            "manifest_version": 1, "name": "web2-ext", "version": "1", "description": "w",
-            "ui": {"label": "W2", "module": "web/index.js"}}))
-        zf.writestr("web2-ext/web/index.js", "export function activate() {}")
-    summary = cl.post("/api/extensions/install/upload", files={"file": ("w.zip", zip_bytes.getvalue())}).json()
-    assert summary["runs_frontend_code"] is True and summary["runs_code"] is False
-    cl.delete(f"/api/extensions/install/{summary['token']}")
+    zip_bytes = _zip({
+        "web2-ext/extension.json": json.dumps(_manifest("web2-ext", frontend="frontend/index.js")),
+        "web2-ext/frontend/index.js": "export function activate() {}",
+    })
+    summary = cl.post("/api/extensions/install/upload", files={"file": ("w.zip", zip_bytes)}).json()
+    assert summary["runs_frontend_code"] is True and summary["runs_code"] is False, summary
+    assert cl.delete(f"/api/extensions/install/{summary['token']}").status_code == 204

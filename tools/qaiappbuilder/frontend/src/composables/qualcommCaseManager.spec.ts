@@ -10,13 +10,18 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const source = readFileSync(
-  resolve(process.cwd(), "../factory/extensions/qualcomm-case-manager/web/index.js"),
+  resolve(process.cwd(), "../factory/extensions/qualcomm-case-manager/frontend/index.js"),
   "utf8",
 );
-// A standalone route-A module has no imports; execute it with the host API.
+// The module has no imports; execute it with a stand-in host.
 const activate = new Function(
-  `${source.replace("export function activate", "function activate")}; return activate;`,
+  `${source
+    .replace("export function activate", "function activate")
+    .replace("export default { id: EXT, activate };", "")}; return activate;`,
 )();
+const ROUTES = "/api/ext/qualcomm-case-manager/";
+const CONFIG = "/api/extensions/qualcomm-case-manager/config";
+const NAMES = { guide: "CaseQuickStart", submit: "CaseSubmit", settings: "CaseSettings" };
 
 const LONG = "QSC API changeRequests/search ".repeat(12);
 const DRAFT = {
@@ -48,15 +53,21 @@ function load(
     locale?: string;
     list?: unknown[];
     full?: unknown;
+    host?: string;
+    latest?: () => string;
+    stored?: (id: string) => unknown;
+    credentialsSet?: boolean;
   } = {},
 ) {
-  const panels: Record<string, any> = {};
   const locale = Vue.ref(over.locale ?? "en");
   const fetchMock = vi.fn(async (path: string, init?: { method?: string; body?: any }) => {
     const p = path.split("?")[0];
+    if (p === "drafts-latest") return { draft_id: over.latest?.() ?? "" };
+    if (p === "drafts/save") return { ok: true, message: "", draft: { ...FULL, ...init?.body } };
+    if (over.stored && p!.startsWith("drafts/")) return over.stored(p!.slice("drafts/".length));
     if (p === "status")
       return {
-        credentials_set: true,
+        credentials_set: over.credentialsSet ?? true,
         username: over.username ?? "u",
         quota: over.quota ?? { remaining: null, age_seconds: null, level: "unknown" },
       };
@@ -84,22 +95,55 @@ function load(
     if (p === "attachments/limits") return { available: true, max_files: 10, big_mb: 100 };
     return {};
   });
-  const api = {
+  const overlays: Record<string, any> = {};
+  let toolbar: any = null;
+  const sent = vi.fn();
+  const toast = { success: vi.fn(), error: vi.fn() };
+  const configPuts: unknown[] = [];
+  const host: any = {
+    host_name: over.host ?? "x_appbuilder",
     vue: Vue,
-    get locale() {
-      return locale.value;
+    i18n: { locale, merge: vi.fn(), t: (key: string) => key },
+    composer: { submit: sent },
+    components: { useToast: () => toast },
+    overlays: {
+      register: (spec: any) => {
+        overlays[spec.id.split(":")[1]] = spec;
+      },
+      open: vi.fn(),
     },
-    panel: (spec: any) => {
-      panels[spec.id] = spec.component;
+    modes: {
+      register: (spec: any) => {
+        toolbar = spec.toolbar.classic;
+      },
     },
-    toast: { success: vi.fn(), error: vi.fn() },
-    fetch: fetchMock,
-    sendPrompt: vi.fn(),
-    closePanel: vi.fn(),
-    components: { SettingsForm: { render: () => null } },
+    http: {
+      json: async (url: string, init?: { method?: string; body?: string }) => {
+        const body = init?.body ? JSON.parse(init.body) : undefined;
+        if (url === CONFIG) {
+          if (init?.method === "PUT") configPuts.push(body.values);
+          return { values: { timeout: 60 }, secrets_set: {} };
+        }
+        const path = url.replace(ROUTES, "");
+        return init ? fetchMock(path, { method: init.method, body }) : fetchMock(path);
+      },
+    },
   };
-  activate(api);
-  return { panels, fetchMock, api };
+  activate(host);
+  // The content of each window, without the frame around it (found through the frame).
+  const panels: Record<string, any> = {};
+  for (const [id, name] of Object.entries(NAMES)) {
+    panels[id] = Vue.defineComponent({
+      setup(_p, { attrs }) {
+        const frame = mount(overlays[id].component, { props: { open: true }, attachTo: document.body });
+        const inner = frame.findComponent({ name }).vm.$options;
+        frame.unmount();
+        return () => Vue.h(inner, attrs);
+      },
+    });
+  }
+  const api = { toast, closePanel: vi.fn(), sendPrompt: sent };
+  return { panels, fetchMock, api, overlays, toolbar: () => toolbar, sent, toast, configPuts, locale };
 }
 
 describe("qualcomm-case-manager panel", () => {
@@ -343,5 +387,176 @@ describe("qualcomm-case-manager panel", () => {
       expect(line.attributes("data-level")).toBe(level);
       expect(line.text()).toContain(text);
     }
+  });
+});
+
+// ---- windows, the draft changing behind the form, and the settings window -----------------------
+
+const by = (id: string) => `[data-testid="${id}"]`;
+const inBody = (id: string) => document.body.querySelector<HTMLElement>(by(id));
+const mounted: { unmount: () => void }[] = [];
+afterEach(() => {
+  while (mounted.length) mounted.pop()!.unmount();
+  document.body.innerHTML = "";
+});
+
+async function openWindow(b: ReturnType<typeof load>, id: string, props: Record<string, unknown> = {}) {
+  const bar = mount(b.toolbar(), {
+    props: { tab: {}, shell: "classic", exitable: true, exit: vi.fn(), fillPrompt: vi.fn() },
+  });
+  const win = mount(b.overlays[id].component, { props: { open: false }, attachTo: document.body });
+  mounted.push(bar, win);
+  await bar.get(by(`case-open-${id}`)).trigger("click");
+  await win.setProps({ open: true, ...props });
+  await flushPromises();
+  return { bar, win };
+}
+const shown = (id: string) => {
+  const box = inBody(`case-window-${id}`);
+  return box !== null && box.parentElement!.style.display !== "none";
+};
+
+describe("qualcomm-case-manager windows", () => {
+  it("only Review & submit can be minimised; it keeps its input behind the other windows", async () => {
+    const b = load();
+    for (const spec of Object.values(b.overlays)) expect((spec as any).dismissible).toBe(false);
+    const form = await openWindow(b, "submit", { draft_id: DRAFT.id });
+    const panel = form.win.findComponent({ name: "CaseSubmit" }) as any;
+    await panel.get(by("case-f-subject")).setValue("typed by me");
+    await openWindow(b, "settings");
+    expect(shown("submit")).toBe(false);
+    expect(inBody("case-window-settings")!.querySelector(by("case-window-minimize"))).toBeNull();
+    await form.bar.get(by("case-open-submit")).trigger("click");
+    await flushPromises();
+    expect(shown("submit")).toBe(true);
+    expect((panel.get(by("case-f-subject")).element as HTMLInputElement).value).toBe("typed by me");
+    expect(inBody("case-window-settings")).toBeNull();
+  });
+});
+
+describe("qualcomm-case-manager: the draft changed behind the form", () => {
+  async function setup(extra: Record<string, unknown> = {}) {
+    let current: any = FULL;
+    const b = load({ stored: (id) => (id === DRAFT.id ? current : { ...FULL, id, fields: { subject: "another" } }), ...extra });
+    const form = await openWindow(b, "submit", { draft_id: DRAFT.id });
+    const panel = form.win.findComponent({ name: "CaseSubmit" }) as any;
+    const subject = () => (panel.get(by("case-f-subject")).element as HTMLInputElement).value;
+    const change = () => {
+      current = { ...FULL, fields: { subject: "from the assistant", description: "d" } };
+    };
+    const saves = () => b.fetchMock.mock.calls.filter((c) => c[0] === "drafts/save");
+    const reopen = async () => {
+      inBody("case-window-minimize")!.click();
+      await flushPromises();
+      await form.bar.get(by("case-open-submit")).trigger("click");
+      await flushPromises();
+    };
+    return { b, form, panel, subject, change, saves, reopen };
+  }
+
+  it("an untouched form takes the new version", async () => {
+    const t = await setup();
+    t.change();
+    await t.reopen();
+    expect(t.subject()).toBe("from the assistant");
+    expect(t.panel.find(by("case-newer")).exists()).toBe(false);
+  });
+
+  it("typed input is kept until the user chooses; Check cannot overwrite the new version", async () => {
+    const t = await setup();
+    await t.panel.get(by("case-f-subject")).setValue("mine");
+    t.change();
+    await t.panel.get(by("case-check")).trigger("click");
+    await flushPromises();
+    expect(t.saves()).toHaveLength(0);
+    expect(t.subject()).toBe("mine");
+    await t.panel.get(by("case-keep-mine")).trigger("click");
+    await t.panel.get(by("case-check")).trigger("click");
+    await flushPromises();
+    expect(t.saves()[0]![1]!.body.fields.subject).toBe("mine");
+  });
+
+  it("loading the new version replaces the input", async () => {
+    const t = await setup();
+    await t.panel.get(by("case-f-subject")).setValue("mine");
+    t.change();
+    await t.reopen();
+    await t.panel.get(by("case-load-newer")).trigger("click");
+    expect(t.subject()).toBe("from the assistant");
+  });
+
+  it("another draft from the assistant: the edited one is saved first", async () => {
+    const t = await setup();
+    await t.panel.get(by("case-f-subject")).setValue("mine");
+    await t.form.win.setProps({ draft_id: "c".repeat(32) });
+    await flushPromises();
+    expect(t.saves()[0]![1]!.body.fields.subject).toBe("mine");
+    expect(t.subject()).toBe("another");
+  });
+
+  it("on ModelBuilder the window asks which draft the assistant saved", async () => {
+    let latest = DRAFT.id;
+    const b = load({ host: "modelbuilder", latest: () => latest });
+    const form = await openWindow(b, "submit");
+    latest = "";
+    expect(form.win.findComponent({ name: "CaseSubmit" }).find(by("case-f-subject")).exists()).toBe(true);
+  });
+});
+
+describe("qualcomm-case-manager settings window", () => {
+  const open = async (over: Parameters<typeof load>[0] = {}) => {
+    const b = load(over);
+    const { win } = await openWindow(b, "settings");
+    return { b, panel: win.findComponent({ name: "CaseSettings" }) as any };
+  };
+  const posts = (b: ReturnType<typeof load>, path: string) =>
+    b.fetchMock.mock.calls.filter((c) => c[0] === path).map((c) => c[1]!.body);
+
+  it("shows the user name, never the password, and saves only what changed", async () => {
+    const { b, panel } = await open({ username: "svc" });
+    expect((panel.get(by("case-set-username")).element as HTMLInputElement).value).toBe("svc");
+    expect(panel.get(by("case-set-password")).attributes("type")).toBe("password");
+    await panel.get(by("case-set-timeout")).setValue("90");
+    await panel.get(by("case-set-save")).trigger("click");
+    await flushPromises();
+    expect(b.configPuts).toEqual([{ timeout: 90 }]);
+    expect(posts(b, "credentials")).toEqual([]);
+    await panel.get(by("case-set-password")).setValue("pw");
+    await panel.get(by("case-set-save")).trigger("click");
+    await flushPromises();
+    expect(posts(b, "credentials")).toMatchObject([{ username: "svc", password: "pw" }]);
+  });
+
+  it("tests only what is saved, and removes the account on request", async () => {
+    const { b, panel } = await open();
+    await panel.get(by("case-set-test")).trigger("click");
+    await flushPromises();
+    expect(posts(b, "test")).toHaveLength(1);
+    await panel.get(by("case-set-password")).setValue("x");
+    expect(panel.get(by("case-set-test")).attributes("disabled")).toBeDefined();
+    await panel.get(by("case-set-clear")).trigger("click");
+    await flushPromises();
+    expect(posts(b, "credentials")).toMatchObject([{ clear: true }]);
+  });
+});
+
+describe("window position", () => {
+  it("sits just above its toolbar button, not in the middle of the page", async () => {
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ left: 40, top: window.innerHeight - 50 } as DOMRect);
+    const b = load();
+    const bar = mount(b.toolbar(), {
+      props: { tab: {}, shell: "classic", exitable: true, exit: vi.fn(), fillPrompt: vi.fn() },
+      attachTo: document.body,
+    });
+    const win = mount(b.overlays.submit.component, { props: { open: false }, attachTo: document.body });
+    mounted.push(bar, win);
+    await bar.get('[data-testid="case-open-submit"]').trigger("click");
+    await win.setProps({ open: true });
+    await flushPromises();
+    const style = document.body.querySelector<HTMLElement>('[data-testid="case-window-submit"]')!.style;
+    expect([style.position, style.left, style.bottom]).toEqual(["fixed", "40px", "58px"]);
+    rect.mockRestore();
   });
 });

@@ -54,7 +54,26 @@ function resolveInitialLocale(): SupportedLocale {
   return "en";
 }
 
+/** The slice of the app's global vue-i18n composer that extensions reach (`api.i18n`). */
+export interface AppI18nGlobal {
+  mergeLocaleMessage(locale: string, messages: Record<string, unknown>): void;
+  t(key: string, named?: Record<string, unknown>): string;
+}
+
+let appGlobal: AppI18nGlobal | null = null;
+
+/** The global composer of the i18n instance `createAppI18n` made (`null` before / in tests). */
+export function getAppI18nGlobal(): AppI18nGlobal | null {
+  return appGlobal;
+}
+
 export function createAppI18n() {
+  const i18n = buildAppI18n();
+  appGlobal = i18n.global as unknown as AppI18nGlobal;
+  return i18n;
+}
+
+function buildAppI18n() {
   return createI18n<MessageSchemaType, SupportedLocale, false>({
     legacy: false,
     locale: resolveInitialLocale(),

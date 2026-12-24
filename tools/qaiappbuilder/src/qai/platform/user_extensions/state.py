@@ -3,23 +3,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Persistent per-extension switches (``<data>/config/extensions.json``).
-
-Holds the user's choices that must survive a restart and must NOT live in
-the extension's own directory (replacing the directory keeps them):
-
-* ``disabled``: extension names the user switched off;
-* ``settings``: user-edited values of the settings an extension declares
-  (non-secret ones; secret values go to the secret store).
+"""Persistent per-extension on/off switch (``<data>/config/extensions.json``).
 
 Document shape::
 
-    {"version": 1, "disabled": ["a-ext"], "settings": {"a-ext": {"endpoint": "..."}}}
+    {"version": 2, "disabled": ["a-ext"]}
 
-A missing or unreadable file reads as "nothing disabled, no settings" (an
-unreadable file is logged and left in place, never overwritten blindly
-until the next successful write). Writes are atomic (temp file + replace).
-Stdlib only; thread-safe.
+Settings values are NOT here any more: they live where MB keeps them
+(``<data>/config/extensions/<name>.json``, see :mod:`.config_values`).
+
+A missing or unreadable file reads as "nothing disabled" (an unreadable file
+is logged and left in place until the next successful write). Writes are
+atomic (temp file + replace). Stdlib only; thread-safe.
 """
 
 from __future__ import annotations
@@ -29,7 +24,6 @@ import logging
 import os
 import tempfile
 import threading
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -38,7 +32,7 @@ __all__ = ["STATE_FILENAME", "ExtensionStateStore"]
 logger = logging.getLogger("qai.platform.user_extensions")
 
 STATE_FILENAME: Final[str] = "extensions.json"
-_VERSION: Final[int] = 1
+_VERSION: Final[int] = 2
 
 
 class ExtensionStateStore:
@@ -51,8 +45,6 @@ class ExtensionStateStore:
     @property
     def path(self) -> Path:
         return self._path
-
-    # -- disabled ---------------------------------------------------------
 
     def is_disabled(self, name: str) -> bool:
         return name in self._read()["disabled"]
@@ -71,36 +63,26 @@ class ExtensionStateStore:
             doc["disabled"] = sorted(names)
             self._write(doc)
 
-    # -- settings ---------------------------------------------------------
+    def sandbox(self, name: str) -> bool | None:
+        """The user's choice for ``name``; ``None`` = the manifest's default."""
+        return self._read()["sandbox"].get(name)
 
-    def settings(self, name: str) -> dict[str, Any]:
-        value = self._read()["settings"].get(name)
-        return dict(value) if isinstance(value, dict) else {}
-
-    def set_settings(self, name: str, values: Mapping[str, Any]) -> None:
-        """Replace ``name``'s stored settings with ``values`` (empty -> removed)."""
+    def set_sandbox(self, name: str, enabled: bool) -> None:
         with self._lock:
             doc = self._read()
-            if values:
-                doc["settings"][name] = dict(values)
-            else:
-                doc["settings"].pop(name, None)
+            doc["sandbox"][name] = enabled
             self._write(doc)
-
-    # -- forget -----------------------------------------------------------
 
     def forget(self, name: str) -> None:
         """Drop everything stored for ``name`` (uninstall with data removal)."""
         with self._lock:
             doc = self._read()
             doc["disabled"] = [n for n in doc["disabled"] if n != name]
-            doc["settings"].pop(name, None)
+            doc["sandbox"].pop(name, None)
             self._write(doc)
 
-    # -- io ---------------------------------------------------------------
-
     def _read(self) -> dict[str, Any]:
-        empty: dict[str, Any] = {"version": _VERSION, "disabled": [], "settings": {}}
+        empty: dict[str, Any] = {"version": _VERSION, "disabled": [], "sandbox": {}}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -111,16 +93,14 @@ class ExtensionStateStore:
         if not isinstance(raw, dict):
             return empty
         disabled = raw.get("disabled")
-        settings = raw.get("settings")
+        sandbox = raw.get("sandbox")
         return {
             "version": _VERSION,
             "disabled": [n for n in disabled if isinstance(n, str)]
             if isinstance(disabled, list)
             else [],
-            "settings": {
-                k: v for k, v in settings.items() if isinstance(k, str) and isinstance(v, dict)
-            }
-            if isinstance(settings, dict)
+            "sandbox": {k: v for k, v in sandbox.items() if isinstance(v, bool)}
+            if isinstance(sandbox, dict)
             else {},
         }
 

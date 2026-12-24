@@ -64,7 +64,7 @@ Close a case, change its priority or fields, escalate to the TAM, or notify you 
 * **Check** only reads (project, problem-area combination, contact, case existence).
   Its token is random, valid for 5 minutes, runs once, and a second click is refused.
 * A write is **never retried automatically**. After a timeout or an error the outcome may be unknown:
-  check the case first. Every attempt leaves its own receipt in `<data dir>/extensions-data/qualcomm-case-manager/receipts/`
+  check the case first. Every attempt leaves its own receipt in `<data dir>/ext_data/qualcomm-case-manager/receipts/`
   (kept for the record; a failed attempt does not block the next one).
 * A case that was created keeps its number even if the read-back or an attachment fails.
 * The API host is a constant, HTTPS only, redirects are not followed, and the app's proxy and TLS settings apply.
@@ -75,18 +75,17 @@ Close a case, change its priority or fields, escalate to the TAM, or notify you 
 
 ```
 extension.json          manifest: 2 tools, routes, the settings (account, timeout), the Test connection action, prompt
-prompts/active.md       rules the model follows in this mode
-web/index.js            the Get started, Review & submit (form) and Settings dialogs (Settings = the host's form)
-case_ext/__init__.py    activate(): the two tools and the routes
-case_ext/ops.py         queries; check (prepare) and execute of a draft
-case_ext/client.py      Case API client (no retries, no redirects)
-case_ext/payload.py     field validation
-case_ext/drafts.py      local drafts, attachment checks
-case_ext/file_dialog.py the system "open file" dialog (ctypes, no tkinter)
-case_ext/receipt.py     exclusive-create receipts
-case_ext/confirm_gate.py two-stage write gate
-case_ext/net.py         the only place that opens a connection
-case_ext/config.py      what the app injects (credentials, timeout, proxy, TLS, data dir)
+frontend/index.js       the mode toolbar and the Get started, Review & submit and Settings windows
+python/qai_ext_qualcomm_case_manager/__init__.py  wire_into_chat(): the two tools and the routes
+python/qai_ext_qualcomm_case_manager/ops.py         queries; check (prepare) and execute of a draft
+python/qai_ext_qualcomm_case_manager/client.py      Case API client (no retries, no redirects)
+python/qai_ext_qualcomm_case_manager/payload.py     field validation
+python/qai_ext_qualcomm_case_manager/drafts.py      local drafts, attachment checks
+python/qai_ext_qualcomm_case_manager/file_dialog.py the system "open file" dialog (ctypes, no tkinter)
+python/qai_ext_qualcomm_case_manager/receipt.py     exclusive-create receipts
+python/qai_ext_qualcomm_case_manager/confirm_gate.py two-stage write gate
+python/qai_ext_qualcomm_case_manager/net.py         the only place that opens a connection
+python/qai_ext_qualcomm_case_manager/config.py      what the app injects (credentials, timeout, proxy, TLS, data dir)
 ```
 
 ## Drafts and templates

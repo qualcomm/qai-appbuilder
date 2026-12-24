@@ -3,46 +3,40 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""The public SDK for appbuilder user extensions.
+"""appbuilder-only names for user extensions.
 
-This is the ONLY module an extension may import from appbuilder::
+An extension written for both appbuilder and ModelBuilder (MB) must NOT import
+this module at the top level: it does not exist on MB. Import it lazily, inside
+the appbuilder branch::
 
-    from qai.ext import ExtensionContext, ExtensionError, ToolCall
+    def wire_into_chat(ctx, services):
+        ctx.register_chat_tool("demo_echo", echo, schema=SCHEMA)
+        if getattr(ctx, "host_name", None) == "x_appbuilder":
+            from qai.ext import ActionResult
 
-Everything else under ``qai.*`` (and ``apps.*`` / ``interfaces.*``) is
-internal and may change in any release. An extension gets everything else it
-needs from the ``ctx`` passed to ``activate(ctx)`` and the ``call`` passed to
-its tool handlers; this module only gives those objects importable names, for
-type annotations and for catching :class:`ExtensionError`.
+            ctx.register_action("hello", lambda call: ActionResult(message="hi"))
 
-The exported names are part of the extension API (design doc §4): renaming
-one, or removing / changing a documented member, is a breaking change that
-follows the versioning rule of design doc §4.8.
-
-Importing this module loads only the stdlib-only extension host, never the
-chat or application layers.
+Everything else an extension needs comes from ``ctx`` (MB's contract). The
+names exported here are part of appbuilder's extension API; renaming or
+removing one is a breaking change.
 """
 
 from __future__ import annotations
 
 from qai.platform.user_extensions.host import (
+    HOST_NAME,
     ActionCall,
     ActionResult,
-    ExtensionContext,
     ExtensionError,
-    ExtensionSecrets,
-    RouteRequest,
-    RouteResponse,
-    ToolCall,
+    ExtensionPhaseError,
+    UnsupportedMemberError,
 )
 
 __all__ = [
+    "HOST_NAME",
     "ActionCall",
     "ActionResult",
-    "ExtensionContext",
     "ExtensionError",
-    "ExtensionSecrets",
-    "RouteRequest",
-    "RouteResponse",
-    "ToolCall",
+    "ExtensionPhaseError",
+    "UnsupportedMemberError",
 ]

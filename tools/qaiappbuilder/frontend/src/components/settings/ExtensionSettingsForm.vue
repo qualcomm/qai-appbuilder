@@ -6,14 +6,10 @@
 /**
  * The settings form of ONE extension, built from its manifest `settings[]`.
  *
- * One component for every place that edits an extension's settings:
- *   - Settings > Extensions > Configure (the host dialog), and
- *   - an extension's own panel under the chat box, through
- *     `api.components.SettingsForm` (see `useExtensionFrontend.ts`).
- * So the look, the languages, the validation and the way a secret is handled are the
- * same everywhere, and an extension never has to draw its own inputs.
+ * Used by Settings > Extensions > Configure.
  *
- * Field types follow the manifest: `text` / `secret` / `bool` / `number` / `select`.
+ * Field types follow the manifest (MB `settings_schema`):
+ * `string` / `secret` / `boolean` / `number` / `select`.
  *   - A secret is write-only: the server only says `is_set`. An empty box means "keep it".
  *     Clear marks it for removal (the box empties and says so; Undo takes it back).
  *   - A secret with `reveal` (a user name) is shown back as plain text; emptying it clears it.
@@ -102,7 +98,7 @@ function fieldErrors(err: unknown): string {
 
 function initialValue(f: ExtensionSetting): unknown {
   if (f.type === "secret" && !f.reveal) return "";
-  return f.value ?? (f.type === "bool" ? false : "");
+  return f.value ?? (f.type === "boolean" ? false : "");
 }
 
 function adopt(next: ExtensionSetting[]): void {
@@ -136,11 +132,12 @@ async function reload(): Promise<void> {
 onMounted(reload);
 watch(() => props.extension, reload);
 
-/** A setting's label / hint in the UI language when the manifest gave one per language. */
-function textOf(f: ExtensionSetting, which: "label" | "description"): string {
-  const per = which === "label" ? f.labels : f.descriptions;
-  const plain = which === "label" ? f.label : f.description;
-  return per && Object.keys(per).length > 0 ? resolveLocalizedText(per, ui.locale) || plain : plain;
+/** A field's or option's label in the UI language when the manifest gave one per language. */
+function textOf(item: { label: string; labels?: Record<string, string> }): string {
+  const per = item.labels;
+  return per && Object.keys(per).length > 0
+    ? resolveLocalizedText(per, ui.locale) || item.label
+    : item.label;
 }
 
 function toggleClear(key: string): void {
@@ -166,7 +163,7 @@ function collect(): Record<string, unknown> {
       else if (typeof v === "string" && v !== "") values[f.key] = v; // empty = keep
     } else if (f.type === "number") {
       values[f.key] = v === "" || v === null || v === undefined ? null : Number(v);
-    } else if (f.type === "text" || f.type === "select") {
+    } else if (f.type === "string" || f.type === "select") {
       values[f.key] = v === "" ? null : v;
     } else {
       values[f.key] = v;
@@ -251,13 +248,13 @@ const busy = computed(() => loading.value || saving.value || running.value !== "
       class="ext-field"
     >
       <span class="ext-field__label">
-        {{ textOf(f, "label") }}<span
+        {{ textOf(f) }}<span
           v-if="f.required"
           class="ext-field__req"
         >*</span>
       </span>
       <input
-        v-if="f.type === 'bool'"
+        v-if="f.type === 'boolean'"
         v-model="draft[f.key]"
         type="checkbox"
         :disabled="busy"
@@ -273,9 +270,9 @@ const busy = computed(() => loading.value || saving.value || running.value !== "
         <option value="">—</option>
         <option
           v-for="o in f.options"
-          :key="o"
-          :value="o"
-        >{{ o }}</option>
+          :key="o.value"
+          :value="o.value"
+        >{{ textOf(o) }}</option>
       </select>
       <input
         v-else-if="f.type === 'number'"
@@ -331,13 +328,10 @@ const busy = computed(() => loading.value || saving.value || running.value !== "
         v-model="draft[f.key]"
         type="text"
         class="svc-cfg-input"
+        :placeholder="f.placeholder"
         :disabled="busy"
         :data-testid="`ext-field-${f.key}`"
       />
-      <span
-        v-if="textOf(f, 'description')"
-        class="ext-field__hint"
-      >{{ textOf(f, "description") }}</span>
     </label>
 
     <slot />

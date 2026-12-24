@@ -14,6 +14,10 @@
   directory; ``purge_data`` also deletes its data directory, secrets, settings
 * ``GET  /api/extensions/{name}/settings`` -- the settings card (secret values
   are never returned, only ``is_set``)
+* ``GET  /api/extensions/{name}/config`` / ``PUT`` ``{"values": {...}}`` -- MB's
+  ``settings_schema`` endpoint, same paths and shapes as ModelBuilder:
+  ``{"values": {...}, "secrets_set": {...}}``; a bad value -> ``422
+  extension_config_invalid`` (MB's code; ``details.field_errors`` added)
 * ``POST /api/extensions/install/upload`` -- multipart ``file`` (a .zip):
   unpack + validate, return the capability summary with a ``token``. Runs
   no extension code.
@@ -51,11 +55,13 @@ containers); ``404 extensions.not_found`` for an unknown extension name.
 
 from __future__ import annotations
 
+import asyncio
 import io
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, File, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -68,15 +74,15 @@ from qai.platform.errors import (
 )
 from qai.platform.logging import get_logger
 from qai.platform.user_extensions import (
-    ActionValidationError,
     BuiltinExtensionError,
+    ConfigValidationError,
     ExtensionStatus,
     InstallError,
     ManifestError,
-    SettingsValidationError,
     UnknownExtensionError,
     run_action,
 )
+from qai.platform.user_extensions.dependencies import DependencyError, install_requirements
 from qai.platform.user_extensions.installer import MAX_FILES
 
 _LOG = get_logger("interfaces.http.extensions")
@@ -92,6 +98,17 @@ class SettingsUpdate(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
 
 
+class SandboxUpdate(BaseModel):
+    enabled: bool
+
+
+class ConfigUpdate(BaseModel):
+    """MB ``ExtensionConfigRequest`` (``extra=forbid``)."""
+
+    model_config = {"extra": "forbid"}
+    values: dict[str, Any]
+
+
 class FolderInstall(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
 
@@ -101,7 +118,6 @@ class InstallCommit(BaseModel):
 
 
 class ActionRun(BaseModel):
-    values: dict[str, Any] = Field(default_factory=dict)
     conversation_id: str = Field(default="", max_length=128)
     tab_id: str = Field(default="", max_length=128)
     #: The UI language, for a message the handler writes itself (empty = not said).
@@ -126,7 +142,12 @@ def status_to_wire(status: ExtensionStatus) -> dict[str, Any]:
         "warnings": list(status.warnings),
         "prompts": dict(status.prompts),
         "mcp_servers": list(status.mcp_servers),
+        "routes": list(status.routes),
+        "available": status.available,
+        "unavailable_detail": status.unavailable_detail,
         "builtin": status.builtin,
+        "missing_python": list(status.missing_python),
+        "sandbox": status.sandbox,
     }
 
 
@@ -175,7 +196,7 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             ) from None
         except ManifestError as exc:
             raise ValidationError("extensions.invalid_manifest", str(exc)) from None
-        except SettingsValidationError as exc:
+        except ConfigValidationError as exc:
             raise ValidationError(
                 "extensions.invalid_settings",
                 "some settings are invalid",
@@ -206,18 +227,11 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             result = await run_action(
                 decl,
                 handler,
-                body.values,
                 conversation_id=body.conversation_id,
                 tab_id=body.tab_id,
                 lang=body.lang,
                 arg=body.arg,
             )
-        except ActionValidationError as exc:
-            raise ValidationError(
-                "extensions.invalid_action_values",
-                "some fields are invalid",
-                field_errors={k: [v] for k, v in exc.errors.items()},
-            ) from None
         except Exception as exc:  # noqa: BLE001 - the extension's error, shown to the user
             _LOG.warning("user_extensions.action_failed", exc_info=True)
             return {
@@ -294,6 +308,39 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
             "actions": await _run(name, manager.settings_actions, name),
         }
 
+    @router.get("/{name}/config")
+    async def get_config(name: str) -> dict[str, Any]:
+        manager = _manager()
+        result: dict[str, Any] = await _run(name, manager.config, name)
+        return result
+
+    @router.put("/{name}/config", response_model=None)
+    async def put_config(name: str, body: ConfigUpdate) -> dict[str, Any] | JSONResponse:
+        manager = _manager()
+        try:
+            result: dict[str, Any] = await _run_raw(name, manager.put_config, name, body.values)
+        except ConfigValidationError as exc:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "type": "ExtensionError",
+                    "code": "extension_config_invalid",
+                    "message": str(exc),
+                    "details": {"field_errors": {k: [v] for k, v in exc.errors.items()}},
+                },
+            )
+        await manager.sync_runtime()
+        return result
+
+    async def _run_raw(name: str, fn: Any, *args: Any) -> Any:
+        """Like ``_run`` but lets :class:`ConfigValidationError` through (MB's 422)."""
+        try:
+            return await run_in_threadpool(fn, *args)
+        except UnknownExtensionError:
+            raise NotFoundError("extensions.not_found", "extension", name) from None
+        except ManifestError as exc:
+            raise ValidationError("extensions.invalid_manifest", str(exc)) from None
+
     @router.put("/{name}/settings")
     async def put_settings(name: str, body: SettingsUpdate) -> dict[str, Any]:
         manager = _manager()
@@ -302,6 +349,19 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
     @router.post("/{name}/reload")
     async def reload_one(name: str) -> dict[str, Any]:
         manager = _manager()
+        return status_to_wire(await _run(name, manager.reload, name))
+
+    @router.post("/{name}/install-deps")
+    async def install_deps(name: str) -> dict[str, Any]:
+        """Install what the manifest's ``requires.python`` lacks, then reload."""
+        manager = _manager()
+        status = next((s for s in manager.statuses if s.name == name), None)
+        if status is None:
+            raise NotFoundError("extensions.not_found", "extension", name)
+        try:
+            await asyncio.to_thread(install_requirements, status.missing_python)
+        except DependencyError as exc:
+            raise ValidationError("extensions.dependency_install_failed", str(exc)) from None
         return status_to_wire(await _run(name, manager.reload, name))
 
     @router.post("/{name}/enable")
@@ -313,6 +373,11 @@ def build_router(*, container: Container) -> APIRouter:  # noqa: PLR0915 - one c
     async def disable(name: str) -> dict[str, Any]:
         manager = _manager()
         return status_to_wire(await _run(name, manager.set_enabled, name, False))
+
+    @router.put("/{name}/sandbox")
+    async def set_sandbox(name: str, body: SandboxUpdate) -> dict[str, Any]:
+        manager = _manager()
+        return status_to_wire(await _run(name, manager.set_sandbox, name, body.enabled))
 
     @router.delete("/{name}", status_code=204)
     async def remove(name: str, purge_data: bool = False) -> Response:

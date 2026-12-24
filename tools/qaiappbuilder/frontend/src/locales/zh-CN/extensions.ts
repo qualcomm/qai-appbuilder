@@ -53,6 +53,7 @@ const extensions = {
     settings: "配置",
     enable: "启用",
     disable: "停用",
+    installDeps: "安装依赖",
     reload: "重新加载",
     working: "处理中…",
     uninstall: "卸载",
@@ -83,9 +84,16 @@ const extensions = {
     message: "它的工具、技能、提示词和 MCP 服务器会立即移除。",
     purge: "同时删除它的数据和已保存的密钥",
   },
+  sandbox: {
+    label: "仅在扩展内可用",
+    hint: "开启后，只有从“扩展”菜单进入它，才能使用它的工具、技能、提示词和 MCP 服务。这只限制助手能看到什么，不是安全隔离。",
+  },
   toast: {
+    sandboxOn: "已设为仅在扩展内可用",
+    sandboxOff: "已设为所有对话可用",
     loadFailed: "无法加载扩展列表：{error}",
     failed: "{name} 加载失败：{error}",
+    depsInstalled: "依赖已安装",
     reloadedAll: "扩展已重新加载",
     reloaded: "{name} 已重新加载",
     enabled: "{name} 已启用",
@@ -102,8 +110,6 @@ const extensions = {
     exit: "退出该扩展模式",
     none: "还没有扩展在这里提供入口。",
     settings: "扩展设置…",
-    run: "执行",
-    actionFailed: "操作失败",
   },
 };
 

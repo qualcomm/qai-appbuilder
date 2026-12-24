@@ -50,6 +50,23 @@ export function enqueueChatSubmit(prompt: string): void {
   queue.value = [...queue.value, trimmed];
 }
 
+const fill = ref<string | null>(null);
+
+/** Queue `text` to REPLACE the composer draft without sending (extension `composer.fillPrompt`). */
+export function enqueueChatFill(text: string): void {
+  if (text.trim() !== "") fill.value = text;
+}
+
+/** Reactive ref the composer watches for a queued draft. */
+export const pendingChatFill = fill;
+
+/** Take the queued draft (consumer use only). */
+export function drainChatFill(): string | null {
+  const text = fill.value;
+  fill.value = null;
+  return text;
+}
+
 /** Reactive ref the consumer watches. Read-only contract for callers. */
 export const pendingChatSubmit = queue;
 

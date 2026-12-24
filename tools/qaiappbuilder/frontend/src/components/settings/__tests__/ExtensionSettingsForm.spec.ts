@@ -29,14 +29,14 @@ import ExtensionSettingsForm from "../ExtensionSettingsForm.vue";
 const m = vi.mocked(api);
 
 const USER: ExtensionSetting = {
-  key: "user", type: "secret", label: "User", description: "", required: false,
+  key: "user", type: "secret", label: "User", required: false,
   is_set: true, reveal: true, value: "svc-account",
 };
 const PASS: ExtensionSetting = {
-  key: "pass", type: "secret", label: "Password", description: "", required: false, is_set: true,
+  key: "pass", type: "secret", label: "Password", required: false, is_set: true,
 };
 const TIMEOUT: ExtensionSetting = {
-  key: "timeout", type: "number", label: "Timeout", description: "", required: false,
+  key: "timeout", type: "number", label: "Timeout", required: false,
   min: 5, max: 600, value: 60, default: 60,
 };
 
@@ -296,22 +296,19 @@ describe("ExtensionSettingsForm", () => {
     expect(w.emitted("saved")).toBeUndefined();
   });
 
-  it("shows the label and hint in the UI language, and the plain text when there is none", async () => {
+  it("shows the label in the UI language, and the plain text when there is none", async () => {
     m.getExtensionSettings.mockResolvedValue([
       {
-        ...PASS, label: "Password", description: "Stored encrypted",
-        labels: { en: "Password", "zh-CN": "密码" }, descriptions: { en: "Stored encrypted", "zh-CN": "加密保存" },
+        ...PASS, label: "Password",
+        labels: { en: "Password", "zh-CN": "密码" },
       },
-      { key: "plain", type: "text", label: "Plain label", description: "Plain hint", required: false, value: "" },
+      { key: "plain", type: "string", label: "Plain label", required: false, value: "" },
     ]);
     mountForm({}, {}, "zh-CN");
     await flushPromises();
     const text = q("ext-settings-form")!.textContent ?? "";
     expect(text).toContain("密码");
-    expect(text).toContain("加密保存");
-    expect(text).not.toContain("Stored encrypted");
     expect(text).toContain("Plain label");
-    expect(text).toContain("Plain hint");
   });
 
   it("an extension's own buttons go in the `actions` slot and see busy / dirty", async () => {

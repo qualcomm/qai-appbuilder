@@ -1093,6 +1093,14 @@ def _session_disabled_tools(extra: dict[str, Any] | None) -> frozenset[str]:
     return frozenset()
 
 
+def _call_disabled(tool_name: str, arguments: Any, disabled: frozenset[str]) -> bool:
+    """A disabled tool, or the ``skill`` tool asked for a ``skill:<id>`` entry."""
+    if tool_name in disabled:
+        return True
+    name = arguments.get("name") if isinstance(arguments, dict) else None
+    return tool_name == "skill" and f"skill:{name}" in disabled
+
+
 def _persona_disabled_tools(extra: dict[str, Any] | None) -> frozenset[str]:
     """Derive disabled tools from the resolved code persona's groups.
 
@@ -2257,9 +2265,11 @@ class StreamChatUseCase:
         # ``system_suffix`` -> end of the system prompt (cache-stable),
         # ``context`` -> synthetic user message (per-turn). ``None`` = off.
         prompt_addenda_provider: PromptAddendaProvider | None = None,
+        sandbox_provider: Callable[[frozenset[str]], frozenset[str]] | None = None,
     ) -> None:
         self._conversations = conversations
         self._prompt_addenda_provider = prompt_addenda_provider
+        self._sandbox_provider = sandbox_provider
         self._tabs = tabs
         self._llm = llm
         self._tools = tools
@@ -4240,6 +4250,7 @@ class StreamChatUseCase:
             if request.extra is None:
                 object.__setattr__(request, "extra", {})
             request.extra["_context_limit"] = context_limit
+        self._apply_extension_sandbox(request)
         conv, tab, user_msg, handle = await self._prepare_turn(request)
 
         # M8: stash the request (model_hint + user_message + extra) on this
@@ -9971,6 +9982,35 @@ class StreamChatUseCase:
         self._build_system_prompt(extra=extra, request=request)
         self._apply_prompt_addenda(extra=extra)
 
+    def _apply_extension_sandbox(self, request: "StreamChatInput") -> None:
+        """Add what sandboxed, unselected extensions own to the turn's disabled sets.
+
+        Reusing ``disabled_tools`` / ``disabled_skills`` covers advertising, the
+        execution gate and sub-agents. ``skill:<id>`` entries let the gate refuse
+        a ``skill`` call for a hidden skill.
+        """
+        if self._sandbox_provider is None:
+            return
+        if request.extra is None:
+            object.__setattr__(request, "extra", {})
+        raw = request.extra.get("active_extensions")
+        selected = frozenset(raw) if isinstance(raw, (list, tuple)) else frozenset()
+        try:
+            blocked = self._sandbox_provider(selected)
+        except Exception as exc:  # noqa: BLE001 - optional contribution
+            _log.warning("chat.extension_sandbox_failed", error=str(exc))
+            return
+        if not blocked:
+            return
+        request.extra["disabled_tools"] = sorted(
+            _session_disabled_tools(request.extra) | blocked
+        )
+        skills = {n.removeprefix("skill:") for n in blocked if n.startswith("skill:")}
+        if skills:
+            request.extra["disabled_skills"] = sorted(
+                skills | set(request.extra.get("disabled_skills") or ())
+            )
+
     def _apply_prompt_addenda(self, *, extra: dict[str, Any]) -> None:
         """Add the composition root's prompt addenda (user extensions).
 
@@ -11761,9 +11801,11 @@ class StreamChatUseCase:
             # operator hook and can adapt.
             raw_result: Any = f"[hook_blocked] {_hook_deny_reason}"
             success = False
-        elif tool_name in (
+        elif _call_disabled(
+            tool_name,
+            arguments,
             _session_disabled_tools(request.extra)
-            | _persona_disabled_tools(request.extra)
+            | _persona_disabled_tools(request.extra),
         ):
             # Per-session + per-persona EXECUTION gate. The user switched
             # this tool OFF for this conversation via the

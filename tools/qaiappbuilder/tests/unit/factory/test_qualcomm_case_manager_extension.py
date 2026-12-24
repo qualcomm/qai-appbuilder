@@ -33,12 +33,15 @@ from typing import Any
 
 import pytest
 
-from qai.ext import RouteRequest
-from qai.platform.user_extensions import UserExtensionHost, call_handler, module_name_for
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from qai.platform.user_extensions import UserExtensionHost
 
 ROOT = Path(__file__).resolve().parents[3]
 EXT = ROOT / "factory" / "extensions" / "qualcomm-case-manager"
 NAME = "qualcomm-case-manager"
+PACKAGE = "qai_ext_qualcomm_case_manager"
 SERVICE = "ext.qualcomm-case-manager"
 USER, PASSWORD = "svc-account", "pa55-SECRET-word"
 PROJECT, EMAIL = "a0B000000000001", "engineer@example.com"
@@ -196,7 +199,7 @@ def world(tmp_path: Path, monkeypatch):
     scan.mkdir()
     builtin = tmp_path / "builtin"
     shutil.copytree(EXT, builtin / NAME, ignore=shutil.ignore_patterns("__pycache__"))
-    prefix = module_name_for(NAME)
+    prefix = PACKAGE
     before = {k for k in sys.modules if k == prefix or k.startswith(prefix + ".")}
     sink, store = Sink(), SecretStore()
     env = SimpleNamespace(settings={}, proxy=None, verify=True)
@@ -206,11 +209,12 @@ def world(tmp_path: Path, monkeypatch):
         data_root=tmp_path,
         builtin_root=builtin,
         secret_store=store,
-        stored_settings=lambda _n: env.settings,
+        config_values=SimpleNamespace(read=lambda _n: env.settings, write=lambda _n, _v: None),
         proxy_url=lambda: env.proxy,
         ssl_verify=lambda: env.verify,
     )
     host.load_all()
+    host.start(None)
     api = FakeApi()
     net = sys.modules[f"{prefix}.net"]
     monkeypatch.setattr(net, "open_url", api)
@@ -239,14 +243,21 @@ def _creds(w) -> None:
     w.store.set(SERVICE, "case_password", PASSWORD)
 
 
+def _request(w, method: str, path: str, body: Any = None, query: dict | None = None) -> Any:
+    """One request to the extension's router."""
+    package = sys.modules[PACKAGE]
+    secrets = w.host._loaded[NAME].ctx.secret_store()
+    app = FastAPI()
+    app.include_router(package._router_factory(secrets), prefix="/x")
+    return TestClient(app).request(method, f"/x/{path}", json=body, params=query)
+
+
 def _route(w, method: str, path: str, body: Any = None, query: dict | None = None) -> Any:
-    found = w.host.route_handler(NAME, method, path)
-    assert found is not None, "route not registered: " + path
-    handler, params, _decl = found
-    req = RouteRequest(
-        method=method, path=path, params=params, query=query or {}, body=body, headers={}
-    )
-    return asyncio.run(call_handler(handler, req))
+    response = _request(w, method, path, body, query)
+    out = response.json()
+    if response.status_code != 200:
+        return SimpleNamespace(status=response.status_code, body=out)
+    return out
 
 
 def _action(w, action_id: str, lang: str = "", arg: str = "") -> Any:
@@ -256,7 +267,7 @@ def _action(w, action_id: str, lang: str = "", arg: str = "") -> Any:
     found = w.host.action_handler(NAME, action_id)
     assert found is not None, "action not registered: " + action_id
     decl, handler = found
-    return asyncio.run(run_action(decl, handler, {}, lang=lang, arg=arg))
+    return asyncio.run(run_action(decl, handler, lang=lang, arg=arg))
 
 
 def _fields(**over: str) -> dict[str, str]:
@@ -326,7 +337,7 @@ def test_loads_and_exposes_only_two_non_writing_tools(world) -> None:
 
 def test_manifest_groups_are_read_and_edit() -> None:
     manifest = json.loads((EXT / "extension.json").read_text(encoding="utf-8"))
-    assert {t["name"]: t["group"] for t in manifest["tools"]} == {
+    assert {t["name"]: t["group"] for t in manifest["contributes"]["tools"]} == {
         "case_query": "read",
         "case_save_draft": "edit",
     }
@@ -409,7 +420,7 @@ def test_a_refused_value_tells_the_assistant_to_ask_again_not_to_invent(world) -
     )
     assert out.startswith("ERROR") and "NOT saved" in out
     assert "`question` tool" in out and "never make a value up" in out
-    assert list((world.tmp / "extensions-data").rglob("drafts/*.json")) == [], "nothing was stored"
+    assert list((world.tmp / "ext_data").rglob("drafts/*.json")) == [], "nothing was stored"
 
 
 def test_the_skill_marks_every_required_field_as_required(world) -> None:
@@ -529,7 +540,7 @@ def test_the_case_command_opens_the_panels_and_explains_itself(world) -> None:
     assert _action(world, "open_case", arg=" Guide ").open_panel == "guide"
     assert _action(world, "open_case", arg="settings").open_panel == "settings"
     # the panels it names really exist in the front-end module
-    source = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    source = (EXT / "frontend" / "index.js").read_text(encoding="utf-8")
     for panel in ("submit", "guide", "settings"):
         assert f'id: "{panel}"' in source
     helped = _action(world, "open_case", lang="zh-CN", arg="help")
@@ -606,11 +617,7 @@ def test_options_route_builds_the_category_tree_and_caches_it(world) -> None:
     again = _route(world, "GET", "options")
     assert again["cached"] is True and len(world.api.calls) == calls, "no extra API calls"
     assert _route(world, "GET", "options")["problem_areas"] == first["problem_areas"]
-    refreshed = world.host.route_handler(NAME, "GET", "options")[0]
-    req = RouteRequest(
-        method="GET", path="options", params={}, query={"refresh": "1"}, body=None, headers={}
-    )
-    assert asyncio.run(call_handler(refreshed, req))["cached"] is False
+    assert _route(world, "GET", "options", query={"refresh": "1"})["cached"] is False
     assert len(world.api.calls) > calls
 
 
@@ -779,10 +786,7 @@ def test_an_update_to_an_existing_case_leaves_no_draft(world) -> None:
     done = _route(world, "POST", "write/confirm", {"token": r["token"]})
     assert done["ok"] and done["draft_deleted"] is True and done["case_number"] == "00012345"
     assert _route(world, "GET", "drafts")["drafts"] == [], "nothing is kept"
-    gone = world.host.route_handler(NAME, "GET", f"drafts/{draft_id}")
-    handler, params, _decl = gone
-    req = RouteRequest(method="GET", path="x", params=params, query={}, body=None, headers={})
-    assert asyncio.run(call_handler(handler, req)).status == 404
+    assert _route(world, "GET", f"drafts/{draft_id}").status == 404
 
 
 def test_a_failed_update_keeps_the_draft_with_only_what_is_left_to_do(world) -> None:
@@ -879,7 +883,7 @@ def test_saving_a_draft_opens_the_review_form_through_the_manifest(world) -> Non
     line = [ln for ln in out.splitlines() if ln.startswith("draft_id: ")]
     assert len(line) == 1 and re.fullmatch(r"draft_id: [0-9a-f]{32}", line[0])
     assert 'panel.id === "submit"' not in out and "EVERY later save" in out
-    web = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    web = (EXT / "frontend" / "index.js").read_text(encoding="utf-8")
     assert 'id: "submit"' in web, "the panel the manifest names must exist"
     assert "props.draft_id" in web, "and it must open the draft it is given"
 
@@ -895,7 +899,7 @@ def test_a_second_save_without_the_id_updates_the_same_draft(world) -> None:
         world, mode="new", fields={"subject": "  same   PROBLEM ", "AMSSDMSSBuildID": "B1"}
     )
     assert _draft_id(first) == _draft_id(second) and "UPDATED" in second
-    assert len(list((world.tmp / "extensions-data" / NAME / "drafts").glob("*.json"))) == 1
+    assert len(list((world.tmp / "ext_data" / NAME / "drafts").glob("*.json"))) == 1
     other = _tool_save(world, mode="new", new_draft=True, fields={"subject": "Same problem"})
     assert _draft_id(other) != _draft_id(first), "new_draft forces a separate draft"
     different = _tool_save(world, mode="new", fields={"subject": "Another problem"})
@@ -905,7 +909,7 @@ def test_a_second_save_without_the_id_updates_the_same_draft(world) -> None:
 def test_an_old_or_submitted_draft_is_not_reused(world) -> None:
     _creds(world)
     first = _save_new(world)
-    path = world.tmp / "extensions-data" / NAME / "drafts" / f"{first}.json"
+    path = world.tmp / "ext_data" / NAME / "drafts" / f"{first}.json"
     old = time.time() - 3600
     os.utime(path, (old, old))
     again = _tool_save(world, mode="new", fields={"subject": "Reboot after resume"})
@@ -1173,9 +1177,10 @@ def test_check_does_not_search_for_a_duplicate_tracking_number(world) -> None:
 
 def test_the_dialog_has_no_find_existing_cases_route_any_more(world) -> None:
     manifest = json.loads((EXT / "extension.json").read_text(encoding="utf-8"))
-    assert "cases/find" not in {r["path"] for r in manifest["routes"]}
+    assert manifest["name"] == NAME
+    assert _request(world, "POST", "cases/find").status_code in (404, 405)
     assert not hasattr(sys.modules[f"{world.prefix}.ops"], "find_by_tracking")
-    web = (EXT / "web" / "index.js").read_text(encoding="utf-8")
+    web = (EXT / "frontend" / "index.js").read_text(encoding="utf-8")
     assert "cases/find" not in web and "case-find-tracking" not in web
     # the assistant can still look a tracking number up, on request
     assert "tracking_number" in sys.modules[world.prefix]._QUERY_DESCRIPTION
@@ -1309,17 +1314,7 @@ def test_a_500_is_explained_in_the_ui_language_and_the_services_words_are_kept(w
 
 
 def test_language_comes_from_the_query_on_get_routes(world) -> None:
-    found = world.host.route_handler(NAME, "GET", "drafts/" + "0" * 32)
-    handler, params, _decl = found
-    req = RouteRequest(
-        method="GET",
-        path="drafts/" + "0" * 32,
-        params=params,
-        query={"lang": "zh-CN"},
-        body=None,
-        headers={},
-    )
-    out = asyncio.run(call_handler(handler, req))
+    out = _route(world, "GET", "drafts/" + "0" * 32, query={"lang": "zh-CN"})
     assert out.status == 404 and out.body["message"] == "找不到这份草稿。"
 
 
@@ -1375,7 +1370,7 @@ def test_every_message_has_both_chinese_translations(world) -> None:
     import ast
     import re
 
-    pkg = EXT / "case_ext"
+    pkg = EXT / "python" / PACKAGE
     messages = sys.modules[f"{world.prefix}.messages"]
     catalog = sys.modules[f"{world.prefix}.catalog"].CATALOG
 
@@ -1753,10 +1748,10 @@ def test_test_connection_is_a_settings_button_with_a_registered_handler(world) -
     buttons = world.host.settings_actions(NAME)
     assert [(b["id"], b["requires_saved"]) for b in buttons] == [("test_connection", True)]
     assert buttons[0]["labels"]["zh-CN"] == "测试连接" and buttons[0]["labels"]["en"] == "Test connection"
-    assert world.host.route_handler(NAME, "POST", "credentials/test") is None, "the old route is gone"
+    assert _request(world, "POST", "credentials/test").status_code in (404, 405), "the old route is gone"
     # and it is only in the settings form, not in the chat box's action bar
     (entry,) = [e for e in world.host.ui_entries() if e["name"] == NAME]
-    assert entry["actions"] == []
+    assert "actions" not in entry
 
 
 def test_test_connection_reports_one_line_in_each_language(world) -> None:
@@ -1865,16 +1860,16 @@ def test_upload_url_must_be_a_signed_s3_url(world) -> None:
 
 
 def test_local_validation_helpers() -> None:
-    mod_path = EXT / "case_ext"
-    sys.path.insert(0, str(EXT))
+    mod_path = EXT / "python" / PACKAGE
+    sys.path.insert(0, str(mod_path.parent))
     try:
         import importlib
 
-        payload = importlib.import_module("case_ext.payload")
-        errors = importlib.import_module("case_ext.errors")
+        payload = importlib.import_module(f"{PACKAGE}.payload")
+        errors = importlib.import_module(f"{PACKAGE}.errors")
     finally:
-        sys.path.remove(str(EXT))
-        for k in [k for k in sys.modules if k == "case_ext" or k.startswith("case_ext.")]:
+        sys.path.remove(str(mod_path.parent))
+        for k in [k for k in sys.modules if k == PACKAGE or k.startswith(PACKAGE + ".")]:
             sys.modules.pop(k, None)
     assert payload.case_number("00012345") == "00012345"
     for bad in ("", "12a", 12345, None):

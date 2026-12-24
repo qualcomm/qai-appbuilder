@@ -35,7 +35,6 @@ async function setup() {
         label: "Case",
         icon: "",
         description: "",
-        actions: [],
         commands: [],
         tool_panels: [{ tool: "case_save_draft", panel: "submit", key: "draft_id" }],
       },

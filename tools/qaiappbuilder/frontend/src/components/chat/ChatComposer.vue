@@ -49,6 +49,8 @@ import { usePendingImages } from "@/composables/chat/usePendingImages";
 import {
   pendingChatSubmit,
   drainChatSubmit,
+  pendingChatFill,
+  drainChatFill,
   decideExternalSubmitAction,
 } from "@/composables/chat/usePendingChatSubmit";
 import { useOnboardingBubble } from "@/composables/chat/useOnboardingBubble";
@@ -434,12 +436,6 @@ async function onBudgetContinue(): Promise<void> {
 
 /** An extension action asked to send a prompt: send it as the user's next
  *  message (same path as typing it; enqueued while the tab is streaming). */
-function sendExtensionPrompt(prompt: string): void {
-  text.value = prompt;
-  autoResize();
-  onSubmit();
-}
-
 /** Dialog "stop": leave the turn stopped; just close + refresh the badge. */
 function onBudgetStop(): void {
   budgetDecisionOpen.value = false;
@@ -1134,6 +1130,19 @@ function recallToDraft(textToEdit: string): void {
 }
 
 defineExpose({ recallToDraft });
+
+// An extension's `composer.fillPrompt`: replace the draft, caret at the end, do not send.
+watch(
+  pendingChatFill,
+  () => {
+    const next = drainChatFill();
+    if (next === null) return;
+    text.value = "";
+    recallToDraft(next);
+    void nextTick(autoResize);
+  },
+  { immediate: true },
+);
 
 
 function setToolMode(mode: ToolModeKey): void {
@@ -2016,7 +2025,7 @@ const {
             v-if="effectiveMode === null"
             :tab-id="store.activeTab?.id ?? null"
             :conversation-id="store.activeTab?.conversationId ?? null"
-            @send-prompt="sendExtensionPrompt"
+            @append-text="recallToDraft"
             @entered="exitMode"
           >
             <ComposerModeButtons

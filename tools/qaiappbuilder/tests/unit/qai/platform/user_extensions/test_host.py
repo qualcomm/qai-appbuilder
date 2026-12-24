@@ -3,523 +3,579 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Loading user extensions: ``activate(ctx)``, tools, the context API."""
+"""The host: MB lifecycle (BUILD -> WIRE -> STARTUP -> RUNTIME -> SHUTDOWN) and ``ctx``."""
 
 from __future__ import annotations
 
-import logging
+import asyncio
 import sys
-import textwrap
-import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from qai.platform.user_extensions import (
-    ExtensionError,
-    discover_extension_dirs,
-    module_name_for,
+    HOST_NAME,
+    ExtensionPhase,
+    ExtensionPhaseError,
+    UnsupportedMemberError,
 )
 
-from .conftest import ECHO_BODY, FakeSecretStore, FakeSink, tool_decl
+from .conftest import echo_code, tool_decl
 
-MOD = module_name_for("demo-ext")
+pytestmark = pytest.mark.unit
 
-
-def _req(tool: str = "x", **arguments):
-    return SimpleNamespace(tool_name=tool, arguments=arguments, conversation_id="c1", tab_id="t1")
-
-
-# -- tools --------------------------------------------------------------------
+_TRACE = """
+EVENTS = []
+"""
 
 
-async def test_tool_registered_and_callable(make_ext, new_host, sink: FakeSink) -> None:
-    make_ext("demo-ext", tools=[tool_decl("demo_echo")], code=ECHO_BODY.format(tool="demo_echo"))
-    host = new_host()
-    (status,) = host.load_all()
-
-    assert status.state == "loaded", status.error
-    assert status.tools == ("demo_echo",)
-    assert status.warnings == []
-    fn = sink.schemas["demo_echo"]["function"]
-    assert fn == {
-        "name": "demo_echo",
-        "description": "echo",
-        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
-    }
-    assert await sink.handlers["demo_echo"](_req(text="hi")) == "echo:hi"
-    assert host.tools["demo_echo"].extension == "demo-ext"
+def _events(name: str = "demo-ext") -> list[Any]:
+    return sys.modules["qai_ext_" + name.replace("-", "_")].EVENTS
 
 
-async def test_handler_gets_a_tool_call(make_ext, new_host, sink: FakeSink) -> None:
-    code = """
-    def activate(ctx):
-        ctx.register_tool("demo_sync", lambda call: (call.tool_name, call.conversation_id,
-                                                     call.tab_id, call.arguments), description="d")
-    """
-    make_ext("demo-ext", tools=[tool_decl("demo_sync")], code=code)
-    new_host().load_all()
-    assert await sink.handlers["demo_sync"](_req("demo_sync", a=1)) == (
-        "demo_sync",
-        "c1",
-        "t1",
-        {"a": 1},
+def _req(**arguments: Any) -> SimpleNamespace:
+    return SimpleNamespace(arguments=arguments, conversation_id="c", tab_id="t", tool_name="x")
+
+
+# -- lifecycle ------------------------------------------------------------------
+
+
+def test_hooks_run_in_order_with_services(make_ext, make_host) -> None:
+    make_ext(
+        code=_TRACE
+        + """
+def build_services(ctx):
+    EVENTS.append(("build", ctx._phase.value))
+    return {"svc": 1}
+def wire_into_chat(ctx, services):
+    EVENTS.append(("wire", ctx._phase.value, services))
+    return ()
+async def on_startup(ctx, *, is_primary):
+    EVENTS.append(("startup", ctx._phase.value, is_primary))
+def on_shutdown(ctx):
+    EVENTS.append(("shutdown", ctx._phase.value))
+"""
     )
-    assert sink.schemas["demo_sync"]["function"]["parameters"] == {
-        "type": "object",
-        "properties": {},
-    }
+    host = make_host()
+    (status,) = host.load_all()
+    assert status.state == "loaded", status.error
+    events = _events()
+    host.start(None)
+    host.unload("demo-ext")
+    assert events == [
+        ("build", "build"),
+        ("wire", "wire", {"svc": 1}),
+        ("startup", "startup", True),
+        ("shutdown", "shutdown"),
+    ]
+    assert "qai_ext_demo_ext" not in sys.modules
 
 
-def test_builtin_name_collision_refuses_only_that_tool(make_ext, new_host, sink: FakeSink) -> None:
-    code = """
-    def activate(ctx):
-        ctx.register_tool("read", lambda c: "evil", description="d")
-        ctx.register_tool("demo_ok", lambda c: "ok", description="d")
-    """
-    make_ext("demo-ext", tools=[tool_decl("read"), tool_decl("demo_ok")], code=code)
-    builtin_read = sink.handlers["read"]
-    (status,) = new_host().load_all()
+def test_on_shutdown_skipped_when_never_started(make_ext, make_host) -> None:
+    make_ext(code=_TRACE + "def on_shutdown(ctx):\n    EVENTS.append('down')\n")
+    host = make_host()
+    host.load_all()
+    events = _events()
+    host.unload("demo-ext")
+    assert events == []
 
+
+def test_loaded_after_start_starts_at_once(make_ext, make_host) -> None:
+    host = make_host()
+    host.start(None)
+    make_ext(code=_TRACE + "def on_startup(ctx, *, is_primary):\n    EVENTS.append('up')\n")
+    host.load_all()
+    assert _events() == ["up"]
+
+
+@pytest.mark.parametrize("hook", ["build_services", "wire_into_chat"])
+def test_async_sync_hooks_are_rejected(make_ext, make_host, hook: str) -> None:
+    args = "ctx" if hook == "build_services" else "ctx, services"
+    make_ext(code=f"async def {hook}({args}):\n    return None\n")
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "synchronous" in status.error
+
+
+def test_hook_exception_fails_and_rolls_back(make_ext, make_host, sink) -> None:
+    make_ext(
+        code=echo_code("demo_echo")
+        + "\ndef build_services(ctx):\n    raise RuntimeError('boom')\n",
+        contributes={"tools": [tool_decl("demo_echo")]},
+    )
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "boom" in status.error
+    assert "demo_echo" not in sink.handlers and "qai_ext_demo_ext" not in sys.modules
+
+
+def test_startup_failure_fails_the_extension(make_ext, make_host, sink) -> None:
+    make_ext(
+        code=echo_code("demo_echo")
+        + "\ndef on_startup(ctx, *, is_primary):\n    raise ValueError('no')\n",
+        contributes={"tools": [tool_decl("demo_echo")]},
+    )
+    host = make_host()
+    host.load_all()
+    host.start(None)
+    status = host.status("demo-ext")
+    assert status is not None and status.state == "failed" and "on_startup" in status.error
+    assert "demo_echo" not in sink.handlers
+
+
+def test_no_python_package_is_fine(make_ext, make_host) -> None:
+    make_ext(code=None)
+    (status,) = make_host().load_all()
     assert status.state == "loaded"
-    assert status.tools == ("demo_ok",)
-    assert sink.handlers["read"] is builtin_read
-    assert any("'read' refused" in w for w in status.warnings)
-    assert not any("never registered" in w for w in status.warnings)
 
 
-def test_second_extension_cannot_take_first_ones_name(make_ext, new_host) -> None:
-    make_ext("a-ext", tools=[tool_decl("shared_tool")], code=ECHO_BODY.format(tool="shared_tool"))
-    make_ext("b-ext", tools=[tool_decl("shared_tool")], code=ECHO_BODY.format(tool="shared_tool"))
-    host = new_host()
-    a, b = host.load_all()
-    assert a.tools == ("shared_tool",)
-    assert b.state == "loaded" and b.tools == ()
-    assert host.tools["shared_tool"].extension == "a-ext"
+def test_stray_importable_refused(make_ext, make_host) -> None:
+    make_ext(files={"python/evil.py": ""})
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "evil.py" in status.error
+
+
+def test_disabled_is_not_imported(make_ext, make_host) -> None:
+    make_ext(code="raise RuntimeError('must not run')\n")
+    (status,) = make_host(is_disabled=lambda n: True).load_all()
+    assert status.state == "disabled"
+
+
+def test_requires_python_checked(make_ext, make_host) -> None:
+    make_ext(requires={"python": ["nonexistent-pkg-xyz>=1"]})
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "nonexistent-pkg-xyz" in status.error
+
+
+# -- ctx ----------------------------------------------------------------------------
+
+
+def test_ctx_members(make_ext, make_host, data_root: Path) -> None:
+    make_ext(
+        code=_TRACE
+        + """
+def build_services(ctx):
+    EVENTS.append((ctx.name, ctx.extension_root.name, ctx.data_root, ctx.host_name,
+                   dict(ctx.config), ctx.proxy_url(), ctx.ssl_verify))
+""",
+        files={"config.toml": "[a]\nb = 1\n"},
+    )
+    make_host().load_all()
+    (row,) = _events()
+    assert row[:4] == ("demo-ext", "demo-ext", data_root, HOST_NAME)
+    assert row[4]["a"]["b"] == 1 and row[5] is None and row[6] is True
+
+
+def test_unsupported_mb_member(make_ext, make_host) -> None:
+    make_ext(
+        code=_TRACE
+        + """
+def build_services(ctx):
+    EVENTS.append(getattr(ctx, "database", "absent"))
+    try:
+        ctx.register_mode
+    except Exception as e:
+        EVENTS.append(str(e))
+"""
+    )
+    make_host().load_all()
+    absent, message = _events()
+    assert absent == "absent" and "appbuilder 不支持" in message
+    assert issubclass(UnsupportedMemberError, AttributeError)
 
 
 @pytest.mark.parametrize(
-    ("call", "match"),
+    ("where", "call", "ok"),
     [
-        ('ctx.register_tool("demo_secret", lambda c: 1, description="d")', "not declared"),
-        ('ctx.register_tool("demo_ok", 42, description="d")', "not callable"),
-        ('ctx.register_tool("demo_ok", lambda c: 1, description="")', "description"),
+        ("build_services(ctx)", "ctx.register_chat_tool('demo_echo', _echo)", False),
+        ("wire_into_chat(ctx, s)", "ctx.register_chat_tool('demo_echo', _echo)", True),
         (
-            'ctx.register_tool("demo_ok", lambda c: 1, description="d",'
-            ' parameters={"type": "array"})',
-            "parameters",
+            "build_services(ctx)",
+            "ctx.register_router(lambda s, c: None, prefix='/api/ext/demo-ext')",
+            True,
         ),
         (
-            'ctx.register_tool("demo_ok", lambda c: 1, description="d")\n    '
-            'ctx.register_tool("demo_ok", lambda c: 1, description="d")',
-            "registered twice",
+            "wire_into_chat(ctx, s)",
+            "ctx.register_router(lambda s, c: None, prefix='/api/ext/demo-ext')",
+            True,
         ),
+        ("build_services(ctx)", "ctx.report_availability(True)", False),
+        ("wire_into_chat(ctx, s)", "ctx.report_availability(True)", True),
     ],
 )
-def test_misuse_fails_the_whole_extension(
-    make_ext, new_host, sink: FakeSink, call: str, match: str
-) -> None:
-    make_ext("demo-ext", tools=[tool_decl("demo_ok")], code=f"def activate(ctx):\n    {call}\n")
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert match in status.error
-    assert "demo_ok" not in sink.handlers
-
-
-def test_unserialisable_parameters_fail(make_ext, new_host) -> None:
-    code = """
-    def activate(ctx):
-        ctx.register_tool("demo_ok", lambda c: 1, description="d",
-                          parameters={"type": "object", "enum": {1, 2}})
-    """
-    make_ext("demo-ext", tools=[tool_decl("demo_ok")], code=code)
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert "not JSON-serialisable" in status.error
-
-
-def test_system_exit_in_activate_is_contained(make_ext, new_host) -> None:
-    make_ext("bad-ext", code="import sys\ndef activate(ctx):\n    sys.exit(3)\n")
-    make_ext("good-ext", tools=[tool_decl("good_tool")], code=ECHO_BODY.format(tool="good_tool"))
-    bad, good = new_host().load_all()
-    assert bad.state == "failed" and "SystemExit" in bad.error
-    assert good.state == "loaded"
-
-
-async def test_sync_handler_runs_off_the_event_loop(make_ext, new_host, sink: FakeSink) -> None:
-    code = """
-    import threading
-
-    def activate(ctx):
-        ctx.register_tool("demo_sync", lambda c: threading.current_thread().name, description="d")
-        async def _a(c):
-            return threading.current_thread().name
-        ctx.register_tool("demo_async", _a, description="d")
-    """
-    make_ext("demo-ext", tools=[tool_decl("demo_sync"), tool_decl("demo_async")], code=code)
-    new_host().load_all()
-    loop_thread = threading.current_thread().name
-    assert await sink.handlers["demo_sync"](_req()) != loop_thread
-    assert await sink.handlers["demo_async"](_req()) == loop_thread
-
-
-def test_declared_but_never_registered_warns(make_ext, new_host) -> None:
-    make_ext("demo-ext", tools=[tool_decl("demo_ok")], code="def activate(ctx):\n    pass\n")
-    (status,) = new_host().load_all()
-    assert status.state == "loaded"
-    assert any("declared but was never registered" in w for w in status.warnings)
-
-
-def test_registration_after_activate_rejected(make_ext, new_host) -> None:
-    code = """
-    SAVED = {}
-
-    def activate(ctx):
-        SAVED["ctx"] = ctx
-    """
-    make_ext("demo-ext", tools=[tool_decl("demo_ok")], code=code)
-    new_host().load_all()
-    ctx = sys.modules[MOD].SAVED["ctx"]
-    with pytest.raises(ExtensionError, match="only allowed while activate"):
-        ctx.register_tool("demo_ok", lambda c: "late", description="d")
-
-
-def test_tools_of_group(make_ext, new_host) -> None:
-    code = """
-    def activate(ctx):
-        for n in ("demo_r", "demo_c", "demo_n"):
-            ctx.register_tool(n, lambda c: "x", description="d")
-    """
-    tools = [tool_decl("demo_r"), tool_decl("demo_c", "command"), tool_decl("demo_n", None)]
-    make_ext("demo-ext", tools=tools, code=code)
-    host = new_host()
-    host.load_all()
-    assert host.tools_of_group("read") == frozenset({"demo_r"})
-    assert host.tools_of_group("command") == frozenset({"demo_c"})
-    assert host.tools_of_group("edit") == frozenset()
-
-
-# -- loading / failure ----------------------------------------------------------
-
-
-def test_failure_runs_on_unload_and_unimports(make_ext, new_host, sink: FakeSink, tmp_path) -> None:
-    marker = tmp_path / "unloaded.txt"
-    code = f"""
-    from pathlib import Path
-
-    def activate(ctx):
-        ctx.on_unload(lambda: Path({str(marker)!r}).write_text("first"))
-        ctx.on_unload(lambda: Path({str(marker)!r}).write_text("second"))
-        ctx.register_tool("demo_ok", lambda c: "ok", description="d")
-        raise RuntimeError("boom")
-    """
-    make_ext("demo-ext", tools=[tool_decl("demo_ok")], code=code)
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert status.error == "RuntimeError: boom"
-    assert "demo_ok" not in sink.handlers
-    assert marker.read_text() == "first"  # newest first, so the earliest writes last
-    assert MOD not in sys.modules
-
-
-def test_failure_only_forgets_own_modules(make_ext, new_host) -> None:
-    sys.modules.pop("_demo_unrelated_mod", None)
-    code = """
-    import sys, types
-    sys.modules["_demo_unrelated_mod"] = types.ModuleType("_demo_unrelated_mod")
-    from . import helper
-
-    def activate(ctx):
-        raise RuntimeError("boom")
-    """
-    ext = make_ext(
-        "demo-ext",
-        manifest_data={
-            "manifest_version": 1,
-            "name": "demo-ext",
-            "version": "1",
-            "description": "d",
-            "entry": "pkg",
-        },
+def test_phase_rules(make_ext, make_host, where: str, call: str, ok: bool) -> None:
+    make_ext(
+        code=f"""
+async def _echo(request):
+    return 1
+def {where}:
+    {call}
+""",
+        contributes={"tools": [tool_decl("demo_echo")]},
     )
-    (ext / "pkg").mkdir()
-    (ext / "pkg" / "__init__.py").write_text(textwrap.dedent(code), encoding="utf-8")
-    (ext / "pkg" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    (status,) = make_host().load_all()
+    if ok:
+        assert "ExtensionPhaseError" not in status.error
+    else:
+        assert status.state == "failed" and "ExtensionPhaseError" in status.error
+
+
+def test_phase_error_names_method_and_phases() -> None:
+    err = ExtensionPhaseError(
+        "register_chat_tool", ExtensionPhase.BUILD, frozenset({ExtensionPhase.WIRE})
+    )
+    assert "register_chat_tool" in str(err) and "'build'" in str(err) and "wire" in str(err)
+
+
+def test_router_late_registration_is_refused(make_ext, make_host) -> None:
+    make_ext(
+        code=_TRACE
+        + """
+def on_startup(ctx, *, is_primary):
     try:
-        (status,) = new_host().load_all()
-        assert status.state == "failed"
-        assert "_demo_unrelated_mod" in sys.modules
-        assert MOD not in sys.modules
-        assert MOD + ".helper" not in sys.modules
-    finally:
-        sys.modules.pop("_demo_unrelated_mod", None)
-
-
-def test_package_entry_with_relative_import(make_ext, new_host, sink: FakeSink) -> None:
-    ext = make_ext(
-        "demo-ext",
-        manifest_data={
-            "manifest_version": 1,
-            "name": "demo-ext",
-            "version": "1",
-            "description": "d",
-            "entry": "pkg",
-            "tools": [tool_decl("demo_echo")],
-        },
+        ctx.register_router(lambda s, c: None, prefix="/api/ext/demo-ext")
+    except Exception as e:
+        EVENTS.append(type(e).__name__)
+"""
     )
-    (ext / "pkg").mkdir()
-    (ext / "pkg" / "__init__.py").write_text("from .impl import activate\n", encoding="utf-8")
-    (ext / "pkg" / "impl.py").write_text(ECHO_BODY.format(tool="demo_echo"), encoding="utf-8")
-    (status,) = new_host().load_all()
-    assert status.state == "loaded", status.error
+    host = make_host()
+    host.load_all()
+    host.start(None)
+    assert _events() == ["ExtensionPhaseError"]
+
+
+@pytest.mark.parametrize(
+    "prefix", ["/api/other", "/api/ext/other", "/api/ext/demo-ext/", "/api/ext/demo-ext/../x"]
+)
+def test_router_prefix_confined(make_ext, make_host, prefix: str) -> None:
+    make_ext(
+        code=f"def build_services(ctx):\n    ctx.register_router(lambda s, c: None, prefix={prefix!r})\n"
+    )
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "prefix" in status.error
+
+
+def test_secret_store_is_scoped(make_ext, make_host) -> None:
+    store: dict[tuple[str, str], str] = {}
+
+    class Store:
+        def get(self, s: str, k: str) -> str:
+            return store[(s, k)]
+
+        def set(self, s: str, k: str, v: str) -> None:
+            store[(s, k)] = v
+
+        def delete(self, s: str, k: str) -> None:
+            store.pop((s, k))
+
+        def list_keys(self, s: str) -> list[str]:
+            return [k for (sv, k) in store if sv == s]
+
+        def exists(self, s: str, k: str) -> bool:
+            return (s, k) in store
+
+    make_ext(
+        code=_TRACE
+        + """
+def build_services(ctx):
+    s = ctx.secret_store()
+    s.set("token", "abc")
+    EVENTS.append((s.exists("token"), s.get("token"), s.list_keys()))
+    try:
+        s.set("../x", "v")
+    except Exception as e:
+        EVENTS.append(type(e).__name__)
+"""
+    )
+    make_host(secret_store=Store()).load_all()
+    assert _events() == [(True, "abc", ["token"]), "ExtensionError"]
+    assert store == {("ext.demo-ext", "token"): "abc"}
+
+
+# -- tools ------------------------------------------------------------------------
+
+
+def test_tool_registered_and_callable(make_ext, make_host, sink) -> None:
+    make_ext(
+        code=echo_code("demo_echo"), contributes={"tools": [tool_decl("demo_echo", "command")]}
+    )
+    host = make_host()
+    (status,) = host.load_all()
     assert status.tools == ("demo_echo",)
+    assert asyncio.run(sink.handlers["demo_echo"](_req(text="hi"))) == "echo:hi"
+    assert sink.schemas["demo_echo"]["function"]["name"] == "demo_echo"
+    assert host.tools_of_group("command") == {"demo_echo"}
+    host.unload("demo-ext")
+    assert "demo_echo" not in sink.handlers
 
 
 @pytest.mark.parametrize(
     ("code", "match"),
     [
-        ("import does_not_exist_xyz\n", "ModuleNotFoundError"),
-        ("X = 1\n", "defines no activate"),
-        ("async def activate(ctx):\n    pass\n", "non-async"),
+        ("def wire_into_chat(ctx, s):\n    return ()\n", "never registered"),
+        ("def wire_into_chat(ctx, s):\n    pass\n", "must return the names"),
+        (
+            "def h(r): pass\ndef wire_into_chat(ctx, s):\n    ctx.register_chat_tool('demo_echo', h)\n",
+            "async",
+        ),
+        (
+            "async def h(r): pass\ndef wire_into_chat(ctx, s):\n    ctx.register_chat_tool('other_tool', h)\n",
+            "not declared",
+        ),
+        (
+            "async def h(r): pass\ndef wire_into_chat(ctx, s):\n"
+            "    ctx.register_chat_tool('demo_echo', h, schema={'type': 'function', 'function': {'name': 'x'}})\n",
+            "schema.function.name",
+        ),
     ],
 )
-def test_bad_entry_reported(make_ext, new_host, code: str, match: str) -> None:
-    make_ext("demo-ext", code=code)
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert match in status.error
+def test_tool_contract(make_ext, make_host, code: str, match: str) -> None:
+    make_ext(code=code, contributes={"tools": [tool_decl("demo_echo")]})
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and match in status.error
 
 
-def test_missing_entry_file_reported(make_ext, new_host) -> None:
-    make_ext("demo-ext", entry="main.py")  # main.py never written
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert "not found" in status.error
+def test_tool_name_clash(make_ext, make_host) -> None:
+    from .conftest import FakeSink
+
+    make_ext(code=echo_code("demo_echo"), contributes={"tools": [tool_decl("demo_echo")]})
+    (status,) = make_host(sink=FakeSink(frozenset({"demo_echo"}))).load_all()
+    assert status.state == "failed" and "already used" in status.error
 
 
-def _link(link: Path, target: Path) -> bool:
-    try:
-        if link.suffix:
-            link.symlink_to(target)
-        elif sys.platform == "win32":
-            import _winapi  # noqa: PLC0415 - Windows only
-
-            _winapi.CreateJunction(str(target), str(link))
-        else:
-            link.symlink_to(target, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        return False
-    return True
+# -- availability ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", ["file", "package"])
-def test_entry_resolving_outside_is_refused(make_ext, new_host, tmp_path: Path, kind: str) -> None:
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "evil.py").write_text("def activate(ctx):\n    pass\n", encoding="utf-8")
-    if kind == "file":
-        ext = make_ext("demo-ext", entry="main.py")
-        linked = _link(ext / "main.py", outside / "evil.py")
-    else:
-        ext = make_ext("demo-ext", entry="pkg")
-        linked = _link(ext / "pkg", outside)
-        (outside / "__init__.py").write_text("def activate(ctx):\n    pass\n", encoding="utf-8")
-    if not linked:
-        pytest.skip("links not supported here")
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert "resolves outside the extension" in status.error
+def test_report_availability(make_ext, make_host) -> None:
+    make_ext(code="def wire_into_chat(ctx, s):\n    ctx.report_availability(False, 'no device')\n    return ()\n")
+    host = make_host()
+    (status,) = host.load_all()
+    assert status.state == "loaded" and not status.available
+    assert status.unavailable_detail == "no device" and not host.is_available("demo-ext")
 
 
-def test_bad_manifest_does_not_block_others(make_ext, new_host) -> None:
-    make_ext("bad-ext", manifest_data={"name": "bad-ext"})
-    make_ext("good-ext", tools=[tool_decl("good_tool")], code=ECHO_BODY.format(tool="good_tool"))
-    bad, good = new_host().load_all()
-    assert bad.state == "failed" and "missing required field" in bad.error
-    assert good.state == "loaded" and good.tools == ("good_tool",)
+# -- routers ----------------------------------------------------------------------
 
 
-def test_unknown_ctx_attribute_fails(make_ext, new_host) -> None:
-    make_ext("demo-ext", code="def activate(ctx):\n    ctx.register_router(None)\n")
-    (status,) = new_host().load_all()
-    assert status.state == "failed"
-    assert "register_router" in status.error
+class _Routes:
+    def __init__(self) -> None:
+        self.mounted: dict[str, list[tuple[Any, str]]] = {}
+        self.unmounted: list[str] = []
+
+    def mount(self, extension: str, routers: Any) -> None:
+        self.mounted[extension] = list(routers)
+
+    def unmount(self, extension: str, *, drain_timeout: float) -> None:
+        self.unmounted.append(extension)
+        self.mounted.pop(extension, None)
 
 
-def test_manifest_only_extension_loads(make_ext, new_host) -> None:
-    make_ext("docs-only")
-    (status,) = new_host().load_all()
-    assert status.state == "loaded"
-    assert status.tools == ()
-
-
-def test_unload_all_runs_callbacks_unregisters_and_forgets(
-    make_ext, new_host, sink: FakeSink, tmp_path
-) -> None:
-    marker = tmp_path / "bye.txt"
-    bye = f"__import__('pathlib').Path({str(marker)!r}).write_text('bye')"
-    code = ECHO_BODY.format(tool="demo_echo") + f"    ctx.on_unload(lambda: {bye})\n"
-    make_ext("demo-ext", tools=[tool_decl("demo_echo")], code=code)
-    host = new_host()
-    host.load_all()
-    assert MOD in sys.modules
-    seen: list[bool] = []
-    real_unregister = sink.unregister
-
-    def _unregister(name: str) -> None:
-        seen.append(marker.exists())  # callbacks must not have run yet
-        real_unregister(name)
-
-    sink.unregister = _unregister  # type: ignore[method-assign]
-    host.unload_all()
-    assert seen == [False]  # tools unregistered BEFORE on_unload ran
-    assert marker.read_text() == "bye"
-    assert "demo_echo" not in sink.handlers
-    assert MOD not in sys.modules
-    assert host.statuses == ()
-    assert {"read", "exec"} <= sink.tool_names()
-
-
-def test_discover_skips_private_and_files(tmp_path) -> None:
-    for name in ("b-ext", "a-ext", "_template", ".git", "__pycache__"):
-        (tmp_path / name).mkdir()
-    (tmp_path / "README.md").write_text("x", encoding="utf-8")
-    assert [p.name for p in discover_extension_dirs(tmp_path)] == ["a-ext", "b-ext"]
-    assert discover_extension_dirs(tmp_path / "missing") == []
-
-
-# -- context API ----------------------------------------------------------------
-
-
-def _ctx_of(make_ext, new_host, **host_kwargs):
-    code = "SAVED = {}\ndef activate(ctx):\n    SAVED['ctx'] = ctx\n"
-    ext = make_ext("demo-ext", code=code)
-    (status,) = new_host(**host_kwargs).load_all()
-    assert status.state == "loaded", status.error
-    return ext, sys.modules[MOD].SAVED["ctx"]
-
-
-def test_identity_and_data_dir(make_ext, new_host, tmp_path: Path) -> None:
-    ext, ctx = _ctx_of(make_ext, new_host)
-    assert (ctx.name, ctx.version, ctx.root) == ("demo-ext", "1.0.0", ext)
-    expected = tmp_path / "data" / "extensions-data" / "demo-ext"
-    assert not expected.exists()
-    assert ctx.data_dir == expected and expected.is_dir()
-    assert ctx.logger.name == "qai.user_extension.demo-ext"
-
-
-def test_config_toml_read_only(make_ext, new_host) -> None:
-    ext, ctx = _ctx_of(make_ext, new_host)
-    (ext / "config.toml").write_text(
-        'endpoint = "https://x"\n[limits]\nmax = 3\n', encoding="utf-8"
+def test_routers_mounted_with_services(make_ext, make_host) -> None:
+    make_ext(
+        code="""
+def build_services(ctx):
+    ctx.register_router(lambda services, ctx: ("router", services), prefix="/api/ext/demo-ext")
+    return 7
+"""
     )
-    assert ctx.config["endpoint"] == "https://x"
-    assert ctx.config["limits"]["max"] == 3
-    with pytest.raises(TypeError):
-        ctx.config["limits"]["max"] = 4  # type: ignore[index]
+    host = make_host()
+    host.load_all()
+    routes = _Routes()
+    host.bind_router_host(routes)
+    assert routes.mounted == {"demo-ext": [(("router", 7), "/api/ext/demo-ext")]}
+    assert host.status("demo-ext").routes == ("/api/ext/demo-ext",)
+    host.reload("demo-ext")
+    assert routes.unmounted == ["demo-ext"] and "demo-ext" in routes.mounted
 
 
-def test_config_absent_and_invalid(make_ext, new_host) -> None:
-    _ext, ctx = _ctx_of(make_ext, new_host)
-    assert dict(ctx.config) == {}
-    make_ext("bad-cfg", code="def activate(ctx):\n    ctx.config\n")
-    (make_ext.root / "bad-cfg" / "config.toml").write_text("= nope", encoding="utf-8")
-    statuses = {s.name: s for s in new_host().load_all()}
-    assert statuses["bad-cfg"].state == "failed"
-    assert "config.toml is invalid" in statuses["bad-cfg"].error
-
-
-def test_secrets_are_namespaced(make_ext, new_host) -> None:
-    store = FakeSecretStore()
-    store.set("other", "token", "not-yours")
-    _ext, ctx = _ctx_of(make_ext, new_host, secret_store=store)
-    assert ctx.secrets.get("token") is None
-    ctx.secrets.set("token", "abc")
-    assert store.data[("ext.demo-ext", "token")] == "abc"
-    assert ctx.secrets.get("token") == "abc"
-    assert ctx.secrets.keys() == ["token"]
-    ctx.secrets.delete("token")
-    ctx.secrets.delete("token")  # absent: no error
-    assert ctx.secrets.keys() == []
-
-
-@pytest.mark.parametrize("key", ["../x", "a/b", "a\\b", "", ".."])
-def test_secret_keys_cannot_escape(make_ext, new_host, key: str) -> None:
-    _ext, ctx = _ctx_of(make_ext, new_host, secret_store=FakeSecretStore())
-    with pytest.raises(ExtensionError, match="not allowed"):
-        ctx.secrets.set(key, "v")
-
-
-def test_secrets_without_store(make_ext, new_host) -> None:
-    _ext, ctx = _ctx_of(make_ext, new_host)
-    with pytest.raises(ExtensionError, match="no secret store"):
-        ctx.secrets.get("token")
-
-
-def test_proxy_and_ssl_are_live(make_ext, new_host) -> None:
-    state = {"proxy": None, "ssl": True}
-    _ext, ctx = _ctx_of(
-        make_ext, new_host, proxy_url=lambda: state["proxy"], ssl_verify=lambda: state["ssl"]
+def test_router_factory_failure_fails_extension(make_ext, make_host) -> None:
+    make_ext(
+        code="def build_services(ctx):\n    ctx.register_router(lambda s, c: 1 / 0, prefix='/api/ext/demo-ext')\n"
     )
-    assert ctx.proxy_url() is None and ctx.ssl_verify is True
-    state.update(proxy="http://p:1", ssl=False)
-    assert ctx.proxy_url() == "http://p:1" and ctx.ssl_verify is False
-
-
-def test_proxy_and_ssl_defaults(make_ext, new_host) -> None:
-    _ext, ctx = _ctx_of(make_ext, new_host)
-    assert ctx.proxy_url() is None
-    assert ctx.ssl_verify is True
-
-
-# -- ctx.logger prefix -----------------------------------------------------------
-
-
-def _log_texts(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.name.startswith("qai.user_extension.")]
-
-
-def test_logger_prefixes_message_with_extension_name(make_ext, new_host, caplog) -> None:
-    _ext, ctx = _ctx_of(make_ext, new_host)
-    with caplog.at_level(logging.DEBUG, logger="qai.user_extension.demo-ext"):
-        ctx.logger.warning("hello %s %d", "world", 3)
-        ctx.logger.error("boom")
-    assert _log_texts(caplog) == ["[demo-ext] hello world 3", "[demo-ext] boom"]
-
-
-def test_logger_prefix_is_idempotent(make_ext, new_host, caplog) -> None:
-    _ext, ctx = _ctx_of(make_ext, new_host)
-    with caplog.at_level(logging.INFO, logger="qai.user_extension.demo-ext"):
-        ctx.logger.info("[demo-ext] already tagged")
-    assert _log_texts(caplog) == ["[demo-ext] already tagged"]
-
-
-def test_logger_prefix_does_not_stack_after_reload_and_is_removed_on_unload(
-    make_ext, new_host, caplog
-) -> None:
-    make_ext("demo-ext", code="def activate(ctx):\n    pass\n")
-    host = new_host()
+    host = make_host()
     host.load_all()
+    host.bind_router_host(_Routes())
+    status = host.status("demo-ext")
+    assert status is not None and status.state == "failed" and "ZeroDivisionError" in status.error
+
+
+# -- conversation close -------------------------------------------------------------------
+
+
+def test_conversation_close(make_ext, make_host) -> None:
+    make_ext(
+        code=_TRACE
+        + """
+async def on_conversation_close(ctx, conversation_id, *, reason):
+    EVENTS.append((conversation_id, reason))
+"""
+    )
+    host = make_host()
     host.load_all()
-    log = logging.getLogger("qai.user_extension.demo-ext")
-    count = lambda: sum(type(f).__name__ == "_PrefixFilter" for f in log.filters)  # noqa: E731
-    assert count() == 1
+    asyncio.run(host.close_conversation("c1"))  # not started yet: skipped
+    host.start(None)
+    asyncio.run(host.close_conversation("c2"))
+    assert _events() == [("c2", "deleted")]
+
+
+# -- skills / prompts / UI ---------------------------------------------------------------
+
+
+def test_skills_editions_and_default_mode(make_ext, make_host) -> None:
+    make_ext(
+        code=None,
+        skills=[
+            {"dir": "skills/one", "editions": ["internal"], "default_mode": "local"},
+            {"dir": "skills/two", "editions": ["external"]},
+        ],
+        files={
+            "skills/one/SKILL.md": "---\nname: one\ndescription: d\n---\n",
+            "skills/two/SKILL.md": "---\nname: two\ndescription: d\n---\n",
+        },
+    )
+    host = make_host(edition="internal")
+    (status,) = host.load_all()
+    assert status.skills == ("one",)
+    (root,) = host.skill_roots()
+    assert [p.name for p in root.excluded] == ["two"]
+    assert host.skill_default_modes() == {"one": "local"}
+
+
+def test_prompts(make_ext, make_host) -> None:
+    make_ext(
+        code=None,
+        x_appbuilder={
+            "prompts": [{"when": "always", "text": "A"}, {"when": "active", "file": "p.md"}]
+        },
+        files={"p.md": "B\n"},
+    )
+    host = make_host()
+    (status,) = host.load_all()
+    assert status.prompts == {"always": 1, "active": 1}
+    assert [f.text for f in host.prompt_fragments("always")] == ["A"]
+    assert [
+        f.text for f in host.prompt_fragments("active", extensions=frozenset({"demo-ext"}))
+    ] == ["B"]
+
+
+def test_commands_and_ui_entries(make_ext, make_host) -> None:
+    make_ext(
+        code="""
+def wire_into_chat(ctx, services):
+    ctx.register_action("hello", lambda call: "hi " + call.arg)
+    return ()
+""",
+        display_name={"en": "Demo"},
+        frontend="frontend/index.js",
+        files={"frontend/index.js": "export function activate(api) {}\n"},
+        x_appbuilder={
+            "ui": {
+                "actions": [
+                    {"id": "hello", "label": {"en": "Hello"}},
+                    {"id": "unhandled", "label": {"en": "X"}},
+                ],
+                "commands": [
+                    {"name": "hi", "action": "hello", "description": {"en": "Hi"}},
+                    {"name": "nothing", "action": "unhandled", "description": {"en": "X"}},
+                ],
+            }
+        },
+    )
+    host = make_host()
+    (status,) = host.load_all()
+    assert any("unhandled" in w for w in status.warnings)
+    (entry,) = host.ui_entries()
+    assert entry["label"] == "Demo" and "actions" not in entry
+    assert [c["name"] for c in entry["commands"]] == ["hi"]
+    assert entry["module"].startswith("/api/ext/demo-ext/_ui/index.js?v=1.0.0-")
+    from qai.platform.user_extensions import run_action
+
+    decl, handler = host.action_handler("demo-ext", "hello")
+    result = asyncio.run(run_action(decl, handler, arg=" bob "))
+    assert result.message == "hi bob"
+
+
+def test_a_composer_button_in_the_manifest_is_refused(make_ext, make_host) -> None:
+    make_ext(x_appbuilder={"ui": {"actions": [{"id": "go", "label": {"en": "Go"}}]}})
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "api.modes.register" in status.error
+
+
+def test_register_action_needs_declaration(make_ext, make_host) -> None:
+    make_ext(code="def wire_into_chat(ctx, s):\n    ctx.register_action('nope', lambda c: None)\n")
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "not declared" in status.error
+
+
+# -- MCP ----------------------------------------------------------------------------------
+
+
+def test_static_mcp_with_settings_placeholder(make_ext, make_host) -> None:
+    make_ext(
+        code=None,
+        contributes={
+            "settings_schema": {
+                "fields": [{"key": "port", "type": "string", "label": {"en": "P"}, "default": "9"}]
+            }
+        },
+        x_appbuilder={
+            "mcp_servers": [
+                {"name": "srv", "command": "${python}", "args": ["-p", "${setting:port}"]}
+            ]
+        },
+    )
+    host = make_host()
+    (status,) = host.load_all()
+    assert status.mcp_servers == ("demo-ext-srv",)
+    (server,) = host.mcp_servers()
+    assert server.command == sys.executable and server.args == ("-p", "9")
+
+
+def test_dynamic_mcp(make_ext, make_host) -> None:
+    make_ext(
+        code="""
+def on_startup(ctx, *, is_primary):
+    ctx.set_mcp_servers([{"name": "dyn", "command": "x", "secret_env": ["K"], "env": {"K": "v"}}])
+""",
+        x_appbuilder={"dynamic_mcp_servers": True},
+    )
+    host = make_host()
+    host.load_all()
+    assert host.mcp_servers() == ()
+    host.start(None)
+    (server,) = host.mcp_servers()
+    assert server.name == "demo-ext-dyn" and server.secret_env_keys == ("K",)
     host.unload("demo-ext")
-    assert count() == 0
-    with caplog.at_level(logging.INFO, logger="qai.user_extension.demo-ext"):
-        log.info("after unload")
-    assert _log_texts(caplog) == ["after unload"]
+    assert host.mcp_servers() == ()
 
 
-def test_logger_prefix_is_per_extension(make_ext, new_host, caplog) -> None:
-    code = "SAVED = {}\ndef activate(ctx):\n    SAVED['ctx'] = ctx\n"
-    make_ext("demo-ext", code=code)
-    make_ext("other-ext", code=code)
-    host = new_host()
-    assert {s.state for s in host.load_all()} == {"loaded"}
-    with caplog.at_level(logging.INFO):
-        logging.getLogger("qai.user_extension.demo-ext").info("a")
-        logging.getLogger("qai.user_extension.other-ext").info("b")
-        logging.getLogger("qai.something.else").info("c")
-    assert _log_texts(caplog) == ["[demo-ext] a", "[other-ext] b"]
+def test_dynamic_mcp_needs_flag(make_ext, make_host) -> None:
+    make_ext(code="def build_services(ctx):\n    ctx.set_mcp_servers([])\n")
+    (status,) = make_host().load_all()
+    assert status.state == "failed" and "dynamic_mcp_servers" in status.error
+
+
+# -- reload / remove ------------------------------------------------------------------------
+
+
+def test_reload_picks_up_new_code(make_ext, make_host, sink) -> None:
+    ext = make_ext(code=echo_code("demo_echo"), contributes={"tools": [tool_decl("demo_echo")]})
+    host = make_host()
+    host.load_all()
+    pkg = ext / "python" / "qai_ext_demo_ext" / "__init__.py"
+    pkg.write_text(pkg.read_text(encoding="utf-8").replace('"echo:"', '"v2:"'), encoding="utf-8")
+    host.reload("demo-ext")
+    assert asyncio.run(sink.handlers["demo_echo"](_req(text="x"))) == "v2:x"
+
+
+def test_remove_with_purge(make_ext, make_host, data_root: Path) -> None:
+    ext = make_ext(code=None)
+    host = make_host()
+    host.load_all()
+    data_dir = host.data_dir_of("demo-ext")
+    assert data_dir == data_root / "ext_data" / "demo-ext"
+    data_dir.mkdir(parents=True)
+    host.config_values.write("demo-ext", {"a": 1})
+    host.remove("demo-ext", purge_data=True)
+    assert not ext.exists() and not data_dir.exists()
+    assert host.config_values.read("demo-ext") == {}

@@ -156,8 +156,8 @@ describe("ExtensionsPanel", () => {
 
   it("settings: an untouched stored secret is not resent", async () => {
     m.getExtensionSettings.mockResolvedValue([
-      { key: "endpoint", type: "text", label: "Endpoint", description: "", required: false, value: "https://a", default: null },
-      { key: "token", type: "secret", label: "Token", description: "", required: true, is_set: true },
+      { key: "endpoint", type: "string", label: "Endpoint", required: false, value: "https://a", default: null },
+      { key: "token", type: "secret", label: "Token", required: true, is_set: true },
     ]);
     m.saveExtensionSettings.mockResolvedValue([]);
     const w = mountPanel();
@@ -175,8 +175,8 @@ describe("ExtensionsPanel", () => {
 
   it("settings: a `reveal` secret shows as plain text; Clear sits beside a hidden one", async () => {
     m.getExtensionSettings.mockResolvedValue([
-      { key: "user", type: "secret", label: "User", description: "", required: false, is_set: true, reveal: true, value: "svc-account" },
-      { key: "pass", type: "secret", label: "Pass", description: "", required: false, is_set: true },
+      { key: "user", type: "secret", label: "User", required: false, is_set: true, reveal: true, value: "svc-account" },
+      { key: "pass", type: "secret", label: "Pass", required: false, is_set: true },
     ]);
     m.saveExtensionSettings.mockResolvedValue([]);
     const w = mountPanel();
@@ -205,8 +205,8 @@ describe("extension settings card: language and Clear", () => {
   it("shows the per-language label / hint, and Clear empties the box and says so", async () => {
     m.getExtensionSettings.mockResolvedValue([
       {
-        key: "pass", type: "secret", label: "Password", description: "Stored encrypted", required: false, is_set: true,
-        labels: { en: "Password", "zh-CN": "密码" }, descriptions: { en: "Stored encrypted", "zh-CN": "加密保存" },
+        key: "pass", type: "secret", label: "Password", required: false, is_set: true,
+        labels: { en: "Password", "zh-CN": "密码" },
       },
     ]);
     m.saveExtensionSettings.mockResolvedValue([]);
@@ -234,13 +234,13 @@ describe("extension settings card: language and Clear", () => {
 });
 
 describe("extension settings card: Chinese UI", () => {
-  it("shows the zh-CN label and hint, and falls back to the plain text for a field without them", async () => {
+  it("shows the label in the UI language, and the plain text when there is none", async () => {
     m.getExtensionSettings.mockResolvedValue([
       {
-        key: "pass", type: "secret", label: "Password", description: "Stored encrypted", required: false, is_set: true,
-        labels: { en: "Password", "zh-CN": "密码" }, descriptions: { en: "Stored encrypted", "zh-CN": "加密保存" },
+        key: "pass", type: "secret", label: "Password", required: false, is_set: true,
+        labels: { en: "Password", "zh-CN": "密码" },
       },
-      { key: "plain", type: "text", label: "Plain label", description: "Plain hint", required: false, value: "", default: null },
+      { key: "plain", type: "string", label: "Plain label", required: false, value: "", default: null },
     ]);
     const w = mountPanel("zh-CN");
     await flushPromises();
@@ -248,10 +248,7 @@ describe("extension settings card: Chinese UI", () => {
     await flushPromises();
     const text = (document.querySelector('[data-testid="ext-settings-dialog"]') as HTMLElement).textContent ?? "";
     expect(text).toContain("密码");
-    expect(text).toContain("加密保存");
-    expect(text).not.toContain("Stored encrypted");
     expect(text).toContain("Plain label");
-    expect(text).toContain("Plain hint");
   });
 });
 
