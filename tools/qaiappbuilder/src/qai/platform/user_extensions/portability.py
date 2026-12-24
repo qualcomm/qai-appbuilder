@@ -6,8 +6,7 @@
 """The package rules ModelBuilder (MB) applies on import, checked here too.
 
 Applied when a user INSTALLS a package (not on every load: appbuilder itself reads
-``<extension>/config.toml`` of an installed extension), and by
-``docs/extension-compat/check_extension.py``. Stdlib only.
+``<extension>/config.toml`` of an installed extension). Stdlib only.
 
 * :func:`portability_errors` -- MB would refuse the package.
 * :func:`portability_warnings` -- MB installs it but the user cannot reach it.

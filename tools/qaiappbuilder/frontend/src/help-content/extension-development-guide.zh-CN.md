@@ -1,6 +1,6 @@
 # AppBuilder 扩展开发指南
 
-本文教你写一个 AppBuilder 扩展。扩展格式与 ModelBuilder（下文简称 MB）相同，同一个 zip 两边都能装。
+本文教你写一个 AppBuilder 扩展。
 
 > **适用版本**：AppBuilder 3.2.0 起，清单 `api_version: 2`。旧格式（`manifest_version: 1`、`activate(ctx)`）已经不能加载，迁移方法见 §11。
 
@@ -19,7 +19,7 @@
 | 工具栏和弹窗 | 输入框工具栏上的按钮，以及自己画的窗口 |
 | HTTP 接口 | 给自己的弹窗用，地址在 `/api/ext/<扩展名>/…` |
 | 设置项 | 账号、密钥、超时等 |
-| AppBuilder 专有功能 | 提示词、斜杠命令、MCP 服务器等，见 §8 |
+| 更多功能 | 提示词、斜杠命令、MCP 服务器等，见 §8 |
 
 这些都是可选的。只有技能和工具栏的扩展也可以。
 
@@ -63,17 +63,7 @@ demo-kit/
         "group": "read",
         "result_category": "query",
         "mutating": false,
-        "read_only_ok": true,
-        "advertise_modes": ["demo-kit"]
-      }
-    ],
-    "modes": [
-      {
-        "id": "demo-kit",
-        "toolbar_key": "demo_kit",
-        "display_name": { "en": "Demo Kit", "zh-CN": "示例工具" },
-        "skill": "demo-kit",
-        "toolbar": { "enabled_by_default": true, "order": 80 }
+        "read_only_ok": true
       }
     ]
   },
@@ -115,7 +105,7 @@ def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
 
 <!-- file: demo-kit/frontend/index.js -->
 ```js
-// Plain ES module. Only api members that exist on both hosts are used.
+// Plain ES module: no imports, the host's Vue via api.vue.
 const TEXT = {
   en: {
     "ext.demo_kit.mode": "Demo Kit",
@@ -128,8 +118,6 @@ const TEXT = {
     "ext.demo_kit.promptSample": "请用 demo_kit_count 工具统计这句话的词数：hello extension world",
   },
 };
-
-const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
 
 function makeToolbar(api) {
   const h = api.vue.h;
@@ -167,12 +155,9 @@ export function activate(api) {
     id: "demo-kit",
     toolbarKey: "demo_kit",
     labelKey: "ext.demo_kit.mode",
-    icon: { classic: ICON, terminal: ICON },
-    toolbar: { classic: Toolbar, terminal: Toolbar },
+    toolbar: { classic: Toolbar },
   });
 }
-
-export default { id: "demo-kit", activate };
 ```
 
 <!-- file: demo-kit/skills/demo-kit/SKILL.md -->
@@ -209,16 +194,15 @@ my-ext/
 ├── python/qai_ext_my_ext/         # 有 Python 代码时；python/ 下不能有别的模块
 │   └── __init__.py
 ├── frontend/index.js              # 可选，前端入口固定是这个路径
-├── skills/my-ext/SKILL.md         # 可选
-└── config.toml                    # 可选，只读默认值，读法 ctx.config
+└── skills/my-ext/SKILL.md         # 可选
 ```
 
 扩展名记为 `demo-kit`，下面这些位置必须一致：
 
 | 位置 | 值 |
 |---|---|
-| 目录名、清单 `name`、mode `id`、JS 默认导出的 `id` | `demo-kit` |
-| `toolbar_key`、前端 `toolbarKey` | `demo_kit` |
+| 目录名、清单 `name`、`api.modes.register` 的 `id` | `demo-kit` |
+| `toolbarKey` | `demo_kit` |
 | `python_package` 和 `python/` 下的目录 | `qai_ext_demo_kit` |
 | i18n 键前缀 | `ext.demo_kit.` |
 | 工具名 | 建议以 `demo_kit_` 开头，避免重名 |
@@ -241,9 +225,8 @@ my-ext/
 | `requires.python` | 否 | 第三方依赖列表。缺包时扩展加载失败，卡片上点 **安装依赖** |
 | `skills_dir`、`skills[]` | 否 | 技能目录和声明，见 §7 |
 | `contributes.tools[]` | 否 | 工具声明 |
-| `contributes.modes[]` | 否 | MB 靠它显示菜单入口 |
 | `contributes.settings_schema` | 否 | 设置项，见 §9 |
-| `x_appbuilder` | 否 | AppBuilder 专有功能，MB 忽略，见 §8 |
+| `x_appbuilder` | 否 | 提示词、菜单、斜杠命令、MCP 等，见 §8 |
 
 ### `contributes.tools[]`
 
@@ -254,7 +237,6 @@ my-ext/
 | `result_category` | 必填：`read` / `query` / `command` / `subagent` / `receipt` / `exempt` |
 | `mutating` | 不写视为 `true`。会改东西的工具如实填 |
 | `read_only_ok` | 只读预设下是否可用，默认 `false` |
-| `advertise_modes` | MB 上只在这些模式里提供给模型。建议填本扩展的 mode id |
 
 ---
 
@@ -285,19 +267,18 @@ ctx.register_chat_tool("demo_kit_count", handler, schema=SCHEMA)
 - 读写文件、访问网络等阻塞操作用 `await asyncio.to_thread(...)`。
 - 耗时和结果大小要自己限制，结果被截断时写明。
 
-### 5.3 `ctx` 常用成员（两边都有）
+### 5.3 `ctx` 常用成员
 
 | 成员 | 说明 |
 |---|---|
 | `ctx.name`、`ctx.extension_root` | 扩展名、扩展目录（只读使用） |
 | `ctx.data_root` | 应用数据根目录。自己的文件写到 `ctx.data_root / "ext_data" / ctx.name` |
-| `ctx.logger` | 日志。用 f-string 拼好再传，MB 不处理 `%s` 参数 |
-| `ctx.config` | `config.toml` 的内容，只读 |
+| `ctx.logger` | 日志 |
 | `ctx.secret_store()` | 密钥库：`get` / `set` / `delete` / `list_keys` / `exists`。`get` 缺键会抛错，先 `exists` |
 | `ctx.proxy_url()`、`ctx.ssl_verify` | 代理和 TLS 设置。代理地址可能带密码，不要写日志 |
 | `ctx.register_router(factory, prefix=...)` | 注册 HTTP 接口 |
 
-仅 AppBuilder 的成员要先判断 `getattr(ctx, "host_name", None) == "x_appbuilder"`：`host_settings()`、`register_action()`、`set_mcp_servers()`、`apply_mcp()`。
+另有 `ctx.host_settings()`（非密钥设置的当前值）、`ctx.register_action()`（见 §8）、`ctx.set_mcp_servers()` / `ctx.apply_mcp()`（运行时设置 MCP 服务器）。
 
 ### 5.4 HTTP 接口
 
@@ -324,14 +305,14 @@ def wire_into_chat(ctx, services):
 
 ### 6.1 限制
 
-入口是 `export function activate(api)`，**必须同步**。为了两边都能装，安装时会检查：
+入口是 `export function activate(api)`，**必须同步**。安装时会检查：
 
 - 不能 `import "vue"`（用 `api.vue`），只能相对导入 `frontend/` 里的 `.js` / `.mjs`。
 - 字符串和注释之外不能出现 `/`（除法、正则）、反斜杠、非 ASCII 字符。
 - 不能用带 `${}` 的模板字符串，用 `+` 拼接。
 - 不能把 `eval`、`Function`、`Worker` 当标识符（props 写 `type: null`）。
 
-### 6.2 `api`（两边都有）
+### 6.2 `api`
 
 | 成员 | 说明 |
 |---|---|
@@ -346,9 +327,7 @@ def wire_into_chat(ctx, services):
 | `api.composerActions`、`api.settingsSections` | 输入框区域按钮、设置页分区 |
 | `api.components.useToast` | 提示消息 |
 
-AppBuilder 独有 `api.host_name`（`"x_appbuilder"`）。MB 还有很多 AppBuilder 没有的成员（如 `api.panels`、`api.chat`、`api.ui`），直接调用会让整个前端模块在 AppBuilder 上加载失败。
-
-AppBuilder 只使用 `modes.register` 里的 `toolbar`。输入框工具栏的按钮只用这种方式写。
+输入框工具栏的按钮用 `modes.register` 的 `toolbar` 组件写。
 
 ### 6.3 弹窗
 
@@ -359,7 +338,7 @@ api.overlays.open("my-ext:panel", { some: "value" });
 
 组件收到 `open` 和打开时的参数，`open` 为假时不画任何东西；要关闭时 `emit("close")`。
 
-AppBuilder 上，**从工具栏按钮打开**且组件根元素带 `role="dialog"` 时：
+**从工具栏按钮打开**且组件根元素带 `role="dialog"` 时：
 
 - 窗口自动移到该按钮上方；
 - 点击外部、按 Esc、切换页面或会话时自动关闭。这种关闭不卸载组件，要保留的输入放在 `setup` 里。
@@ -384,14 +363,14 @@ skills/demo-kit/SKILL.md
 
 - `description` 写清什么时候用、什么时候**不**用。模型只凭它决定是否加载。
 - 正文写步骤、调用哪个工具、缺信息怎么办、不能做什么。
-- MB 没有扩展的常驻提示词，两边都要遵守的规则写进技能和工具说明。
+- 必须遵守的规则同时写进工具说明。
 - 技能 id 和别的技能重名会被拒绝。
 
 ---
 
-## 8. AppBuilder 专有功能：`x_appbuilder`
+## 8. `x_appbuilder`
 
-MB 忽略这一节。只接受下列键。
+只接受下列键。
 
 | 键 | 说明 |
 |---|---|
@@ -404,8 +383,6 @@ MB 忽略这一节。只接受下列键。
 | `ui.commands[]` | 斜杠命令：`name`、`description`、`action` |
 | `mcp_servers[]`、`dynamic_mcp_servers` | 随扩展启停的 MCP 服务器 |
 | `settings.<key>.reveal` | 设置表单回显这个 `secret` 字段 |
-
-MB 上没有 `opens_panel`：工具结果里应告诉用户点哪个按钮，弹窗打开时自己向后端取最新内容。
 
 设置页按钮和斜杠命令的例子：
 
@@ -423,11 +400,10 @@ MB 上没有 `opens_panel`：工具结果里应告诉用户点哪个按钮，弹
 
 ```python
 def wire_into_chat(ctx, services):
-    if getattr(ctx, "host_name", None) == "x_appbuilder":
-        from qai.ext import ActionResult
+    from qai.ext import ActionResult
 
-        ctx.register_action("test_connection", lambda call: ActionResult(message="OK", ok=True))
-        ctx.register_action("open_help", lambda call: "Help text")
+    ctx.register_action("test_connection", lambda call: ActionResult(message="OK", ok=True))
+    ctx.register_action("open_help", lambda call: "Help text")
     return ()
 ```
 
@@ -446,15 +422,15 @@ def wire_into_chat(ctx, services):
 
 `type`：`string` / `secret` / `boolean` / `number` / `select`。
 
-- AppBuilder 自动生成表单（设置 → 扩展 → 配置）。`secret` 加密保存，只写不读。
+- 应用自动生成表单（设置 → 扩展 → 配置）。`secret` 加密保存，只写不读。
 - 后端读非密钥值用 `ctx.host_settings()`，读密钥用 `ctx.secret_store()`。
-- **MB 不给带前端的扩展生成表单，也没有读设置值的接口。** 两边都要支持时，自己在前端画设置弹窗，读写 `GET` / `PUT /api/extensions/<扩展名>/config`（`PUT` 的请求体是 `{"values": {…}}`，`GET` 返回 `values` 和 `secrets_set`）。MB 后端读值只能读它的内部文件 `data_root / "config" / "extensions" / "<扩展名>.json"`，MB 以后改存储时会失效。完整写法参考内置的 `qualcomm-case-manager`。
+- 弹窗里也可以读写：`GET` / `PUT /api/extensions/<扩展名>/config`（`PUT` 的请求体是 `{"values": {…}}`）。
 
 ---
 
 ## 10. 完整示例：`note-pad`（工具 + 接口 + 弹窗）
 
-让助手记便签，工具栏上点“查看便签”看列表。AppBuilder 上助手存完便签后弹窗会自动打开。
+让助手记便签，工具栏上点“查看便签”看列表。助手存完便签后弹窗会自动打开。
 
 <!-- file: note-pad/extension.json -->
 ```json
@@ -472,16 +448,7 @@ def wire_into_chat(ctx, services):
         "name": "note_pad_add",
         "group": "edit",
         "result_category": "receipt",
-        "mutating": true,
-        "advertise_modes": ["note-pad"]
-      }
-    ],
-    "modes": [
-      {
-        "id": "note-pad",
-        "toolbar_key": "note_pad",
-        "display_name": { "en": "Note Pad", "zh-CN": "便签" },
-        "toolbar": { "enabled_by_default": true, "order": 90 }
+        "mutating": true
       }
     ]
   },
@@ -572,8 +539,6 @@ const TEXT = {
   },
 };
 
-const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3h14v18H5z"/></svg>';
-
 const BOX = {
   position: "fixed", left: "50%", top: "50%", transform: "translate(-50%, -50%)", zIndex: 1000,
   width: "min(420px, 92vw)", maxHeight: "70vh", overflowY: "auto", padding: "16px",
@@ -633,12 +598,9 @@ export function activate(api) {
     id: "note-pad",
     toolbarKey: "note_pad",
     labelKey: "ext.note_pad.mode",
-    icon: { classic: ICON, terminal: ICON },
-    toolbar: { classic: Toolbar, terminal: Toolbar },
+    toolbar: { classic: Toolbar },
   });
 }
-
-export default { id: "note-pad", activate };
 ```
 
 ---
@@ -665,15 +627,17 @@ export default { id: "note-pad", activate };
 
 ## 12. 检查、打包、出错处理
 
-有 AppBuilder 源码时，在 `tools/qaiappbuilder` 目录运行：
+把扩展目录压成 zip（打包前升 `version`），在“设置 → 扩展”里添加。安装时会检查清单和前端代码，不合格会说明原因。
 
-```
-python docs/extension-compat/check_extension.py <路径>/demo-kit --zip <输出目录>
-```
+安装时会拒绝下列包：
 
-输出 `OK` 后生成 zip。它不能代替在两个应用里实际安装测试。打包前升 `version`。
+- 超过 200 个文件，或解压后超过 200 MB。
+- 带 `config.toml`、`config.json`、`secrets.json`、`user-config.json` 文件，或顶层有 `config/`、`local/`、`secrets/`、`credentials/` 目录。
+- 除 `.png` / `.webp` 外，有不是 UTF-8（无 BOM）的文件；带 `.ts`、`.tsx`、`.vue` 源码。
+- `SKILL.md` 缺 `name`（须等于目录名）或 `description`。
+- `__init__.py` 里一个钩子都没有，或钩子签名不对。
 
-分发限制：最多 5000 个文件，解压后最大 200 MB。卸载时勾选“同时删除它的数据和已保存的密钥”，会删掉 `ext_data/<扩展名>`、设置和密钥。
+卸载时勾选“同时删除它的数据和已保存的密钥”，会删掉 `ext_data/<扩展名>`、设置和密钥。
 
 | 现象 | 原因和办法 |
 |---|---|

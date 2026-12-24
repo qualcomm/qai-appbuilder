@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Installing an extension from a zip archive or a local folder (design doc §7.2).
+"""Installing an extension from a zip archive or a local folder.
 
 Two steps, so the user can confirm what the extension brings before any of
 its code runs:

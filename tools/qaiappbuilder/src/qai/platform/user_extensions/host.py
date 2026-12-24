@@ -6,7 +6,7 @@
 """Discover, import and run user extensions with MB's backend contract.
 
 appbuilder implements a SUBSET of ModelBuilder's (MB) extension backend
-(design doc ``docs/extension-compat/x_appbuilder-mb-extension-compat.md`` §4),
+(see ``docs/extensions/x_appbuilder-extension-api-reference.md``),
 with MB's phase rules, so an extension that loads here does not fail on MB for
 a phase / contract reason.
 
@@ -393,7 +393,7 @@ class ScopedSecrets:
 
 # -- the context ---------------------------------------------------------------------
 
-#: MB ``ctx`` members appbuilder deliberately does not implement (design doc §4.4).
+#: MB ``ctx`` members appbuilder deliberately does not implement.
 _UNSUPPORTED_MEMBERS: Final[frozenset[str]] = frozenset(
     {
         "data_paths",

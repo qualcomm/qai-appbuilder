@@ -7,8 +7,8 @@
 
 Loads extensions from ``<data>/extensions/<name>/`` (and the built-in
 ``factory/extensions``) using ModelBuilder's manifest + backend contract plus
-the ``x_appbuilder`` manifest object. Design:
-``docs/extension-compat/x_appbuilder-mb-extension-compat.md``.
+the ``x_appbuilder`` manifest object. Reference:
+``docs/extensions/x_appbuilder-extension-api-reference.md``.
 """
 
 from .config_values import (

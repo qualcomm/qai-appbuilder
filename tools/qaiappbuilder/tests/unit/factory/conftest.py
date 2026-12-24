@@ -5,8 +5,7 @@
 
 """Tests of the built-in extensions still written against the retired v1 extension API.
 
-The extension framework now follows ModelBuilder's contract
-(docs/extension-compat/x_appbuilder-mb-extension-compat.md); the built-in
+The extension framework now follows ModelBuilder's contract; the built-in
 extensions are migrated one by one (system-info -> skill-manager ->
 package-manager -> case-manager). Until an extension is migrated its tests are
 not collected. Remove the file from this list together with its migration.
