@@ -25,7 +25,6 @@ import { useSlashCommandMenu } from "../useSlashCommandMenu";
 const EXT = {
   name: "pkg",
   label: "Pkg",
-  icon: "",
   description: "",
   commands: [
     {

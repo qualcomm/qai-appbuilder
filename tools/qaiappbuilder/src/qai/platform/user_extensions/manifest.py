@@ -246,7 +246,7 @@ _X_KEYS: Final[frozenset[str]] = frozenset(
 )
 _X_TOOL_KEYS: Final[frozenset[str]] = frozenset({"opens_panel", "opens_panel_key"})
 _X_SETTING_KEYS: Final[frozenset[str]] = frozenset({"reveal"})
-_UI_KEYS: Final[frozenset[str]] = frozenset({"icon", "actions", "commands"})
+_UI_KEYS: Final[frozenset[str]] = frozenset({"actions", "commands"})
 _ACTION_KEYS: Final[frozenset[str]] = frozenset(
     {"id", "label", "description", "in_settings", "requires_saved"}
 )
@@ -294,7 +294,6 @@ RESERVED_COMMAND_NAMES: Final[frozenset[str]] = frozenset(
 )
 _MAX_SETTINGS_ACTIONS: Final[int] = 4
 _ACTION_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-_ICON_MAX: Final[int] = 8
 _MAX_ACTIONS: Final[int] = 8
 _PANEL_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _PANEL_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -452,7 +451,6 @@ class CommandDeclaration:
 class UiDeclaration:
     """``x_appbuilder.ui``: the extension's entry in the composer's Extension menu."""
 
-    icon: str = ""
     actions: tuple[ActionDeclaration, ...] = ()
     commands: tuple[CommandDeclaration, ...] = ()
 
@@ -930,16 +928,11 @@ def _parse_setting(item: Any, *, where: str) -> SettingDeclaration:  # noqa: PLR
 # -- x_appbuilder sections -----------------------------------------------------------
 
 
-def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check per ui field
+def _parse_ui(raw: Any) -> UiDeclaration | None:
     if raw is None:
         return None
     obj = _object(raw, "x_appbuilder.ui")
     _known_keys(obj, _UI_KEYS, where="x_appbuilder.ui")
-    icon = obj.get("icon", "")
-    if not isinstance(icon, str) or len(icon) > _ICON_MAX:
-        raise ManifestError(
-            f"x_appbuilder.ui.icon must be a short string (an emoji, <= {_ICON_MAX} chars)"
-        )
     raw_actions = obj.get("actions", [])
     if not isinstance(raw_actions, list):
         raise ManifestError("x_appbuilder.ui.actions must be an array")
@@ -991,7 +984,7 @@ def _parse_ui(raw: Any) -> UiDeclaration | None:  # noqa: PLR0912 - one check pe
                 "composer buttons are drawn by the front end (api.modes.register, as on "
                 "ModelBuilder)"
             )
-    return UiDeclaration(icon=icon, actions=tuple(actions), commands=commands)
+    return UiDeclaration(actions=tuple(actions), commands=commands)
 
 
 def _parse_commands(raw: Any, actions: list[ActionDeclaration]) -> tuple[CommandDeclaration, ...]:

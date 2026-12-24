@@ -11,7 +11,7 @@
  * - Buttons an extension's front end registered (`api.composerActions`) are
  *   drawn at the end of the row, whether or not a mode is selected (as on MB).
  * - Selected: the extension's own toolbar (`api.modes`, as on MB), or just a
- *   mode tag "<icon> <label> ✕" when it has none. ✕ leaves the mode. The
+ *   mode tag "<label> ✕" when it has none. ✕ leaves the mode. The
  *   conversation is never switched or cleared.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -155,10 +155,6 @@ onBeforeUnmount(() => {
         :title="t('extensions.mode.exit')"
         @click="exitMode"
       >
-        <span
-          v-if="current.icon"
-          aria-hidden="true"
-        >{{ current.icon }}</span>
         <span>{{ shown(current) }}</span>
         <span
           class="rit-close"

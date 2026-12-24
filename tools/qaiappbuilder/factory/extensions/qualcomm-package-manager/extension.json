@@ -138,7 +138,6 @@
       }
     ],
     "ui": {
-      "icon": "📦",
       "actions": [
         {
           "id": "test_connection",

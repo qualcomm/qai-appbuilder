@@ -47,7 +47,6 @@ export interface ExtensionUiEntry {
   label: string;
   /** One text per UI locale, when the manifest gave them (else absent / empty). */
   labels?: Record<string, string>;
-  icon: string;
   description: string;
   /** Slash commands this extension owns (empty when none, or all taken by another extension). */
   commands?: ExtensionUiCommand[];

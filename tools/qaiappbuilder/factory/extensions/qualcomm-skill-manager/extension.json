@@ -29,10 +29,7 @@
         "when": "active",
         "file": "prompts/active.md"
       }
-    ],
-    "ui": {
-      "icon": "🐉"
-    }
+    ]
   },
   "contributes": {
     "modes": [

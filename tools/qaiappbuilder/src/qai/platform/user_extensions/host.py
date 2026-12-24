@@ -1514,7 +1514,6 @@ class UserExtensionHost:
                     "name": status.name,
                     "label": manifest.label,
                     "labels": dict(manifest.display_name),
-                    "icon": ui.icon if ui is not None else "",
                     "description": manifest.description,
                     "descriptions": dict(manifest.descriptions),
                     "sandbox": status.sandbox,

@@ -102,7 +102,6 @@
 
 | 字段 | 含义 |
 |---|---|
-| `icon` | 菜单图标，emoji，最长 8 字符 |
 | `actions[]` | 设置页按钮或斜杠命令的动作，最多 8 个；需要 `python_package`，用 `ctx.register_action` 绑定，未绑定的隐藏 |
 | `actions[].id` | 必填，`^[a-z][a-z0-9_]{0,63}$` |
 | `actions[].label` / `description` | 按钮文字（必填）/ 说明，多语言 |
