@@ -39,7 +39,9 @@ _SCHEMA: dict[str, Any] = {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["new", "open", "restore", "check", "request_install", "status", "list"],
+                    "enum": [
+                        "new", "open", "restore", "check", "request_install", "status", "list",
+                    ],
                 },
                 "name": {"type": "string", "description": "kebab-case extension name"},
                 "title": {"type": "string", "description": "Display name (new)"},

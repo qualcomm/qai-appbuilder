@@ -182,7 +182,8 @@ class Drafts:
                 continue
             target = folder / fill(path.relative_to(source).as_posix())
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(fill(path.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+            content = fill(path.read_text(encoding="utf-8"))
+            target.write_text(content, encoding="utf-8", newline="\n")
         return self._describe(folder)
 
     def _open(self, folder: Path, name: str) -> str:
