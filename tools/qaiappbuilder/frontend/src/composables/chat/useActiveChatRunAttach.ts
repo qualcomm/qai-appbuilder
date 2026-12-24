@@ -4,6 +4,7 @@
 // ---------------------------------------------------------------------
 
 import { wsBaseUrl, apiJson } from "@/api";
+import { syncBackgroundProcesses } from "@/composables/chat/backgroundProcessSync";
 import { useChatTabsStore, type TabId } from "@/stores/chatTabs";
 import type { ChatStreamFrame } from "@/types/streaming";
 import type { ActiveRunItemWire } from "@/composables/chat/useActiveChatRuns";
@@ -293,6 +294,8 @@ export async function resumeConversationIfRunning(
   if (tab === undefined || tab.kind === "subagent") {
     return;
   }
+  // Background processes outlive their turn; mark them so Stop stays reachable.
+  void syncBackgroundProcesses(conversationId);
   let items: ActiveRunItemWire[];
   try {
     const res = await apiJson<ActiveRunsResponseWire>(

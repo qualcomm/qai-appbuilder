@@ -333,6 +333,14 @@ const chat = {
   stopGeneration: "停止生成",
   stop: "停止",
   stopTooltip: "停止当前 AI 响应",
+  background: {
+    stopButton: "停止后台任务（{n}）",
+    confirmTitle: "停止后台任务？",
+    confirmMessage: "将结束本对话的 {n} 个后台任务：{commands}。此操作不可撤销。",
+    confirmOk: "停止",
+    confirmKeep: "继续运行",
+    stopFailed: "部分后台任务未能停止。",
+  },
   lightboxHint: "滚轮缩放 · 拖拽移动 · 双击复位",
   // P4-A — sidebar history & confirm dialogs (added by T2)
   historyTitle: "最近对话",

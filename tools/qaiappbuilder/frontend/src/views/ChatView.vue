@@ -33,6 +33,11 @@ import { useI18n } from "vue-i18n";
 import { useChatTabsStore, type TabId, type ChatMessage } from "@/stores/chatTabs";
 import { useUiStore } from "@/stores/ui";
 import { useChatTransports } from "@/composables/chat/useChatTransports";
+import { resumeConversationIfRunning } from "@/composables/chat/useActiveChatRunAttach";
+import {
+  stopAttachedChatRun,
+  stopBackgroundProcesses,
+} from "@/composables/chat/useStopResidualWork";
 import {
   loadTabsLayout,
   saveTabsLayout,
@@ -586,6 +591,15 @@ function onCloseSubAgent(sid: string): void {
 // only `=== "streaming"` here made the float vanish during the `aborting`
 // window while the composer button stayed in stop state — out of sync.
 const isStreaming = computed(() => store.isActiveTabBusy);
+// Only background processes are keeping the tab busy: the floating button says
+// so, because pressing it terminates them (after a confirmation).
+const backgroundOnlyCount = computed(() => {
+  const tab = store.activeTab;
+  if (tab === null || tab.status !== "idle" || tab.activeSubAgentIds.size > 0) {
+    return 0;
+  }
+  return tab.activeBgProcessIds.size;
+});
 
 function ensureFirstTab(): void {
   if (store.tabs.length === 0) {
@@ -610,9 +624,14 @@ function restoreOrInitTabs(): void {
   }
   // Lazily load each restored tab's history from the backend (the store
   // guards against double-loading and never clobbers live messages).
+  // Then re-attach to whatever is still running for it (turn or background
+  // process), so the Stop button survives a reload.
   for (const tab of store.tabs) {
-    if (tab.conversationId !== null && tab.conversationId !== "") {
-      void store.loadHistoryMessages(tab.id);
+    const { id, conversationId } = tab;
+    if (conversationId !== null && conversationId !== "") {
+      void Promise.resolve(store.loadHistoryMessages(id)).then(() =>
+        resumeConversationIfRunning(id, conversationId),
+      );
     }
   }
 }
@@ -803,6 +822,25 @@ function onCancel(): void {
     }
   }
 
+  // A turn is running but this page did not start it (re-attached after a
+  // reload / re-open, or a headless follow-up): it has a read-only socket, no
+  // transport, so stop it through the backend. Stopping a turn never touches
+  // background processes.
+  if (tab.status === "streaming" || tab.status === "aborting") {
+    void stopAttachedChatRun(id).then((stopped) => {
+      if (!stopped) stopResidualWork(id);
+    });
+    return;
+  }
+
+  stopResidualWork(id);
+}
+
+/** Work left running for a tab whose own turn has already ended. */
+function stopResidualWork(id: TabId): void {
+  const tab = store.tabs.find((t) => t.id === id);
+  if (tab === undefined) return;
+
   // §UX-idle-with-bg-work (2026-08-07): the main turn already
   // settled but sub-agents spawned by it are still running.  Same
   // Stop affordance that showed while the main turn was streaming
@@ -825,14 +863,12 @@ function onCancel(): void {
       runningSubagentIds.push(sid);
     }
   }
-  if (runningSubagentIds.length > 0) {
-    for (const sid of runningSubagentIds) {
-      void store.interruptSubAgent(sid);
-    }
-    return;
+  for (const sid of runningSubagentIds) {
+    void store.interruptSubAgent(sid);
   }
 
-  // No transport, no sub-agent target → nothing to cancel.
+  // Background processes are only ever terminated after the user confirms.
+  void stopBackgroundProcesses(id, t);
 }
 
 // Composer instance handle — used to recall a pending queue item back into the
@@ -1591,7 +1627,11 @@ useHeaderActions((): HeaderAction[] => [
             @click="onCancel"
           >
             <span style="font-size:14px;line-height:1">■</span>
-            {{ t("chat.stop") }}
+            {{
+              backgroundOnlyCount > 0
+                ? t("chat.background.stopButton", { n: backgroundOnlyCount })
+                : t("chat.stop")
+            }}
           </button>
         </div>
       </transition>

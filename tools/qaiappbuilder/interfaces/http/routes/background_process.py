@@ -77,6 +77,14 @@ def build_router(*, container: "Container") -> APIRouter:
     router = APIRouter(prefix="/api/background_process", tags=["background_process"])
     manager = container.background_process.manager
 
+    def _mark_user_stopped(process_id: str) -> None:
+        # A user Stop records the exit without starting a follow-up turn over it.
+        dispatcher = getattr(
+            getattr(container, "chat", None), "background_job_dispatcher", None
+        )
+        if dispatcher is not None:
+            dispatcher.mark_user_stopped(process_id)
+
     @router.get("", response_model=None)
     async def list_processes() -> list[dict[str, Any]]:
         """Return a snapshot of every tracked background process.
@@ -111,6 +119,7 @@ def build_router(*, container: "Container") -> APIRouter:
 
     @router.post("/{process_id}/stop", response_model=None)
     async def stop_process(process_id: str) -> dict[str, Any]:
+        _mark_user_stopped(process_id)
         info = await manager.stop(process_id)
         if info is None:
             raise HTTPException(
@@ -135,6 +144,8 @@ def build_router(*, container: "Container") -> APIRouter:
 
         Idempotent: an unknown session yields ``{"ok": true}`` (no-op).
         """
+        for info in await manager.list(session_id=session_id):
+            _mark_user_stopped(info.id)
         await manager.stop_session(session_id)
         return {"ok": True}
 

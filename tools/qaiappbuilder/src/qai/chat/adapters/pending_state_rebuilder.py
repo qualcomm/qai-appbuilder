@@ -106,7 +106,10 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from qai.chat.domain.ids import ConversationId
-from qai.chat.domain.message import SYSTEM_NOTICE_META_DEDUP_KEY
+from qai.chat.domain.message import (
+    SYSTEM_NOTICE_META_DEDUP_KEY,
+    SYSTEM_NOTICE_META_QUIET,
+)
 from qai.platform.logging import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -224,7 +227,8 @@ class PendingStateRebuilder:
                 integrated.update(_string_list(raw_ids))
             await cur.close()
             cur = await conn.execute(_SQL_NOTICES)
-            notice_rows = await cur.fetchall()
+            # Quiet rows are a record only (a process the user stopped): never replayed.
+            notice_rows = [r for r in await cur.fetchall() if not _is_quiet(r[2])]
             await cur.close()
 
         restored = 0
@@ -333,6 +337,15 @@ def _string_list(raw: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [v for v in value if isinstance(v, str)]
+
+
+def _is_quiet(meta_json: Any) -> bool:
+    """``True`` for a notice that must not start a follow-up turn."""
+    try:
+        meta = json.loads(str(meta_json or ""))
+    except (TypeError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get(SYSTEM_NOTICE_META_QUIET) is True
 
 
 def _dedup_key_of(meta_json: Any) -> str | None:
