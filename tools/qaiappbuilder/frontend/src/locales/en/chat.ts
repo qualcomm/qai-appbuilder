@@ -337,6 +337,14 @@ const chat = {
   stopGeneration: "Stop generation",
   stop: "Stop",
   stopTooltip: "Stop the current AI response",
+  background: {
+    stopButton: "Stop background tasks ({n})",
+    confirmTitle: "Stop background tasks?",
+    confirmMessage: "{n} background task(s) of this conversation will be terminated: {commands}. This cannot be undone.",
+    confirmOk: "Stop them",
+    confirmKeep: "Keep running",
+    stopFailed: "Could not stop some background tasks.",
+  },
   lightboxHint: "Scroll to zoom · Drag to pan · Double-click to reset",
   // P4-A — sidebar history & confirm dialogs (added by T2)
   historyTitle: "Recent Chats",

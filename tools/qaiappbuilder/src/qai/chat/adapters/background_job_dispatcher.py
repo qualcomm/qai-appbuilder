@@ -74,6 +74,7 @@ from qai.chat.domain.message import (
     SYSTEM_NOTICE_META_DEDUP_KEY,
     SYSTEM_NOTICE_META_KIND,
     SYSTEM_NOTICE_META_OWNER_AGENT_ID,
+    SYSTEM_NOTICE_META_QUIET,
     SYSTEM_NOTICE_META_SOURCE_ID,
     Message,
 )
@@ -185,6 +186,7 @@ class BackgroundJobDispatcher:
         "_tab_resolver",
         "_tab_sessions",
         "_task_ledger",
+        "_user_stopped",
         "_write_queue",
     )
 
@@ -255,6 +257,8 @@ class BackgroundJobDispatcher:
         self._subscriptions: list[EventSubscription] = []
         self._dispatched_bgp: OrderedDict[_DispatchedBgKey, None] = OrderedDict()
         self._suppressed: OrderedDict[str, None] = OrderedDict()
+        #: Notice keys of processes the user stopped (:meth:`mark_user_stopped`).
+        self._user_stopped: OrderedDict[str, None] = OrderedDict()
         self._started = False
 
     # ------------------------------------------------------------------
@@ -566,6 +570,19 @@ class BackgroundJobDispatcher:
         if len(self._suppressed) > _SUPPRESSED_RING_MAX:
             self._suppressed.popitem(last=False)
 
+    def mark_user_stopped(self, process_id: str) -> None:
+        """The user is stopping ``process_id``: record its exit, wake nobody.
+
+        Without this, pressing Stop would immediately start a follow-up turn to
+        report the very process the user just ended. Call BEFORE the stop - the
+        terminal event is published while it runs. Only the ``stopped`` outcome
+        is affected: a process that had already exited on its own is still
+        reported as usual.
+        """
+        self._user_stopped[f"bgp:{process_id}:stopped"] = None
+        if len(self._user_stopped) > _SUPPRESSED_RING_MAX:
+            self._user_stopped.popitem(last=False)
+
     # ------------------------------------------------------------------
     # Core pipeline — shared by both producers.
     # ------------------------------------------------------------------
@@ -635,12 +652,13 @@ class BackgroundJobDispatcher:
             # Still notify the coordinator — the pending state may
             # have been lost across a process restart even though the
             # DB row is intact.
-            await self._coordinator.notify(
-                tab_id=tab_id,
-                conversation_id=conversation_id,
-                dedup_key=dedup_key,
-                model_hint=model_hint,
-            )
+            if dedup_key not in self._user_stopped:
+                await self._coordinator.notify(
+                    tab_id=tab_id,
+                    conversation_id=conversation_id,
+                    dedup_key=dedup_key,
+                    model_hint=model_hint,
+                )
             return
 
         # 3. Build + persist the SYSTEM_NOTICE message.
@@ -652,6 +670,7 @@ class BackgroundJobDispatcher:
                 kind=kind,
                 source_id=source_id,
                 owner_agent_id=owner_agent_id,
+                quiet=dedup_key in self._user_stopped,
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning(
@@ -737,9 +756,14 @@ class BackgroundJobDispatcher:
         # above was being written (the first check ran before it did): the
         # agent already holds the result, so telling it again would feed it
         # twice.  The row stays (it is the UI card); only the notify is skipped.
-        if dedup_key in self._suppressed:
+        # A process the USER stopped is skipped the same way: the row is the
+        # record, and no turn is started over it.
+        quiet = dedup_key in self._user_stopped
+        if quiet or dedup_key in self._suppressed:
             _log.info(
-                "bg_dispatcher.suppressed_by_wait",
+                "bg_dispatcher.quiet_user_stop"
+                if quiet
+                else "bg_dispatcher.suppressed_by_wait",
                 dedup_key=dedup_key,
                 tab_id=str(tab_id),
                 after_persist=True,
@@ -1017,6 +1041,7 @@ def _build_system_notice(
     kind: str,
     source_id: str,
     owner_agent_id: str = "main",
+    quiet: bool = False,
 ) -> Message:
     """Construct a frozen :class:`Message` for a background-job notice."""
     from qai.chat.domain.ids import MessageId  # local — avoid cycle
@@ -1031,6 +1056,7 @@ def _build_system_notice(
             SYSTEM_NOTICE_META_KIND: kind,
             SYSTEM_NOTICE_META_SOURCE_ID: source_id,
             SYSTEM_NOTICE_META_OWNER_AGENT_ID: owner_agent_id,
+            **({SYSTEM_NOTICE_META_QUIET: True} if quiet else {}),
         },
     )
 

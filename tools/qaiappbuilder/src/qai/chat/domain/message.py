@@ -176,6 +176,12 @@ SYSTEM_NOTICE_META_SOURCE_ID: str = "source_id"
 #: existed — readers MUST treat a missing value as ``"main"``.
 SYSTEM_NOTICE_META_OWNER_AGENT_ID: str = "owner_agent_id"
 
+#: ``True`` on a notice that must be recorded but must NOT start a follow-up
+#: turn - neither when it is written nor when pending notices are rebuilt after
+#: a restart. Used for a background process the USER stopped: the agent reads
+#: the row on the next turn the user starts. Absent means ``False``.
+SYSTEM_NOTICE_META_QUIET: str = "quiet"
+
 SYSTEM_NOTICE_KIND_SUBAGENT: str = "subagent_completion"
 SYSTEM_NOTICE_KIND_BG: str = "bg_completion"
 __all__ = [
@@ -185,5 +191,6 @@ __all__ = [
     "SYSTEM_NOTICE_META_DEDUP_KEY",
     "SYSTEM_NOTICE_META_KIND",
     "SYSTEM_NOTICE_META_OWNER_AGENT_ID",
+    "SYSTEM_NOTICE_META_QUIET",
     "SYSTEM_NOTICE_META_SOURCE_ID",
 ]
