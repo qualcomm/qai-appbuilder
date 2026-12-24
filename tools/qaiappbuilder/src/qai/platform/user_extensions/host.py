@@ -6,7 +6,7 @@
 """Discover, import and run user extensions with MB's backend contract.
 
 appbuilder implements a SUBSET of ModelBuilder's (MB) extension backend
-(see ``docs/extensions/x_appbuilder-extension-api-reference.md``),
+(see ``docs/extensions/extension-api-reference.md``),
 with MB's phase rules, so an extension that loads here does not fail on MB for
 a phase / contract reason.
 

@@ -6,7 +6,7 @@
 """``extension.json`` parsing + validation (MB v2 manifest + ``x_appbuilder``).
 
 The ModelBuilder (MB) extension manifest is the only format (design doc
-``docs/extensions/x_appbuilder-extension-api-reference.md``). appbuilder
+``docs/extensions/extension-api-reference.md``). appbuilder
 implements a SUBSET of it and keeps its own features in the top-level
 ``x_appbuilder`` object, which MB ignores. Example::
 
