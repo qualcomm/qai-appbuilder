@@ -27,7 +27,24 @@ export function activate(host) {
 
   // Which windows exist: at most one of Get started / Settings (`side`), and the delivery form,
   // which may stay minimised (`tucked`) behind them.
-  const ui = reactive({ side: "", form: false, tucked: false });
+  const ui = reactive({ side: "", form: false, tucked: false, at: {} });
+  // Where a window goes: just above its toolbar button (centred when there is no button).
+  const place = (id) => {
+    const button = document.querySelector('[data-testid="qpm-open-' + id + '"]');
+    const rect = button && button.getBoundingClientRect();
+    ui.at[id] = rect ? { left: Math.round(rect.left), bottom: Math.round(window.innerHeight - rect.top + 8) } : null;
+  };
+  const above = (at) =>
+    at
+      ? {
+          position: "fixed",
+          left: at.left + "px",
+          bottom: at.bottom + "px",
+          // keeps a wide window on screen when the button is near the right edge
+          transform: "translateX(min(0px, calc(100vw - " + at.left + "px - 100% - 8px)))",
+          maxHeight: "min(76vh, calc(100vh - " + (at.bottom + 8) + "px))",
+        }
+      : {};
   const panels = [];
   const isOpen = (id) => (id === "submit" ? ui.form : ui.side === id);
   const isShown = (id) => isOpen(id) && !(id === "submit" && ui.tucked);
@@ -42,6 +59,7 @@ export function activate(host) {
   const closeAll = () => panels.forEach((panel) => close(panel.id));
   // Put a window on screen; only one is visible at a time.
   const reveal = (id) => {
+    place(id);
     if (id === "submit") {
       ui.side = "";
       ui.form = true;
@@ -239,24 +257,13 @@ export function activate(host) {
       name: "QpmQuickStart",
       setup() {
         const keySet = ref(null); // null = unknown yet
-        async function readKey() {
+        onMounted(async () => {
           try {
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
           } catch {
             keySet.value = null;
           }
-        }
-        // Back from being minimised: the key may have been saved in Settings meanwhile.
-        watch(
-          () => ui.tucked,
-          (tucked) => {
-            if (!tucked && ui.form) readKey();
-          },
-        );
-
-        onMounted(async () => {
-          await readKey();
         });
         function ask(item) {
           api.sendPrompt(item.ask());
@@ -396,6 +403,43 @@ export function activate(host) {
         const notice = ref(""); // a check that found nothing to submit
         const keySet = ref(null);
 
+        // A form the assistant saved. Typed input is never replaced without asking.
+        const touched = ref(false);
+        const newer = ref(null);
+        function fill(saved) {
+          if (ST_KINDS.includes(saved.kind)) kind.value = saved.kind;
+          for (const key of Object.keys(form)) form[key] = saved[key] != null ? String(saved[key]) : "";
+          touched.value = false;
+          newer.value = null;
+          discard();
+        }
+        // `id`: the form the app named; without it ModelBuilder is asked for the newest one.
+        async function take(id) {
+          if (!id && host.host_name === "x_appbuilder") return;
+          try {
+            const r = await api.fetch(id ? "forms/" + encodeURIComponent(id) : "forms-latest");
+            const saved = r && r.form;
+            if (!saved) return;
+            if (touched.value) newer.value = saved;
+            else fill(saved);
+          } catch (err) {
+            error.value = message(err);
+          }
+        }
+        watch(() => props.form_id, (id) => {
+          if (id) take(id);
+        });
+        const newerNote = () =>
+          newer.value
+            ? h("div", { role: "alert", "data-testid": "qpm-sr-newer", style: { ...box, marginBottom: 0, borderColor: "var(--accent, #3a7bd5)" } }, [
+                h("div", { style: { marginBottom: "6px" } }, tr("助手存了一份新的表单，你在这里填的内容还没有提交。", "The assistant saved a new form; what you typed here has not been submitted.")),
+                h("div", { style: { display: "flex", gap: "var(--space-2)", flexWrap: "wrap" } }, [
+                  h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, "data-testid": "qpm-sr-load-newer", onClick: () => fill(newer.value) }, tr("载入新版", "Load the new form")),
+                  h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, "data-testid": "qpm-sr-keep-mine", onClick: () => (newer.value = null) }, tr("保留我的修改", "Keep mine")),
+                ]),
+              ])
+            : null;
+
         async function readKey() {
           try {
             const status = await api.fetch("status");
@@ -408,23 +452,16 @@ export function activate(host) {
         watch(
           () => ui.tucked,
           (tucked) => {
-            if (!tucked && ui.form) readKey();
+            if (tucked || !ui.form) return;
+            readKey();
+            // appbuilder names a new form itself (form_id)
+            take("");
           },
         );
 
         onMounted(async () => {
           await readKey();
-          // The assistant saved an ST form: fill the dialog with it. The user still has to check and confirm.
-          if (props.form_id || host.host_name !== "x_appbuilder") {
-            try {
-              const r = await api.fetch(props.form_id ? "forms/" + encodeURIComponent(props.form_id) : "forms-latest");
-              const saved = (r && r.form) || {};
-              if (ST_KINDS.includes(saved.kind)) kind.value = saved.kind;
-              for (const key of Object.keys(form)) if (saved[key] != null) form[key] = String(saved[key]);
-            } catch (err) {
-              error.value = message(err);
-            }
-          }
+          await take(props.form_id);
         });
 
         const payload = () => {
@@ -524,7 +561,7 @@ export function activate(host) {
               "data-testid": opts.shown === false ? undefined : "qpm-sr-" + key,
               style: opts.multiline ? { resize: "vertical" } : undefined,
               onInput: (e) => {
-                form[key] = e.target.value;
+                form[key] = e.target.value; touched.value = true;
                 edited();
               },
             }),
@@ -666,6 +703,7 @@ export function activate(host) {
 
         return () =>
           h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
+            newerNote(),
             keySet.value === false
               ? h(
                   "div",
@@ -884,7 +922,6 @@ export function activate(host) {
             if (!props.open) return;
             if (props.form_id && props.form_id !== formId.value) {
               formId.value = props.form_id;
-              round.value += 1;
               reveal(panel.id);
             } else if (!isOpen(panel.id)) {
               reveal(panel.id);
@@ -902,6 +939,12 @@ export function activate(host) {
             emit("close");
           },
         );
+        // The button moves with the page size.
+        const moved = () => {
+          if (isShown(panel.id)) place(panel.id);
+        };
+        onMounted(() => window.addEventListener("resize", moved));
+        onUnmounted(() => window.removeEventListener("resize", moved));
         // Esc works without a click into the window first.
         const box = ref(null);
         watch(
@@ -938,7 +981,7 @@ export function activate(host) {
                       role: "dialog",
                       "aria-label": panel.title(),
                       tabindex: -1,
-                      style: windowStyle,
+                      style: { ...windowStyle, ...above(ui.at[panel.id]) },
                       "data-testid": "qpm-window-" + panel.id,
                       onKeydown: (e) => {
                         if (e.key === "Escape" && !e.isComposing) close(panel.id);

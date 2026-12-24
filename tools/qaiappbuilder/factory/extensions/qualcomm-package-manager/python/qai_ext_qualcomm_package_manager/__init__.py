@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -684,6 +685,24 @@ def _settings(ctx: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _data_dir(ctx: Any) -> Path:
+    """``<data>/ext_data/<name>``; what an older version kept elsewhere is copied over once."""
+    new = ctx.data_root / "ext_data" / ctx.name
+    old = ctx.data_root / "extensions-data" / ctx.name
+    marker = new / ".copied-from-extensions-data"
+    if old.is_dir() and not marker.exists():
+        try:
+            for source in old.rglob("*"):
+                target = new / source.relative_to(old)
+                if source.is_file() and not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+            marker.touch()
+        except OSError:
+            log.warning("the data of the previous version could not be copied")
+    return new
+
+
 def _tool(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
     function = {"name": name, "description": description, "parameters": parameters}
     return {"type": "function", "function": function}
@@ -724,6 +743,7 @@ def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
     log.use(ctx.logger)
     _opens_dialog = getattr(ctx, "host_name", None) == "x_appbuilder"
     secrets = ctx.secret_store()
+    data_dir = _data_dir(ctx)
 
     def _api_key() -> str:
         try:
@@ -737,7 +757,7 @@ def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
         timeout=lambda: int(_settings(ctx).get("timeout") or config.DEFAULT_TIMEOUT),
         proxy_url=ctx.proxy_url,
         ssl_verify=lambda: ctx.ssl_verify,
-        data_dir=lambda: ctx.data_root / "ext_data" / ctx.name,
+        data_dir=lambda: data_dir,
     )
     async_runner.restart()
 

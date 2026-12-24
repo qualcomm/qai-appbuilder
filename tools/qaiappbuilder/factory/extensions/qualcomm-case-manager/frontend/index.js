@@ -1,13 +1,98 @@
 // Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Three dialogs: Get started (fixed text, clickable examples), Review & submit (the only way a case is
-// created or changed: pick a draft -> Check -> read the summary -> Confirm) and Settings
-// (service account). The assistant has no part in Review & submit. Uses the host's Vue via `api.vue`.
-export function activate(api) {
-  const { h, ref, computed, onMounted } = api.vue;
-  const isEnglish = computed(() => String(api.locale || "zh-CN").startsWith("en"));
+// Qualcomm Case Manager front end, on appbuilder and on ModelBuilder.
+//
+// Three windows: Get started (fixed text, clickable examples), Review & submit (the only way a
+// case is created or changed: pick a draft -> Check -> read the summary -> Confirm) and Settings
+// (service account), plus the mode toolbar that opens them. All are centred. Review & submit is
+// filled in while reading the chat, so it can be minimised and keeps its input until closed.
+// Plain ES module: no imports, synchronous activate(api), host Vue via api.vue.
+
+const EXT = "qualcomm-case-manager";
+const ROUTES = "/api/ext/qualcomm-case-manager";
+const CONFIG = "/api/extensions/qualcomm-case-manager/config";
+
+export function activate(host) {
+  const vue = host.vue;
+  const { h, ref, reactive, computed, watch, onMounted, onUnmounted, defineComponent, Teleport } = vue;
+  api_i18n(host);
+  const locale = host.i18n.locale;
+  const isEnglish = computed(() => String(locale.value || "zh-CN").startsWith("en"));
   const tr = (zh, en) => (isEnglish.value ? en : zh);
+  const toast = host.components.useToast();
+
+  // Which windows exist: at most one of Get started / Settings (`side`), and the delivery form,
+  // which may stay minimised (`tucked`) behind them.
+  const ui = reactive({ side: "", form: false, tucked: false, at: {} });
+  // Where a window goes: just above its toolbar button (centred when there is no button).
+  const place = (id) => {
+    const button = document.querySelector('[data-testid="case-open-' + id + '"]');
+    const rect = button && button.getBoundingClientRect();
+    ui.at[id] = rect ? { left: Math.round(rect.left), bottom: Math.round(window.innerHeight - rect.top + 8) } : null;
+  };
+  const above = (at) =>
+    at
+      ? {
+          position: "fixed",
+          left: at.left + "px",
+          bottom: at.bottom + "px",
+          // keeps a wide window on screen when the button is near the right edge
+          transform: "translateX(min(0px, calc(100vw - " + at.left + "px - 100% - 8px)))",
+          maxHeight: "min(76vh, calc(100vh - " + (at.bottom + 8) + "px))",
+        }
+      : {};
+  const panels = [];
+  const isOpen = (id) => (id === "submit" ? ui.form : ui.side === id);
+  const isShown = (id) => isOpen(id) && !(id === "submit" && ui.tucked);
+  const close = (id) => {
+    if (id === "submit") {
+      ui.form = false;
+      ui.tucked = false;
+    } else if (ui.side === id) {
+      ui.side = "";
+    }
+  };
+  const closeAll = () => panels.forEach((panel) => close(panel.id));
+  // Put a window on screen; only one is visible at a time.
+  const reveal = (id) => {
+    place(id);
+    if (id === "submit") {
+      ui.side = "";
+      ui.form = true;
+      ui.tucked = false;
+    } else {
+      ui.side = id;
+      if (ui.form) ui.tucked = true;
+    }
+  };
+  // The toolbar button: open; press again to close (the delivery form: to minimise).
+  const press = (id) => {
+    if (isShown(id)) {
+      if (id === "submit") ui.tucked = true;
+      else close(id);
+      return;
+    }
+    reveal(id);
+    host.overlays.open(EXT + ":" + id);
+  };
+
+  // What the three forms below use.
+  const panels_api = (spec) => panels.push(spec);
+  const api = {
+    panel: panels_api,
+    get locale() {
+      return locale.value;
+    },
+    fetch: (path, init) => {
+      const options = { ...(init || {}) };
+      if (options.body !== undefined) options.body = JSON.stringify(options.body);
+      return host.http.json(ROUTES + "/" + path, options);
+    },
+    sendPrompt: (text) => host.composer.submit(text),
+    closePanel: close,
+    toast,
+  };
   const message = (error) => (error instanceof Error ? error.message : String(error));
   // The server renders its messages in the UI language: send it with every request that can fail.
   const lang = () => String(api.locale || "zh-CN");
@@ -30,7 +115,7 @@ export function activate(api) {
     lineHeight: "24px", fontWeight: "bold",
   };
   const muted = { opacity: 0.75, fontSize: "0.9em" };
-  const root = { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere", overflowX: "hidden" };
+  const root = { minWidth: 0, maxWidth: "100%", flexShrink: 0, overflowWrap: "anywhere" };
   const labelStyle = { fontSize: "var(--text-xs)", color: "var(--text-secondary)", fontWeight: 500 };
   const btnStyle = { flex: "0 0 auto", padding: "var(--space-2) var(--space-4)" };
   const okBtn = "rename-dialog-btn rename-dialog-btn--confirm";
@@ -69,7 +154,7 @@ export function activate(api) {
   // ---- Get started ----------------------------------------------------------------------
   api.panel({
     id: "guide",
-    title: { en: "Get started", "zh-CN": "快速上手", "zh-TW": "快速上手" },
+    title: () => tr("快速上手", "Get started"),
     component: {
       name: "CaseQuickStart",
       setup() {
@@ -84,7 +169,7 @@ export function activate(api) {
         });
         function ask(item) {
           api.sendPrompt(item.ask());
-          if (typeof api.closePanel === "function") api.closePanel();
+          if (typeof api.closePanel === "function") api.closePanel("guide");
         }
         const flow = () =>
           h("div", { style: { ...box, fontWeight: "bold", lineHeight: 1.6 } }, [
@@ -174,7 +259,7 @@ export function activate(api) {
 
   api.panel({
     id: "submit",
-    title: { en: "Review & submit", "zh-CN": "审阅并提交", "zh-TW": "審閱並提交" },
+    title: () => tr("审阅并提交", "Review & submit"),
     component: {
       name: "CaseSubmit",
       // `draft_id`: set when the assistant just saved a draft and the host opened this panel for it.
@@ -194,6 +279,9 @@ export function activate(api) {
         const options = ref(null); // the dropdown choices; null until loaded
         const draft = ref(null); // the draft being edited: { id, mode, fields, ... }
         const dirty = ref(false); // edited since the last save
+        const touched = ref(false); // the user typed something since the draft was loaded or saved
+        const newer = ref(null); // the stored draft, when it changed behind this form
+        let base = ""; // what was stored when the form was loaded or saved
         const busy = ref(false);
         const error = ref("");
         const saveError = ref("");
@@ -208,11 +296,11 @@ export function activate(api) {
         // No size limit; only the number of files is capped, and big files get a warning.
         const limits = ref({ available: true, max_files: 10, big_mb: 100 });
         const MB = 1024 * 1024;
-        const baseName = (p) => String(p).split(/[\\/]/).pop();
-        const sizeText = (n) => (n >= MB ? `${(n / MB).toFixed(n >= 10 * MB ? 0 : 1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+        const baseName = (p) => String(p).split("\\").join("/").split("/").pop();
+        const sizeText = (n) => (n >= MB ? "" + (n * Math.pow(MB, -1)).toFixed(n >= 10 * MB ? 0 : 1) + " MB" : n >= 1024 ? "" + Math.round(n * Math.pow(1024, -1)) + " KB" : "" + n + " B");
 
         const listQuery = (offset, limit) =>
-          `drafts?offset=${offset}&limit=${limit}&status=${filter.value}&q=${encodeURIComponent(search.value.trim())}`;
+          "drafts?offset=" + offset + "&limit=" + limit + "&status=" + filter.value + "&q=" + encodeURIComponent(search.value.trim());
         function applyPage(r, append) {
           const page = (r && r.drafts) || [];
           list.value = append ? [...list.value, ...page] : page;
@@ -227,20 +315,20 @@ export function activate(api) {
             quota.value = (s && s.quota) || null;
           } catch { /* the line just keeps its old value */ }
         }
-        const ageText = (sec) => (sec < 90 ? tr("刚刚", "just now") : sec < 5400 ? tr(`${Math.round(sec / 60)} 分钟前`, `${Math.round(sec / 60)} min ago`) : tr(`${Math.round(sec / 3600)} 小时前`, `${Math.round(sec / 3600)} h ago`));
+        const ageText = (sec) => (sec < 90 ? tr("刚刚", "just now") : sec < 5400 ? tr("" + Math.round(sec * Math.pow(60, -1)) + " 分钟前", "" + Math.round(sec * Math.pow(60, -1)) + " min ago") : tr("" + Math.round(sec * Math.pow(3600, -1)) + " 小时前", "" + Math.round(sec * Math.pow(3600, -1)) + " h ago"));
         const quotaLine = () => {
           const q = quota.value;
           if (!q || credsSet.value === false) return null;
           const bad = q.level === "limited" || q.level === "low";
           let text;
           if (q.level === "limited") {
-            text = tr("今日 API 调用次数可能已用完（服务返回 429），请稍后再试" + (q.retry_after ? `（服务建议等待：${q.retry_after}）` : ""),
-              "The daily API quota may be used up (the service answered 429); try again later" + (q.retry_after ? ` (the service says wait: ${q.retry_after})` : ""));
+            text = tr("今日 API 调用次数可能已用完（服务返回 429），请稍后再试" + (q.retry_after ? "（服务建议等待：" + q.retry_after + "）" : ""),
+              "The daily API quota may be used up (the service answered 429); try again later" + (q.retry_after ? " (the service says wait: " + q.retry_after + ")" : ""));
           } else if (q.remaining === null || q.remaining === undefined) {
             return null; // not known yet: show nothing rather than a line that explains why
           } else {
-            text = tr(`剩余 API 调用次数：${q.remaining}（${ageText(q.age_seconds)}读到）${q.level === "low" ? "，快用完了" : ""}`,
-              `Remaining API calls: ${q.remaining} (read ${ageText(q.age_seconds)})${q.level === "low" ? ", running low" : ""}`);
+            text = tr("剩余 API 调用次数：" + q.remaining + "（" + ageText(q.age_seconds) + "读到）" + (q.level === "low" ? "，快用完了" : ""),
+              "Remaining API calls: " + q.remaining + " (read " + ageText(q.age_seconds) + ")" + (q.level === "low" ? ", running low" : ""));
           }
           return h("div", { style: { ...muted, color: bad ? danger : undefined, fontWeight: bad ? "bold" : undefined }, "data-testid": "case-quota", "data-level": q.level }, text);
         };
@@ -307,6 +395,7 @@ export function activate(api) {
           const attachments = files.value.map((f) => ({ path: f.path, size: f.size || 0, purpose: f.purpose || "" }));
           adopt({ ...copy, id: "", status: "unsubmitted", submitted_case: "", attachments });
           dirty.value = true; // not saved yet
+          touched.value = true;
           api.toast.success(tr("已把内容填入新草稿，点“保存草稿”后才会保存", "The content was copied into a new draft; it is saved only when you click Save draft"));
         }
         const timeText = (seconds) => {
@@ -331,8 +420,24 @@ export function activate(api) {
           loadOptions();
           loadLimits();
           // Straight into the draft the assistant prepared; the user completes what is still empty.
-          if (props.draft_id) await open(props.draft_id);
+          const id = props.draft_id || (await latest());
+          if (id) await open(id);
         });
+        watch(() => props.draft_id, (id) => {
+          if (id) show(id);
+        });
+        // Back from being minimised.
+        watch(
+          () => ui.tucked,
+          async (tucked) => {
+            if (tucked || !ui.form) return;
+            await refresh(); // the account may have been saved, the drafts changed
+            if (!options.value || options.value.loaded === false) loadOptions();
+            const id = await latest();
+            if (id) await show(id);
+            else await syncDraft();
+          },
+        );
 
         async function discard() {
           const token = checked.value && checked.value.token;
@@ -358,6 +463,83 @@ export function activate(api) {
           pasteText.value = "";
           pickProblems.value = [];
           dirty.value = false;
+          touched.value = false;
+          newer.value = null;
+          base = snapshot(d);
+        }
+        const snapshot = (d) => {
+          const fields = d.fields || {};
+          return JSON.stringify([
+            d.label || "", d.mode, d.project_type || "", Boolean(d.require_test_case),
+            Object.keys(fields).sort().map((key) => [key, fields[key]]),
+            (d.attachments || []).map((a) => [a.path, a.purpose || ""]),
+            d.case_number || "", d.comment || "", d.contact_email || "",
+          ]);
+        };
+        // The assistant may save this draft while the form is open or minimised. An untouched
+        // form takes the new version; otherwise the user chooses. false: the user has to choose.
+        async function syncDraft() {
+          const id = draft.value && draft.value.id;
+          if (!id) return true;
+          let stored;
+          try {
+            stored = await get("drafts/" + id);
+          } catch {
+            return true; // gone, or not readable: the save reports it
+          }
+          if (!stored || !stored.id || !draft.value || draft.value.id !== id || snapshot(stored) === base) return true;
+          await discard(); // the checked summary is out of date
+          if (touched.value) {
+            newer.value = stored;
+            return false;
+          }
+          adopt(stored);
+          return true;
+        }
+        function loadNewer() {
+          const next = newer.value;
+          resetMessages();
+          adopt(next);
+        }
+        function keepMine() {
+          base = snapshot(newer.value);
+          newer.value = null;
+        }
+        const newerNote = () =>
+          newer.value
+            ? h("div", { role: "alert", "data-testid": "case-newer", style: { ...box, marginBottom: 0, borderColor: "var(--accent, #3a7bd5)" } }, [
+                h("div", { style: { marginBottom: "6px" } }, tr("助手更新了这份草稿，你在这里还有没保存的修改。", "The assistant updated this draft, and you have unsaved changes here.")),
+                h("div", { style: { display: "flex", gap: "var(--space-2)", flexWrap: "wrap" } }, [
+                  btn(okBtn, tr("载入新版", "Load the new version"), loadNewer, "case-load-newer"),
+                  btn(cancelBtn, tr("保留我的修改", "Keep mine"), keepMine, "case-keep-mine"),
+                ]),
+              ])
+            : null;
+        // The assistant saved a draft: show it. The one being edited is saved first.
+        async function show(id) {
+          if (draft.value && draft.value.id === id) {
+            await syncDraft();
+            return;
+          }
+          if (draft.value && touched.value) {
+            try {
+              if (!(await save())) return;
+            } catch (err) {
+              saveError.value = message(err);
+              return;
+            }
+          }
+          await open(id);
+        }
+        // ModelBuilder cannot name the draft when it opens the window: ask for the newest one.
+        async function latest() {
+          if (host.host_name === "x_appbuilder") return "";
+          try {
+            const r = await get("drafts-latest");
+            return (r && r.draft_id) || "";
+          } catch {
+            return "";
+          }
         }
         async function open(id) {
           if (busy.value) return;
@@ -382,6 +564,7 @@ export function activate(api) {
         }
         function edited() {
           dirty.value = true;
+          touched.value = true;
           done.value = null; failedCheck.value = null; saveError.value = "";
           if (checked.value) discard(); // an edit withdraws the earlier check
         }
@@ -397,6 +580,7 @@ export function activate(api) {
         // Returns true when the draft is stored; the server rejects only wrong values, not gaps.
         async function save() {
           saveError.value = "";
+          if (!(await syncDraft())) return false;
           const r = await post("drafts/save", payload());
           if (!r.ok) {
             saveError.value = r.message;
@@ -461,6 +645,10 @@ export function activate(api) {
               return;
             }
             done.value = { ok: Boolean(r.ok), message: r.message };
+            try {
+              const stored = await get("drafts/" + draft.value.id);
+              if (stored && stored.id) base = snapshot(stored);
+            } catch { /* nothing stored */ }
             if (draft.value.mode === "new") { // the draft is submitted exactly when a case number came back
               draft.value = { ...draft.value, status: r.case_number ? "submitted" : "unsubmitted", submitted_case: r.case_number || "" };
             }
@@ -481,7 +669,7 @@ export function activate(api) {
             "请用 case-create 技能帮我整理一份高通 case 草稿并立即保存。已有的信息直接使用，缺的项不要提问，也不要弹 question 窗口；保存后“审阅并提交”窗口会自动打开，我在表单里补全。",
             "Use the case-create skill to prepare a Qualcomm case draft for me and save it right away. Use what is already known; do not ask for the missing values and do not open a question popup: the Review & submit form opens by itself after saving and I will complete it there.",
           ));
-          if (typeof api.closePanel === "function") api.closePanel();
+          if (typeof api.closePanel === "function") api.closePanel("submit");
         }
 
         // ---- small view helpers ------------------------------------------------------------
@@ -494,7 +682,7 @@ export function activate(api) {
         const btn = (cls, text, onClick, testid, disabled) =>
           h("button", { type: "button", class: cls, style: btnStyle, disabled: Boolean(disabled) || busy.value, "data-testid": testid, onClick }, text);
         const actionBar = {
-          position: "sticky", bottom: 0, zIndex: 1, display: "flex",
+          position: "sticky", bottom: "calc(-1 * var(--space-4))", zIndex: 1, display: "flex",
           flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "flex-end",
           margin: "0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4))", padding: "var(--space-3) var(--space-4)",
           background: "var(--bg-secondary)", borderTop: "1px solid var(--border)",
@@ -505,7 +693,7 @@ export function activate(api) {
         const lab = (key, required = true, hint = "") =>
           h("span", { style: { ...labelStyle, color: needMark(key) ? danger : labelStyle.color }, title: hint || undefined }, [
             labelOf(key) + (required ? " *" : ""),
-            hint ? h("span", { "data-testid": `case-hint-${key}`, "aria-label": hint, tabindex: 0,
+            hint ? h("span", { "data-testid": "case-hint-" + key, "aria-label": hint, tabindex: 0,
               style: { marginLeft: "6px", cursor: "help", color: "var(--accent, #3a7bd5)", fontWeight: "bold" } }, "ⓘ") : null,
           ]);
 
@@ -518,7 +706,7 @@ export function activate(api) {
               placeholder: ph || placeholder,
               class: "config-input",
               disabled: busy.value,
-              "data-testid": `case-f-${key}`,
+              "data-testid": "case-f-" + key,
               style: multiline ? { resize: "vertical" } : undefined,
               onInput: (e) => { draft.value.fields[key] = e.target.value; edited(); },
             }),
@@ -548,9 +736,9 @@ export function activate(api) {
 
         function setPa(level, value) {
           const f = draft.value.fields;
-          f[`ProblemArea${level}`] = value;
+          f["ProblemArea" + level] = value;
           // a changed level clears the levels below it: a combination must come from one row
-          for (let i = level + 1; i <= 3; i += 1) delete f[`ProblemArea${i}`];
+          for (let i = level + 1; i <= 3; i += 1) delete f["ProblemArea" + i];
         }
 
         const unloaded = () => options.value && options.value.loaded === false;
@@ -574,7 +762,7 @@ export function activate(api) {
           all.forEach((p) => { count[p.name || p.id] = (count[p.name || p.id] || 0) + 1; });
           return all.map((p) => {
             const base = p.name || p.id;
-            return { id: p.id, label: count[base] > 1 ? `${base} (${p.id})` : base };
+            return { id: p.id, label: count[base] > 1 ? "" + base + " (" + p.id + ")" : base };
           });
         };
         const projectLabelOf = (id) => (projectList().find((p) => p.id === id) || {}).label || id || "";
@@ -695,8 +883,12 @@ export function activate(api) {
         }
         // Fallback when the dialog cannot be used: paste full paths. The server looks the files up
         // and reports a path that does not exist when the draft is saved.
+        const unquote = (s) => {
+          const from = s.startsWith('"') ? 1 : 0;
+          return s.slice(from, s.length > from && s.endsWith('"') ? -1 : undefined);
+        };
         function addPasted() {
-          const paths = pasteText.value.split(/\r?\n/).map((s) => s.trim().replace(/^"|"$/g, "")).filter(Boolean);
+          const paths = pasteText.value.split("\n").map((s) => unquote(s.trim())).filter(Boolean);
           tooMany.value = 0;
           for (const p of paths) addFile({ path: p, name: baseName(p), size: 0 });
           pasteText.value = "";
@@ -710,14 +902,14 @@ export function activate(api) {
               h("button", { type: "button", class: okBtn, style: btnStyle, disabled: busy.value || !limits.value.available, "data-testid": "case-pick-files", onClick: chooseFiles },
                 tr("选择文件…", "Choose files…")),
               h("span", { style: muted }, tr(
-                `最多 ${limits.value.max_files} 个文件，大小不限。文件不会被复制，确认后直接从原位置上传。`,
-                `Up to ${limits.value.max_files} files, any size. Files are not copied; they are uploaded from where they are once you confirm.`)),
+                "最多 " + limits.value.max_files + " 个文件，大小不限。文件不会被复制，确认后直接从原位置上传。",
+                "Up to " + limits.value.max_files + " files, any size. Files are not copied; they are uploaded from where they are once you confirm.")),
             ]),
             ...files.value.map((f) =>
               h("div", { key: f.path, "data-testid": "case-file", style: { display: "flex", gap: "var(--space-2)", alignItems: "center", ...{ borderBottom: "1px solid var(--border)", paddingBottom: "4px" } } }, [
                 h("div", { style: { flex: "1 1 0", minWidth: 0 } }, [
                   h("div", { style: { fontWeight: "bold" } }, f.name),
-                  h("div", { style: muted, title: f.path }, `${f.path}${f.size ? "  ·  " + sizeText(f.size) : ""}`),
+                  h("div", { style: muted, title: f.path }, "" + f.path + (f.size ? "  ·  " + sizeText(f.size) : "")),
                   f.size >= limits.value.big_mb * MB
                     ? h("div", { style: { color: danger, fontSize: "0.9em" }, "data-testid": "case-file-big" }, tr("文件较大，上传可能需要较长时间，请保持网络畅通。", "This file is large; uploading may take a while. Keep the network connection up."))
                     : null,
@@ -726,12 +918,12 @@ export function activate(api) {
               ])),
             files.value.length
               ? h("div", { style: muted, "data-testid": "case-files-total" },
-                  tr(`共 ${files.value.length} 个文件，${total ? sizeText(total) : "大小待确认"}`, `${files.value.length} file(s), ${total ? sizeText(total) : "size to be confirmed"}`))
+                  tr("共 " + files.value.length + " 个文件，" + (total ? sizeText(total) : "大小待确认"), "" + files.value.length + " file(s), " + (total ? sizeText(total) : "size to be confirmed")))
               : null,
             tooMany.value
               ? h("div", { role: "alert", style: { color: danger }, "data-testid": "case-too-many" },
-                  tr(`最多只能添加 ${limits.value.max_files} 个文件，有 ${tooMany.value} 个没有添加。可以先移除一些，或压缩成一个文件。`,
-                     `At most ${limits.value.max_files} files can be attached; ${tooMany.value} were not added. Remove some first, or compress them into one file.`))
+                  tr("最多只能添加 " + limits.value.max_files + " 个文件，有 " + tooMany.value + " 个没有添加。可以先移除一些，或压缩成一个文件。",
+                     "At most " + limits.value.max_files + " files can be attached; " + tooMany.value + " were not added. Remove some first, or compress them into one file."))
               : null,
             ...pickProblems.value.map((p) =>
               h("div", { role: "alert", style: { color: danger }, "data-testid": "case-pick-problem" }, (p.name ? p.name + "：" : "") + p.problem)),
@@ -761,10 +953,10 @@ export function activate(api) {
         const sentNote = () => {
           const s = draft.value.status;
           if (!isSent()) return null;
-          const number = draft.value.submitted_case ? ` ${draft.value.submitted_case}` : "";
+          const number = draft.value.submitted_case ? " " + draft.value.submitted_case : "";
           return h("div", { role: "status", "data-testid": "case-sent-note", style: { ...box, marginBottom: 0, borderColor: statusColor(s) } }, [
             h("div", { style: { fontWeight: "bold", marginBottom: "4px" } },
-              tr(`这份草稿已提交（case${number}）`, `This draft was submitted (case${number})`)),
+              tr("这份草稿已提交（case" + number + "）", "This draft was submitted (case" + number + ")")),
             h("div", tr(
               "这份草稿不能再修改或提交，以免重复建 case。要建新的 case，点“以此为模板新建”：这份草稿的所有内容会填入一份新草稿，改好后点“保存草稿”才会保存。",
               "This draft can no longer be edited or sent, so a case is not created twice. To open a new case click \"New from this template\": everything in this draft is copied into a new draft, which is saved only when you click Save draft.")),
@@ -774,7 +966,7 @@ export function activate(api) {
         // case) or the case number (update), so it cannot go out of date.
         const defaultName = (mode, subject, caseNumber) =>
           mode === "existing"
-            ? tr(`更新 case${caseNumber ? " " + caseNumber : ""}`, `Update case${caseNumber ? " " + caseNumber : ""}`)
+            ? tr("更新 case" + (caseNumber ? " " + caseNumber : ""), "Update case" + (caseNumber ? " " + caseNumber : ""))
             : (subject || "").trim();
         const nameField = () =>
           h("label", { style: col }, [
@@ -788,9 +980,10 @@ export function activate(api) {
         // Which kind of draft this is, so a leftover update is not mistaken for a new case.
         const kindNote = () =>
           h("div", { "data-testid": "case-kind-note", style: { ...box, marginBottom: 0, fontWeight: "bold" } }, draft.value.mode === "existing"
-            ? tr(`更新已有 case${draft.value.case_number ? " " + draft.value.case_number : ""}（只在失败时保留，成功后会自动删除）`, `Update of existing case${draft.value.case_number ? " " + draft.value.case_number : ""} (kept only when it fails; deleted automatically once it succeeds)`)
+            ? tr("更新已有 case" + (draft.value.case_number ? " " + draft.value.case_number : "") + "（只在失败时保留，成功后会自动删除）", "Update of existing case" + (draft.value.case_number ? " " + draft.value.case_number : "") + " (kept only when it fails; deleted automatically once it succeeds)")
             : tr("新建 case", "New case"));
         const formView = () => [
+          newerNote(),
           kindNote(),
           sentNote(),
           // a <fieldset disabled> switches off every control inside it, so a sent draft is read only
@@ -863,7 +1056,7 @@ export function activate(api) {
           h("div", { style: { display: "flex", flexWrap: "wrap", gap: "var(--space-2)", alignItems: "center" }, "data-testid": "case-filters" }, [
             ...FILTERS.map(([key, name]) =>
               h("button", { type: "button", class: filter.value === key ? okBtn : cancelBtn, style: { ...btnStyle, padding: "var(--space-1) var(--space-3)" },
-                "data-testid": `case-filter-${key}`, onClick: () => setFilter(key) }, `${name()} ${listInfo.value.counts[key] ?? 0}`)),
+                "data-testid": "case-filter-" + key, onClick: () => setFilter(key) }, "" + name() + " " + (listInfo.value.counts[key] ?? 0))),
             h("input", { value: search.value, class: "config-input", "data-testid": "case-search", style: { flex: "1 1 140px", minWidth: 0 },
               placeholder: tr("搜索草稿", "Search drafts"),
               title: tr("按名称、标题或 case 编号搜索", "Search by name, subject or case number"),
@@ -882,10 +1075,10 @@ export function activate(api) {
               h("div", { style: { ...muted, display: "flex", flexWrap: "wrap", gap: "0 var(--space-3)" } }, [
                 // the kind of draft: a new case, or an update of an existing one (a leftover of a failed update)
                 h("span", { "data-testid": "case-draft-kind", style: { fontWeight: "bold", opacity: 1 } },
-                  update ? tr(`更新 case${d.target_case ? " " + d.target_case : ""}`, `Update case${d.target_case ? " " + d.target_case : ""}`) : tr("新建 case", "New case")),
+                  update ? tr("更新 case" + (d.target_case ? " " + d.target_case : ""), "Update case" + (d.target_case ? " " + d.target_case : "")) : tr("新建 case", "New case")),
                 // only a new case can be "submitted"; an update draft that is still here has not gone through
                 update ? null : h("span", { "data-testid": "case-draft-status", style: { color: statusColor(d.status), fontWeight: "bold", opacity: 1 } },
-                  statusText(d.status) + (d.case ? ` (${d.case})` : "")),
+                  statusText(d.status) + (d.case ? " (" + d.case + ")" : "")),
                 h("span", { "data-testid": "case-draft-time" }, timeText(d.updated_at)),
               ]),
             ]),
@@ -907,7 +1100,7 @@ export function activate(api) {
                 ...list.value.map(draftRow),
                 list.value.length === 0 ? h("div", { style: muted, "data-testid": "case-no-match" }, tr("没有符合条件的草稿。", "No draft matches.")) : null,
                 h("div", { style: { ...muted, display: "flex", gap: "var(--space-3)", alignItems: "center", justifyContent: "center" }, "data-testid": "case-paging" }, [
-                  h("span", tr(`已显示 ${list.value.length} / ${listInfo.value.total}`, `Showing ${list.value.length} of ${listInfo.value.total}`)),
+                  h("span", tr("已显示 " + list.value.length + " / " + listInfo.value.total, "Showing " + list.value.length + " of " + listInfo.value.total)),
                   listInfo.value.has_more
                     ? h("button", { type: "button", class: cancelBtn, style: btnStyle, disabled: loadingMore.value, "data-testid": "case-more", onClick: showMore },
                         loadingMore.value ? tr("加载中…", "Loading…") : tr("显示更多", "Show more"))
@@ -945,51 +1138,312 @@ export function activate(api) {
   });
 
   // ---- Settings -------------------------------------------------------------------------
-  // Everything here is the host's own settings form, the same one as Settings > Extensions >
-  // Configure: the fields (user name, password, timeout), saving, and the "Test connection"
-  // button (declared in extension.json as an action with "in_settings", handled in Python).
-  // This panel only adds the notes and the saved/not-saved line.
+  // The account goes through this extension's own route (the password is write-only; the user
+  // name is shown back), the timeout through the app's config route.
   api.panel({
     id: "settings",
-    title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
+    title: () => tr("设置", "Settings"),
     component: {
       name: "CaseSettings",
       setup() {
-        const SettingsForm = api.components.SettingsForm;
         const set = ref(null);
         const error = ref("");
+        const busy = ref(false);
+        const result = ref(null); // { ok, message } of Test connection
+        const values = reactive({ username: "", password: "", timeout: "60" });
+        const saved = reactive({ username: "", password: "", timeout: "60" });
+        const dirty = computed(() => Object.keys(values).some((key) => values[key] !== saved[key]));
 
-        async function loadStatus() {
+        async function load() {
           try {
-            const s = await get("status");
-            set.value = Boolean(s && s.credentials_set);
+            const status = await get("status");
+            set.value = Boolean(status && status.credentials_set);
+            const config = await host.http.json(CONFIG);
+            const stored = (config && config.values) || {};
+            saved.username = String((status && status.username) || "");
+            saved.password = "";
+            saved.timeout = String(stored.timeout == null ? 60 : stored.timeout);
+            Object.assign(values, saved);
           } catch (err) {
             error.value = message(err);
           }
         }
-        onMounted(loadStatus);
+        onMounted(load);
 
-        function onSaved() {
+        async function run(work) {
+          if (busy.value) return;
+          busy.value = true;
           error.value = "";
-          api.toast.success(tr("已保存", "Saved"));
-          loadStatus();
+          result.value = null;
+          try {
+            await work();
+          } catch (err) {
+            error.value = message(err);
+          } finally {
+            busy.value = false;
+          }
         }
+        const save = () =>
+          run(async () => {
+            if (values.timeout !== saved.timeout) {
+              const timeout = values.timeout === "" ? null : Number(values.timeout);
+              await host.http.json(CONFIG, { method: "PUT", body: JSON.stringify({ values: { timeout } }) });
+            }
+            if (values.username !== saved.username || values.password) {
+              await post("credentials", { username: values.username.trim(), password: values.password });
+            }
+            toast.success(tr("已保存", "Saved"));
+            await load();
+          });
+        const clear = () =>
+          run(async () => {
+            await post("credentials", { clear: true });
+            toast.success(tr("已清除账号", "Account removed"));
+            await load();
+          });
+        const test = () =>
+          run(async () => {
+            result.value = await post("test");
+          });
+
+        const field = (key, type, label, hint) =>
+          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
+            h("span", { style: labelStyle }, label),
+            h("input", {
+              class: "config-input",
+              type,
+              autocomplete: type === "password" ? "new-password" : "off",
+              placeholder: key === "password" && set.value ? tr("已保存，留空则保持不变", "Saved; leave empty to keep it") : "",
+              value: values[key],
+              disabled: busy.value,
+              "data-testid": "case-set-" + key,
+              onInput: (e) => {
+                values[key] = e.target.value;
+                result.value = null;
+              },
+            }),
+            h("span", { style: muted }, hint),
+          ]);
+        const button = (testid, label, onClick, disabled, primary) =>
+          h("button", { type: "button", class: primary ? okBtn : cancelBtn, style: btnStyle, disabled: busy.value || disabled, "data-testid": testid, onClick }, label);
 
         return () =>
           h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
-            // Cancel closes this dialog; nothing unsaved is kept (the form re-reads when reopened).
-            h(SettingsForm, { onSaved, cancellable: true, onCancel: () => api.closePanel() }, {
-              default: () => [
-                h("div", { style: muted }, tr(
-                  "账号需开通 QCCASE_API_USER 角色（联系 Qualcomm TAM）。不要把密码发到聊天里。联系人邮箱可以和登录账号不同，提交时单独指定。",
-                  "The account needs the QCCASE_API_USER role (ask your Qualcomm TAM). Never paste the password into the chat. The contact e-mail of a case may differ from the login and is set per case.")),
-                h("div", { style: { fontWeight: "bold", color: set.value ? success : danger }, "data-testid": "case-set-state" },
-                  set.value === null ? "" : set.value ? tr("✓ 已保存账号", "✓ Account saved") : tr("还没有保存完整的账号", "No complete account saved yet")),
-              ],
-            }),
+            field("username", "text", tr("Case API 用户名", "Case API username"), tr("你专用的 Qualcomm Case API 服务账号。", "Your dedicated Qualcomm Case API service account.")),
+            field("password", "password", tr("Case API 密码", "Case API password"), tr("服务账号的密码。加密保存，之后不再显示。", "Password of the service account. Stored encrypted, never shown again.")),
+            field("timeout", "number", tr("请求超时（秒）", "Request timeout (s)"), tr("等待 Case 服务回应一次请求的最长时间。网络较慢时可调大。上传文件到存储服务时，始终至少允许 300 秒没有数据。", "How long to wait for the Case service to answer one request. Raise it on a slow network. Uploading a file to storage always allows at least 300 s of silence.")),
+            h("div", { style: muted }, tr(
+              "账号需开通 QCCASE_API_USER 角色（联系 Qualcomm TAM）。不要把密码发到聊天里。联系人邮箱可以和登录账号不同，提交时单独指定。",
+              "The account needs the QCCASE_API_USER role (ask your Qualcomm TAM). Never paste the password into the chat. The contact e-mail of a case may differ from the login and is set per case.")),
+            h("div", { style: { fontWeight: "bold", color: set.value ? success : danger }, "data-testid": "case-set-state" },
+              set.value === null ? "" : set.value ? tr("✓ 已保存账号", "✓ Account saved") : tr("还没有保存完整的账号", "No complete account saved yet")),
             error.value ? h("div", { role: "alert", style: { color: danger }, "data-testid": "case-set-error" }, error.value) : null,
+            result.value
+              ? h("div", { role: "status", style: { color: result.value.ok ? success : danger }, "data-testid": "case-set-result" }, result.value.message)
+              : null,
+            h("div", { style: { display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: "var(--space-2)" } }, [
+              saved.username || set.value ? button("case-set-clear", tr("清除账号", "Remove account"), clear, false) : null,
+              button("case-set-test", tr("测试连接", "Test connection"), test, dirty.value),
+              button("case-set-cancel", tr("取消", "Cancel"), () => close("settings"), false),
+              button("case-set-save", tr("保存", "Save"), save, !dirty.value, true),
+            ]),
           ]);
       },
     },
   });
+
+  // ---- the window frame ------------------------------------------------------------------
+  const layer = {
+    position: "fixed", inset: "0", zIndex: 1000, display: "flex", alignItems: "center",
+    justifyContent: "center", padding: "var(--space-4)", pointerEvents: "none",
+  };
+  const windowStyle = {
+    pointerEvents: "auto", boxSizing: "border-box", width: "min(520px, 94vw)", maxHeight: "76vh",
+    overflowY: "auto", padding: "var(--space-4)", display: "flex", flexDirection: "column",
+    gap: "var(--space-3)", background: "var(--bg-secondary)", color: "var(--text-primary)",
+    borderRadius: "var(--radius-lg, 10px)",
+    boxShadow: "0 8px 32px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border)",
+  };
+  const headerStyle = {
+    position: "sticky", top: "calc(-1 * var(--space-4))", zIndex: 1, display: "flex", alignItems: "center",
+    gap: "var(--space-2)", margin: "calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0",
+    padding: "var(--space-3) var(--space-4)", background: "var(--bg-secondary)", fontWeight: "bold",
+  };
+  const headerButton = (testid, title, label, onClick, style) =>
+    h(
+      "button",
+      { type: "button", class: "btn btn-ghost btn-sm", style, title, "aria-label": title, "data-testid": testid, onClick },
+      label,
+    );
+
+  function frameOf(panel) {
+    return defineComponent({
+      name: "CaseWindow",
+      props: { open: { type: Boolean, default: false }, draft_id: { type: String, default: "" } },
+      emits: ["close"],
+      setup(props, { emit }) {
+        // Rebuilt for every new opening, so a closed window starts empty again.
+        const round = ref(0);
+        const draftId = ref("");
+        // The app opened it (a finished tool, a slash command) rather than the toolbar.
+        watch(
+          () => [props.open, props.draft_id],
+          () => {
+            if (!props.open) return;
+            if (props.draft_id && props.draft_id !== draftId.value) {
+              draftId.value = props.draft_id;
+              reveal(panel.id);
+            } else if (!isOpen(panel.id)) {
+              reveal(panel.id);
+            }
+          },
+          { immediate: true },
+        );
+        // Closed by any route: tell the host, and start empty next time.
+        watch(
+          () => isOpen(panel.id),
+          (mine) => {
+            if (mine) return;
+            draftId.value = "";
+            round.value += 1;
+            emit("close");
+          },
+        );
+        // The button moves with the page size.
+        const moved = () => {
+          if (isShown(panel.id)) place(panel.id);
+        };
+        onMounted(() => window.addEventListener("resize", moved));
+        onUnmounted(() => window.removeEventListener("resize", moved));
+        // Esc works without a click into the window first.
+        const box = ref(null);
+        watch(
+          () => isShown(panel.id),
+          (shown) => {
+            if (shown && box.value) box.value.focus();
+          },
+          { flush: "post" },
+        );
+        const focusBox = (el) => {
+          const fresh = el && el !== box.value;
+          box.value = el;
+          if (fresh) queueMicrotask(() => el.isConnected && el.focus());
+        };
+        if (panel.id === "guide") {
+          const outside = (e) => {
+            if (!isOpen(panel.id) || !box.value || box.value.contains(e.target)) return;
+            // Its own toolbar button closes it through press().
+            if (e.target.closest && e.target.closest('[data-testid="case-open-guide"]')) return;
+            close(panel.id);
+          };
+          onMounted(() => document.addEventListener("mousedown", outside, true));
+          onUnmounted(() => document.removeEventListener("mousedown", outside, true));
+        }
+        return () =>
+          !isOpen(panel.id)
+            ? null
+            : h(Teleport, { to: "body" }, [
+                h("div", { style: { ...layer, display: isShown(panel.id) ? "flex" : "none" } }, [
+                  h(
+                    "div",
+                    {
+                      ref: focusBox,
+                      role: "dialog",
+                      "aria-label": panel.title(),
+                      tabindex: -1,
+                      style: { ...windowStyle, ...above(ui.at[panel.id]) },
+                      "data-testid": "case-window-" + panel.id,
+                      onKeydown: (e) => {
+                        if (e.key === "Escape" && !e.isComposing) close(panel.id);
+                      },
+                    },
+                    [
+                      h("div", { style: headerStyle }, [
+                        h("span", panel.title()),
+                        panel.id === "submit"
+                          ? headerButton("case-window-minimize", tr("最小化", "Minimise"), "\u2212", () => (ui.tucked = true), { marginLeft: "auto" })
+                          : null,
+                        headerButton("case-window-close", tr("关闭", "Close"), "\u2715", () => close(panel.id),
+                          panel.id === "submit" ? undefined : { marginLeft: "auto" }),
+                      ]),
+                      h(panel.component, { key: round.value, ...(panel.id === "submit" ? { draft_id: draftId.value } : {}) }),
+                    ],
+                  ),
+                ]),
+              ]);
+      },
+    });
+  }
+
+  for (const panel of panels) host.overlays.register({ id: EXT + ":" + panel.id, component: frameOf(panel), dismissible: false });
+
+  // ---- the mode toolbar --------------------------------------------------------------------
+  const Toolbar = defineComponent({
+    name: "CaseToolbar",
+    props: {
+      tab: { type: Object, required: true },
+      shell: { type: String, required: true },
+      exitable: { type: Boolean, default: false },
+      exit: { type: null, required: true },
+      fillPrompt: { type: null, required: true },
+    },
+    setup(props) {
+      // Leaving the extension closes its windows.
+      onUnmounted(closeAll);
+      return () => {
+        const classic = props.shell === "classic";
+        return h("div", { class: classic ? "rit-left" : "sub-wrap", "data-testid": "mode-frame-case" }, [
+          props.exitable
+            ? h(
+                "button",
+                {
+                  type: "button", class: classic ? "rit-mode-badge" : "sub-btn", "data-testid": "mode-frame-exit",
+                  onClick: () => {
+                    closeAll();
+                    props.exit();
+                  },
+                },
+                [h("span", host.i18n.t("ext.qualcomm_case_manager.mode")), h("span", { class: "rit-close" }, "\u2715")],
+              )
+            : null,
+          h("span", { class: "rit-sep" }),
+          ...panels.map((panel) =>
+            h(
+              "button",
+              {
+                type: "button",
+                class: classic ? "rit-btn" : "sub-btn",
+                style: isOpen(panel.id) && !isShown(panel.id) ? { borderStyle: "dashed", borderColor: "var(--accent, #3a7bd5)" } : undefined,
+                "aria-pressed": String(isShown(panel.id)),
+                "data-testid": "case-open-" + panel.id,
+                onClick: () => press(panel.id),
+              },
+              panel.title(),
+            ),
+          ),
+        ]);
+      };
+    },
+  });
+
+  host.modes.register({
+    id: EXT,
+    toolbarKey: "qualcomm_case_manager",
+    labelKey: "ext.qualcomm_case_manager.mode",
+    icon: { classic: ICON, terminal: ICON },
+    toolbar: { classic: Toolbar, terminal: Toolbar },
+  });
 }
+
+const ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8a2 2 0 012-2h14a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 000-4z"/><path d="M14 6v12"/></svg>';
+
+function api_i18n(host) {
+  host.i18n.merge({
+    en: { "ext.qualcomm_case_manager.mode": "Qualcomm Case Manager" },
+    "zh-CN": { "ext.qualcomm_case_manager.mode": "高通 Case 管理" },
+    "zh-TW": { "ext.qualcomm_case_manager.mode": "高通 Case 管理" },
+  });
+}
+
+export default { id: EXT, activate };

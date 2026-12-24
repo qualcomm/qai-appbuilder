@@ -20,17 +20,57 @@ sends ``POST write/confirm``. The assistant cannot reach those routes.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from qai.ext import ActionCall, ActionResult, ExtensionContext, RouteRequest, RouteResponse, ToolCall
+from fastapi import APIRouter, Body, Request
+from fastapi.responses import JSONResponse
 
 from . import config, confirm_gate, drafts, file_dialog, log, messages, ops, payload, quota
 from .errors import CaseError
 
 _SECRET_USER = "case_username"
 _SECRET_PASS = "case_password"
+
+#: The newest draft the assistant saved that no dialog has opened yet. ModelBuilder cannot open
+#: the window by itself, so the window asks for it when the user opens it.
+_latest_draft = ""
+#: Whether the app opens the window when a draft is saved (appbuilder only).
+_opens_dialog = True
+
+_DRAFT_OPENED = "The Review & submit window opens by itself on this draft"
+_DRAFT_NOT_OPENED = (
+    "Tell the user to click 'Review & submit' under the input box: it opens on this draft"
+)
+
+
+@dataclass
+class RouteRequest:
+    body: Any
+    query: dict[str, str]
+    params: dict[str, str]
+
+
+@dataclass
+class RouteResponse:
+    body: Any
+    status: int = 200
+
+
+def _endpoint(handler: Any) -> Any:
+    """A FastAPI endpoint around a handler. Plain ``def``: it blocks, so it runs in a thread."""
+
+    def endpoint(request: Request, body: Any = Body(default=None)) -> Any:
+        result = handler(RouteRequest(body, dict(request.query_params), dict(request.path_params)))
+        if isinstance(result, RouteResponse):
+            return JSONResponse(result.body, status_code=result.status)
+        return result
+
+    return endpoint
 
 _QUERY_DESCRIPTION = (
     "Read-only lookups in the Qualcomm Case system. Pick an `intent` and pass `params`. "
@@ -45,10 +85,11 @@ _QUERY_DESCRIPTION = (
 )
 
 _DRAFT_DESCRIPTION = (
+    "Before saving, load the skill 'case-create' and follow it. "
     "Save a case draft on THIS computer (nothing is sent). The draft may be INCOMPLETE: save "
     "what is known and leave the rest out; the user completes it in the Review & submit form, "
-    "which has dropdowns for project, category, priority and case type, and OPENS BY ITSELF on "
-    "this draft once it is saved: do not ask the user for missing values first (no `question` "
+    "which has dropdowns for project, category, priority and case type (the result of this "
+    "tool says how the user gets there): do not ask the user for missing values first (no `question` "
     "popup), save at once. REQUIRED for a case: subject, "
     "description, CustomerProjectId, ProblemArea1/2/3, priority, CaseType, ContactEmail "
     "(a real address, never 'unknown'), AMSSDMSSBuildID and CustomerTrackingNumber (the "
@@ -65,8 +106,8 @@ _DRAFT_DESCRIPTION = (
     "existing-case draft opens the same window). "
     "attachments = absolute paths of files the user chose, each optionally {path, purpose}. "
     "Never fill in an example, a default or a guess: an empty field is correct. The result "
-    "lists `missing` fields. Tell the user the draft is saved and the Review & submit window has "
-    "opened for them to complete and confirm it; you cannot submit it. ALWAYS pass the draft_id returned by the "
+    "lists `missing` fields. Tell the user the draft is saved and how to reach the Review & submit "
+    "window, as the result says; you cannot submit it. ALWAYS pass the draft_id returned by the "
     "previous save when you add to or change that draft (otherwise a second draft is created); "
     "set new_draft=true only when the user really wants another, separate draft. A project id "
     "or problem area that is not one of the account's real choices is rejected."
@@ -142,7 +183,8 @@ def _text_error(exc: CaseError, lang: str) -> str:
     return exc.render(lang) + (" [" + "; ".join(parts) + "]" if parts else "")
 
 
-def _register_routes(ctx: ExtensionContext) -> None:
+def _router_factory(secrets: Any) -> APIRouter:
+    """The routes behind the dialogs (frontend/index.js)."""
     def status(_req: RouteRequest) -> dict[str, Any]:
         # whether credentials are saved, never the credentials themselves
         return {
@@ -159,10 +201,14 @@ def _register_routes(ctx: ExtensionContext) -> None:
         if username and (":" in username or "\n" in username or "\r" in username):
             return _error("The user name cannot contain a colon or a line break.", lang)
         try:
+            if body.get("clear"):
+                for name in (_SECRET_USER, _SECRET_PASS):
+                    if secrets.exists(name):
+                        secrets.delete(name)
             if username:
-                ctx.secrets.set(_SECRET_USER, username)
+                secrets.set(_SECRET_USER, username)
             if password:
-                ctx.secrets.set(_SECRET_PASS, password)
+                secrets.set(_SECRET_PASS, password)
         except Exception:  # noqa: BLE001 - e.g. no secret store; never echo the values
             log.warning("setup: the credentials could not be stored")
             return _error("The credentials could not be stored.", lang, 500)
@@ -339,18 +385,35 @@ def _register_routes(ctx: ExtensionContext) -> None:
         result = confirm_gate.cancel(token)
         return {"ok": result.ok, "message": messages.text(result.message, _lang(req))}
 
-    ctx.register_route("GET", "status", status)
-    ctx.register_route("POST", "credentials", save_credentials)
-    ctx.register_route("GET", "drafts", list_drafts)
-    ctx.register_route("GET", "options", form_options)
-    ctx.register_route("GET", "attachments/limits", attachment_limits)
-    ctx.register_route("POST", "attachments/pick", pick_files)
-    ctx.register_route("POST", "drafts/save", save_draft)
-    ctx.register_route("POST", "drafts/delete", delete_draft)
-    ctx.register_route("GET", "drafts/{draft_id}", get_draft)
-    ctx.register_route("POST", "write/prepare", write_prepare)
-    ctx.register_route("POST", "write/confirm", write_confirm)
-    ctx.register_route("POST", "write/cancel", write_cancel)
+    def latest_draft(_req: RouteRequest) -> dict[str, Any]:
+        """The draft saved since the window last asked (ModelBuilder); handed out once."""
+        global _latest_draft
+        draft_id, _latest_draft = _latest_draft, ""
+        return {"draft_id": draft_id}
+
+    def test(req: RouteRequest) -> dict[str, Any]:
+        ok, text = _test_saved_account(_lang(req))
+        return {"ok": ok, "message": text}
+
+    router = APIRouter()
+    for method, path, handler in (
+        ("GET", "status", status),
+        ("POST", "credentials", save_credentials),
+        ("POST", "test", test),
+        ("GET", "drafts", list_drafts),
+        ("GET", "drafts-latest", latest_draft),
+        ("GET", "options", form_options),
+        ("GET", "attachments/limits", attachment_limits),
+        ("POST", "attachments/pick", pick_files),
+        ("POST", "drafts/save", save_draft),
+        ("POST", "drafts/delete", delete_draft),
+        ("GET", "drafts/{draft_id}", get_draft),
+        ("POST", "write/prepare", write_prepare),
+        ("POST", "write/confirm", write_confirm),
+        ("POST", "write/cancel", write_cancel),
+    ):
+        router.add_api_route("/" + path, _endpoint(handler), methods=[method])
+    return router
 
 
 def ctx_safe(exc: CaseError) -> dict[str, Any]:
@@ -358,25 +421,31 @@ def ctx_safe(exc: CaseError) -> dict[str, Any]:
     return {"uncertain": exc.uncertain, "details": exc.details}
 
 
-def test_connection(call: ActionCall) -> ActionResult:
-    """The Settings button "Test connection": list the projects with the SAVED account.
+def test_connection(call: Any) -> Any:
+    """appbuilder's Settings button "Test connection" (Settings > Extensions)."""
+    from qai.ext import ActionResult  # noqa: PLC0415 - appbuilder only
 
-    The result is one line (``message``) in the UI language (``call.lang``); a failure is
-    ``ok=False`` with the service's own words, never the credentials.
+    ok, text = _test_saved_account(messages.pick(call.lang))
+    return ActionResult(message=text, ok=ok)
+
+
+def _test_saved_account(lang: str) -> tuple[bool, str]:
+    """List the projects with the SAVED account, as ``(ok, one line in the UI language)``.
+
+    A failure carries the service's own words, never the credentials.
     """
-    lang = messages.pick(call.lang)
     try:
         result = ops.test_connection()
     except CaseError as exc:
-        return ActionResult(message=_text_error(exc, lang), ok=False)
+        return False, _text_error(exc, lang)
     text = messages.t(lang, "Connected; {projects} project(s) visible.", projects=result["projects"])
     calls = result.get("remaining_api_calls")
     if calls is not None:
         text += " " + messages.t(lang, "Remaining calls: {calls}.", calls=calls)
-    return ActionResult(message=text, ok=True)
+    return True, text
 
 
-# /case [submit|guide|settings|help]: the panel each word opens (the ids registered in web/index.js)
+# /case [submit|guide|settings|help]: the panel each word opens (the ids registered in frontend/index.js)
 _CASE_PANELS = {"": "submit", "submit": "submit", "guide": "guide", "settings": "settings"}
 _CASE_USAGE = (
     "/case            Open Review & submit (your case drafts)\n"
@@ -388,12 +457,14 @@ _CASE_USAGE = (
 )
 
 
-def open_case(call: ActionCall) -> ActionResult:
+def open_case(call: Any) -> Any:
     """``/case [submit|guide|settings|help]``: select Case Manager and open one panel.
 
     Selecting it (done by the app for ``open_panel``) also adds this extension's prompt to the
     turns that follow. Nothing here touches the Case API; the argument is only compared.
     """
+    from qai.ext import ActionResult  # noqa: PLC0415 - appbuilder only
+
     lang = messages.pick(call.lang)
     arg = call.arg.strip().lower()
     if arg in ("help", "?"):
@@ -407,26 +478,71 @@ def open_case(call: ActionCall) -> ActionResult:
     return ActionResult(open_panel=panel)
 
 
-def activate(ctx: ExtensionContext) -> None:
+def _data_dir(ctx: Any) -> Path:
+    """``<data>/ext_data/<name>``; what an older version kept elsewhere is copied over once."""
+    new = ctx.data_root / "ext_data" / ctx.name
+    old = ctx.data_root / "extensions-data" / ctx.name
+    marker = new / ".copied-from-extensions-data"
+    if old.is_dir() and not marker.exists():
+        try:
+            for source in old.rglob("*"):
+                target = new / source.relative_to(old)
+                if source.is_file() and not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+            marker.touch()
+        except OSError:
+            log.warning("the data of the previous version could not be copied")
+    return new
+
+
+def _settings(ctx: Any) -> dict[str, Any]:
+    """The non-secret settings, read on every use so a change applies at once."""
+    if getattr(ctx, "host_name", None) == "x_appbuilder":
+        return ctx.host_settings()
+    path = ctx.data_root / "config" / "extensions" / f"{ctx.name}.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _tool(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
+    function = {"name": name, "description": description, "parameters": parameters}
+    return {"type": "function", "function": function}
+
+
+def _in_thread(run: Any) -> Any:
+    async def handler(call: Any) -> str:
+        return await asyncio.to_thread(run, call)
+
+    return handler
+
+
+def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
+    global _opens_dialog
     log.use(ctx.logger)
+    _opens_dialog = getattr(ctx, "host_name", None) == "x_appbuilder"
+    secrets = ctx.secret_store()
+    data_dir = _data_dir(ctx)
 
     def _secret(name: str) -> str:
         try:
-            return ctx.secrets.get(name) or ""
-        except Exception:  # noqa: BLE001 - no secret store: "not configured"
+            return secrets.get(name) or ""
+        except Exception:  # noqa: BLE001 - not saved yet: "not configured"
             return ""
 
     config.configure(
         username=lambda: _secret(_SECRET_USER),
         password=lambda: _secret(_SECRET_PASS),
-        timeout=lambda: int(ctx.settings.get("timeout") or config.DEFAULT_TIMEOUT),
+        timeout=lambda: int(_settings(ctx).get("timeout") or config.DEFAULT_TIMEOUT),
         proxy_url=ctx.proxy_url,
         ssl_verify=lambda: ctx.ssl_verify,
-        data_dir=lambda: ctx.data_dir,
+        data_dir=lambda: data_dir,
     )
-    ctx.on_unload(config.reset)
 
-    def case_query(call: ToolCall) -> str:
+    def case_query(call: Any) -> str:
         args = call.arguments
         params = args.get("params") if isinstance(args.get("params"), dict) else {}
         try:
@@ -436,7 +552,8 @@ def activate(ctx: ExtensionContext) -> None:
         log.info("tool intent=%s ok", args.get("intent"))
         return json.dumps(result, ensure_ascii=False)
 
-    def case_save_draft(call: ToolCall) -> str:
+    def case_save_draft(call: Any) -> str:
+        global _latest_draft
         args = dict(call.arguments)
         draft_id = str(args.pop("draft_id", "") or "")
         new_draft = bool(args.pop("new_draft", False))
@@ -456,6 +573,7 @@ def activate(ctx: ExtensionContext) -> None:
                 f"ERROR: {exc} The draft was NOT saved. Tell the user what is wrong and ask "
                 "for a corrected value with the `question` tool; never make a value up."
             )
+        _latest_draft = draft["id"]
         log.info("draft saved mode=%s missing=%d", draft["mode"], len(draft["missing"]))
         gaps = ", ".join(draft["missing"]) or "none"
         note = (
@@ -467,19 +585,27 @@ def activate(ctx: ExtensionContext) -> None:
             f"{note}Draft saved.\ndraft_id: {draft['id']}\n"
             "Pass this draft_id on EVERY later save of this draft; without it a new draft is created. "
             f"Nothing has been sent. Still missing: {gaps}. "
-            "The Review & submit window opens by itself on this draft: do not ask the user for the "
-            "missing values; tell them what is still empty and that they complete it there "
-            "(if closed: the button under the input box or /case), then Check and Confirm. "
-            "You cannot submit it."
+            f"{_DRAFT_OPENED if _opens_dialog else _DRAFT_NOT_OPENED}: do not ask the user for "
+            "the missing values; tell them what is still empty and that they complete it there, "
+            "then Check and Confirm. You cannot submit it."
         )
 
-    ctx.register_tool(
-        "case_query", case_query, description=_QUERY_DESCRIPTION, parameters=_QUERY_SCHEMA
+    ctx.register_chat_tool(
+        "case_query", _in_thread(case_query),
+        schema=_tool("case_query", _QUERY_DESCRIPTION, _QUERY_SCHEMA),
     )
-    ctx.register_tool(
-        "case_save_draft", case_save_draft, description=_DRAFT_DESCRIPTION, parameters=_DRAFT_SCHEMA
+    ctx.register_chat_tool(
+        "case_save_draft", _in_thread(case_save_draft),
+        schema=_tool("case_save_draft", _DRAFT_DESCRIPTION, _DRAFT_SCHEMA),
     )
-    _register_routes(ctx)
-    ctx.register_action("test_connection", test_connection)
-    ctx.register_action("open_case", open_case)
-    log.info("activated version=%s", ctx.version)
+    ctx.register_router(
+        lambda _services, _ctx: _router_factory(secrets), prefix=f"/api/ext/{ctx.name}"
+    )
+    if _opens_dialog:  # appbuilder only: the Settings page button and the /case command
+        ctx.register_action("test_connection", test_connection)
+        ctx.register_action("open_case", open_case)
+    return ("case_query", "case_save_draft")
+
+
+def on_shutdown(ctx: Any) -> None:
+    config.reset()

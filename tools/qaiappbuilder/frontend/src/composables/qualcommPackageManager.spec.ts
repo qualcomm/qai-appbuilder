@@ -766,3 +766,61 @@ describe("Qualcomm Package Manager windows and toolbar", () => {
     expect((byId("qpm-sr-st_id") as HTMLInputElement).value).toBe("7");
   });
 });
+
+describe("Qualcomm Package Manager: the assistant saves a newer form", () => {
+  async function setup(typed: boolean) {
+    let form: unknown = { kind: "update_st", st_id: "1", subject: "first" };
+    const b = build();
+    const json = b.host.http.json;
+    b.host.http.json = vi.fn(async (url: string, init?: any) =>
+      url.includes("/forms/") ? { form } : json(url, init),
+    );
+    const win = mount(b.overlays.submit.component, { props: { open: true, form_id: "a" }, attachTo: document.body });
+    mounted.push(win);
+    await flushPromises();
+    const panel = win.findComponent({ name: "QpmSubmitSr" }) as any;
+    const value = () => (panel.get(tid("qpm-sr-st_id")).element as HTMLInputElement).value;
+    if (typed) await panel.get(tid("qpm-sr-st_id")).setValue("77");
+    form = { kind: "update_st", st_id: "2", subject: "second" };
+    await win.setProps({ form_id: "b" });
+    await flushPromises();
+    return { panel, value };
+  }
+
+  it("fills an untouched form with it", async () => {
+    const { panel, value } = await setup(false);
+    expect(value()).toBe("2");
+    expect(panel.find(tid("qpm-sr-newer")).exists()).toBe(false);
+  });
+
+  it("keeps typed input until the user chooses", async () => {
+    const mine = await setup(true);
+    expect(mine.value()).toBe("77");
+    await mine.panel.get(tid("qpm-sr-keep-mine")).trigger("click");
+    expect(mine.value()).toBe("77");
+    const theirs = await setup(true);
+    await theirs.panel.get(tid("qpm-sr-load-newer")).trigger("click");
+    expect(theirs.value()).toBe("2");
+  });
+});
+
+describe("window position", () => {
+  it("sits just above its toolbar button, not in the middle of the page", async () => {
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ left: 40, top: window.innerHeight - 50 } as DOMRect);
+    const b = build();
+    const bar = mount(b.toolbar(), {
+      props: { tab: {}, shell: "classic", exitable: true, exit: vi.fn(), fillPrompt: vi.fn() },
+      attachTo: document.body,
+    });
+    const win = mount(b.overlays.submit.component, { props: { open: false }, attachTo: document.body });
+    mounted.push(bar, win);
+    await bar.get('[data-testid="qpm-open-submit"]').trigger("click");
+    await win.setProps({ open: true });
+    await flushPromises();
+    const style = document.body.querySelector<HTMLElement>('[data-testid="qpm-window-submit"]')!.style;
+    expect([style.position, style.left, style.bottom]).toEqual(["fixed", "40px", "58px"]);
+    rect.mockRestore();
+  });
+});
