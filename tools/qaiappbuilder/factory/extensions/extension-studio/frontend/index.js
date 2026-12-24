@@ -23,6 +23,11 @@ const EN = {
   "ext.extension_studio.cancel": "Cancel",
   "ext.extension_studio.working": "Working...",
   "ext.extension_studio.done": "Installed. Open the Extension menu to use it.",
+  "ext.extension_studio.requires": "Python packages it needs",
+  "ext.extension_studio.shared": "They go into the app's own Python, shared by the app and all extensions: a version may replace the one in use, and uninstalling the extension keeps them.",
+  "ext.extension_studio.needDeps": "Installed, but it cannot load until these packages are installed:",
+  "ext.extension_studio.installDeps": "Install packages",
+  "ext.extension_studio.later": "Later",
 };
 const ZH = {
   "ext.extension_studio.mode": "扩展工坊",
@@ -48,6 +53,11 @@ const ZH = {
   "ext.extension_studio.cancel": "取消",
   "ext.extension_studio.working": "处理中…",
   "ext.extension_studio.done": "已安装。打开“扩展”菜单即可使用。",
+  "ext.extension_studio.requires": "需要的 Python 包",
+  "ext.extension_studio.shared": "会装进应用自己的 Python 环境，应用和所有扩展共用；可能替换正在使用的版本，卸载扩展后这些包仍保留。",
+  "ext.extension_studio.needDeps": "扩展已安装，但装好下列依赖后才能加载：",
+  "ext.extension_studio.installDeps": "安装依赖",
+  "ext.extension_studio.later": "稍后",
 };
 
 const OVERLAY = "extension-studio:install";
@@ -86,12 +96,15 @@ export function activate(api) {
       const error = ref("");
       const scope = ref("inside");
       const busy = ref(false);
+      // Set after an install whose Python packages are missing: { name, packages }.
+      const pending = ref(null);
       const name = () => props.install_request.split("@")[0];
 
       const load = async () => {
         if (!props.open || !name()) return;
         last.value = props.install_request;
         summary.value = null;
+        pending.value = null;
         error.value = "";
         scope.value = "inside";
         try {
@@ -119,6 +132,40 @@ export function activate(api) {
         }
       };
 
+      // The install happened; say what is left to do.
+      const finish = async (extension, status) => {
+        const missing = status.missing_python || [];
+        if (missing.length) {
+          pending.value = { name: extension, packages: missing };
+          await report(true, "Python packages are not installed yet (the user decides; not a code error): "
+            + missing.join(", "));
+          return;
+        }
+        const failed = status.state === "failed";
+        pending.value = null;
+        await report(!failed, failed ? status.error : "");
+        if (failed) error.value = status.error;
+        else {
+          toast.success(t("done"));
+          last.value = "";
+          emit("close");
+        }
+      };
+
+      const installDeps = async () => {
+        const p = pending.value;
+        if (!p || busy.value) return;
+        busy.value = true;
+        error.value = "";
+        try {
+          await finish(p.name, await post("/api/extensions/" + encodeURIComponent(p.name) + "/install-deps"));
+        } catch (err) {
+          error.value = String(err.message || err);
+        } finally {
+          busy.value = false;
+        }
+      };
+
       const install = async () => {
         const s = summary.value;
         if (!s || busy.value) return;
@@ -130,14 +177,7 @@ export function activate(api) {
             await post("/api/extensions/" + encodeURIComponent(s.name) + "/sandbox",
               { enabled: scope.value === "inside" }, "PUT");
           }
-          const failed = status.state === "failed";
-          await report(!failed, failed ? status.error : "");
-          if (failed) error.value = status.error;
-          else {
-            toast.success(t("done"));
-            last.value = "";
-            emit("close");
-          }
+          await finish(s.name, status);
           summary.value = null;
         } catch (err) {
           error.value = String(err.message || err);
@@ -162,6 +202,9 @@ export function activate(api) {
         list(t("tools"), s.tools.map((x) => x.name)),
         list(t("skills"), s.skills),
         list(t("settings"), s.settings.map((x) => x.label)),
+        s.requires_python.length
+          ? h("div", [list(t("requires"), s.requires_python), h("p", t("shared"))])
+          : null,
         s.warnings.length ? h("ul", s.warnings.map((w) => h("li", { key: w }, w))) : null,
         h("p", h("b", t("packages"))),
         s.sources.map((f) =>
@@ -179,14 +222,20 @@ export function activate(api) {
       return () => {
         if (!props.open) return null;
         const s = summary.value;
+        const need = pending.value;
         return h("div", { style: BACK }, [
           h("div", { role: "dialog", "aria-modal": "true", style: BOX, "data-testid": "ext-studio-install" }, [
             h("h3", s && s.replaces ? t("update") : t("title")),
-            h("p", t("byAi")),
+            need ? null : h("p", t("byAi")),
             error.value ? h("p", { style: { color: "var(--error)", whiteSpace: "pre-wrap" } }, error.value) : null,
-            s ? body(s) : error.value ? null : h("p", t("working")),
+            need
+              ? h("div", [h("p", t("needDeps")), h("ul", need.packages.map((x) => h("li", { key: x }, x))),
+                  h("p", t("shared")), busy.value ? h("p", t("working")) : null])
+              : s ? body(s) : error.value ? null : h("p", t("working")),
             h("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end" } }, [
-              h("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: cancel }, t("cancel")),
+              h("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: cancel }, need ? t("later") : t("cancel")),
+              need ? h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: busy.value,
+                "data-testid": "ext-studio-deps", onClick: installDeps }, t("installDeps")) : null,
               s ? h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: busy.value,
                 "data-testid": "ext-studio-confirm", onClick: install }, t("install")) : null,
             ]),

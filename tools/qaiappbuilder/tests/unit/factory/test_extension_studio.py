@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -93,3 +94,15 @@ def test_update_keeps_the_previous_version_and_export_refuses_secrets(
     (installed / "notes.md").write_text('password = "hunter2hunter2"', encoding="utf-8")
     with pytest.raises(drafts.DraftError):
         store.export("word-counter")
+
+
+def test_required_packages_are_shown_before_install(
+    store: drafts.Drafts, tmp_path: Path
+) -> None:
+    store.run("new", "word-counter", template="tool")
+    path = tmp_path / "ext_drafts" / "word-counter" / "extension.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["requires"] = {"python": ["qai-studio-absent>=1"]}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert store.stage("word-counter", keep=False)["requires_python"] == ["qai-studio-absent>=1"]
+    assert "qai-studio-absent" in store.run("check", "word-counter")

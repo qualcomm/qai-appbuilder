@@ -24,6 +24,13 @@ addresses and local paths it touches; third-party packages. Wait for the user to
 3. Edit the files in the draft folder. Replace everything left over from the template:
    tool names, texts, descriptions (`en` and the user's language).
 
+### Python packages
+Prefer the standard library and packages the app already has. A third-party package goes in
+`requires.python` in `extension.json` (name and version only, no URLs) and is named in the
+plan. They are installed into the app's own Python, shared with the app, so avoid pinning
+exact versions. Never install them yourself: the install window has a button for the user.
+A "packages are not installed" status is not a code error.
+
 ## 4. Check
 `extension_dev(action="check", name=...)`. Fix what it reports, at most 3 rounds, then
 tell the user what still fails.

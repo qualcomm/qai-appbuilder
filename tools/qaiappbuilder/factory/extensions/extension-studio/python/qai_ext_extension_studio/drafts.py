@@ -62,6 +62,7 @@ class Drafts:
         summary = self.stage(name, keep=False)
         if action == "check":
             return json.dumps({"ok": True, "warnings": summary["warnings"],
+                               "requires_python": summary["requires_python"],
                                "files": [f["path"] for f in summary["sources"]]})
         (self._state / f"{name}.json").unlink(missing_ok=True)
         return (
