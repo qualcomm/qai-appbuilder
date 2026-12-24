@@ -1,0 +1,43 @@
+{
+  "name": "tpl-ext",
+  "version": "1.0.0",
+  "api_version": 2,
+  "description": {
+    "en": "Describe what this extension does."
+  },
+  "display_name": {
+    "en": "Tpl Title"
+  },
+  "python_package": "qai_ext_tpl_ext",
+  "frontend": "frontend/index.js",
+  "contributes": {
+    "tools": [
+      {
+        "name": "tpl_ext_add",
+        "group": "edit",
+        "result_category": "receipt",
+        "mutating": true
+      }
+    ],
+    "settings_schema": {
+      "fields": [
+        {
+          "key": "max_items",
+          "type": "number",
+          "label": {
+            "en": "Items to list"
+          },
+          "default": 50
+        }
+      ]
+    }
+  },
+  "x_appbuilder": {
+    "tools": {
+      "tpl_ext_add": {
+        "opens_panel": "list",
+        "opens_panel_key": "note_id"
+      }
+    }
+  }
+}

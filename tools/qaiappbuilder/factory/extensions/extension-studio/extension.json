@@ -1,0 +1,52 @@
+{
+  "name": "extension-studio",
+  "version": "1.0.0",
+  "api_version": 2,
+  "description": {
+    "en": "Describe what you need and let the assistant build an extension for you.",
+    "zh-CN": "说出你的需求，让 AI 帮你做一个扩展。",
+    "zh-TW": "說出你的需求，讓 AI 幫你做一個擴充功能。"
+  },
+  "display_name": {
+    "en": "Extension Studio",
+    "zh-CN": "扩展工坊",
+    "zh-TW": "擴充工坊"
+  },
+  "python_package": "qai_ext_extension_studio",
+  "frontend": "frontend/index.js",
+  "skills_dir": "skills",
+  "skills": [
+    {
+      "dir": "skills/create-extension",
+      "editions": [
+        "internal",
+        "external"
+      ]
+    }
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "name": "extension_dev",
+        "group": "edit",
+        "result_category": "command",
+        "mutating": true
+      }
+    ]
+  },
+  "x_appbuilder": {
+    "sandbox": true,
+    "prompts": [
+      {
+        "when": "active",
+        "text": "The user is in Extension Studio. Load the create-extension skill before you write any extension file, and follow it."
+      }
+    ],
+    "tools": {
+      "extension_dev": {
+        "opens_panel": "install",
+        "opens_panel_key": "install_request"
+      }
+    }
+  }
+}

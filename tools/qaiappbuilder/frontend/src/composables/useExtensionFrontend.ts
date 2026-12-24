@@ -419,7 +419,12 @@ export async function loadExtensionFrontend(name: string, url: string): Promise<
     loaded.set(name, url);
     errors.delete(name);
   } catch (err) {
-    errors.set(name, err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    errors.set(name, message);
+    // Extension Studio keeps it so the assistant can fix what it generated.
+    void Promise.resolve(
+      apiJson("POST", `/api/ext/extension-studio/frontend-errors/${encodeURIComponent(name)}`, { message }),
+    ).catch(() => undefined);
   }
 }
 

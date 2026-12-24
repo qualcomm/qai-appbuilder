@@ -19,6 +19,7 @@ import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
 import { useExtensionModes } from "@/composables/useExtensionModes";
+import { EXTENSION_STUDIO, useExtensionStudio } from "@/composables/useExtensionStudio";
 import {
   cancelWaitingOverlay,
   modeToolbarOf,
@@ -45,6 +46,14 @@ const router = useRouter();
 const modes = useExtensionModes();
 
 const open = ref(false);
+const openStudio = useExtensionStudio();
+// The studio is a tool for making extensions: it sits with "Extension settings", below the line.
+const listed = computed(() => modes.entries.value.filter((e) => e.name !== EXTENSION_STUDIO));
+const studio = computed(() => modes.entries.value.find((e) => e.name === EXTENSION_STUDIO));
+function enterStudio(): void {
+  open.value = false;
+  void openStudio(t("extensions.studio.prefill"));
+}
 const root = ref<HTMLElement | null>(null);
 const current = computed(() => modes.selectedFor(props.tabId));
 // The extension's own MB-style toolbar replaces the tag.
@@ -187,7 +196,7 @@ onBeforeUnmount(() => {
           data-testid="ext-menu"
         >
           <button
-            v-for="e in modes.entries.value"
+            v-for="e in listed"
             :key="e.name"
             type="button"
             role="menuitem"
@@ -199,12 +208,23 @@ onBeforeUnmount(() => {
             <span>{{ shown(e) }}</span>
           </button>
           <p
-            v-if="modes.entries.value.length === 0"
+            v-if="listed.length === 0"
             class="ext-mode__empty"
           >
             {{ t("extensions.mode.none") }}
           </p>
           <hr class="ext-mode__sep" />
+          <button
+            v-if="studio"
+            type="button"
+            role="menuitem"
+            class="ext-mode__item"
+            :title="studio.description"
+            data-testid="ext-menu-studio"
+            @click="enterStudio"
+          >
+            {{ shown(studio) }}
+          </button>
           <button
             type="button"
             role="menuitem"

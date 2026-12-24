@@ -39,9 +39,10 @@ import { settingsSectionsOf } from "@/composables/extensionRegistry";
 import { renderMarkdown } from "@/composables/markdown";
 import { useExtensionModes } from "@/composables/useExtensionModes";
 import { useToast } from "@/composables/useToast";
+import { EXTENSION_STUDIO, useExtensionStudio } from "@/composables/useExtensionStudio";
 
 // The guide ships inside the app bundle (installed with the frontend), so it opens offline.
-const guideSource = import.meta.glob<string>("../../help-content/extension-development-guide.*.md", {
+const guideSource = import.meta.glob<string>("../../../../factory/extensions/extension-studio/skills/create-extension/references/development-guide.*.md", {
   eager: true,
   query: "?raw",
   import: "default",
@@ -101,6 +102,10 @@ const modes = useExtensionModes();
 const extensions = ref<ExtensionStatus[]>([]);
 const loading = ref(false);
 const busy = ref<string | null>(null);
+const openStudio = useExtensionStudio();
+const studioReady = computed(() =>
+  extensions.value.some((e) => e.name === EXTENSION_STUDIO && e.state === "loaded"),
+);
 const expanded = ref<Set<string>>(new Set());
 
 function errText(err: unknown): string {
@@ -360,8 +365,17 @@ onMounted(refresh);
           @change="onPickZip"
         />
         <button
+          v-if="studioReady"
           type="button"
           class="btn btn-primary btn-sm"
+          data-testid="ext-studio-open"
+          @click="openStudio(t('extensions.studio.prefill'))"
+        >
+          {{ t("extensions.studio.name") }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
           :disabled="!!busy"
           @click="fileInput?.click()"
         >
@@ -409,6 +423,14 @@ onMounted(refresh);
       <p class="ext-panel__muted">
         {{ t("extensions.empty.hint") }}
       </p>
+      <button
+        v-if="studioReady"
+        type="button"
+        class="btn btn-primary btn-sm"
+        @click="openStudio(t('extensions.studio.prefill'))"
+      >
+        {{ t("extensions.studio.name") }}
+      </button>
     </div>
 
     <ul
@@ -542,6 +564,28 @@ onMounted(refresh);
           >
             {{ busy === ext.name ? t("extensions.action.working") : t("extensions.action.reload") }}
           </button>
+          <template v-if="!ext.builtin && studioReady">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              :data-testid="`ext-ai-edit-${ext.name}`"
+              @click="openStudio(t('extensions.studio.editPrefill', { name: ext.name }))"
+            >
+              {{ t("extensions.studio.edit") }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              @click="openStudio(t('extensions.studio.restorePrefill', { name: ext.name }))"
+            >
+              {{ t("extensions.studio.restore") }}
+            </button>
+            <a
+              class="btn btn-ghost btn-sm"
+              :href="`/api/ext/extension-studio/export/${encodeURIComponent(ext.name)}`"
+              :download="`${ext.name}.zip`"
+            >{{ t("extensions.studio.export") }}</a>
+          </template>
           <button
             v-if="!ext.builtin"
             type="button"

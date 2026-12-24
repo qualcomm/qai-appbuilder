@@ -374,7 +374,7 @@ skills/demo-kit/SKILL.md
 
 | 键 | 说明 |
 |---|---|
-| `ui.icon` | “扩展”菜单里的图标（emoji） |
+| `ui.icon` | 扩展的图标（emoji），显示在模式标签上；“扩展”菜单里不显示 |
 | `prompts[]` | 追加提示词。`when`：`always` 或 `active`（用户选中本扩展时）；`text` 和 `file` 二选一 |
 | `tools.<工具名>.opens_panel` | 工具成功后打开弹窗 `<扩展名>:<id>`，在助手回答结束时打开 |
 | `tools.<工具名>.opens_panel_key` | 工具结果里单独一行 `<key>: <值>`，该值作为参数传给弹窗，同一个值只打开一次 |
