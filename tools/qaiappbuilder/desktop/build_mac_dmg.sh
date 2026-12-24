@@ -5,9 +5,9 @@
 # ---------------------------------------------------------------------
 # build_mac_dmg.sh - build "QAI Appbuilder.app" and its .dmg (Apple Silicon).
 #
-# The bundle carries its own Python runtime with the dependencies, uv, the
-# Playwright Chromium and the program files. It carries NO user data: the data
-# folder is created on the user's Mac at first launch.
+# A small package, like the Windows installer: the program files, uv and a locked
+# dependency list. Python, the dependencies and the headless Chromium are
+# downloaded on the user's Mac at first launch. No user data is packaged.
 #
 # Needs: macOS on Apple Silicon, uv (https://docs.astral.sh/uv/), network, and a
 # built frontend (frontend/dist). It does NOT need - and does not use - a set-up
@@ -25,7 +25,7 @@ APP_NAME="QAI Appbuilder"
 OUT_DIR="$ROOT/dist/mac"
 APP="$OUT_DIR/$APP_NAME.app"
 RES="$APP/Contents/Resources"
-PY_VERSION="3.13"
+PY_VERSION="3.13"   # keep in step with PY_VERSION in the launcher below
 
 # Same program folders and files as installer/build_installer.ps1 ($Dirs/$Files).
 DIRS="src apps interfaces scripts factory config skills tools samples memory"
@@ -49,18 +49,10 @@ say "version $VERSION (build $BUILD_ID)"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-
-# Company TLS inspection: let the Chromium downloader (node) and uv trust the
-# keychain certificates. Harmless where there is no inspection.
-export UV_SYSTEM_CERTS=1
-if [ -z "${NODE_EXTRA_CA_CERTS:-}" ]; then
-  security find-certificate -a -p /Library/Keychains/System.keychain \
-    /System/Library/Keychains/SystemRootCertificates.keychain > "$WORK/ca.pem" 2>/dev/null || true
-  [ -s "$WORK/ca.pem" ] && export NODE_EXTRA_CA_CERTS="$WORK/ca.pem"
-fi
+export UV_SYSTEM_CERTS=1   # company TLS inspection: trust the keychain certificates
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$RES/app" "$RES/runtime/bin" "$RES/browsers"
+mkdir -p "$APP/Contents/MacOS" "$RES/app" "$RES/runtime/bin"
 
 # --- program files ---
 # In a git checkout take the COMMITTED files only, so nothing a developer's own
@@ -83,56 +75,13 @@ mkdir -p "$RES/app/frontend"
 rsync -a --exclude='.DS_Store' "$ROOT/frontend/dist/" "$RES/app/frontend/dist/"
 echo "$BUILD_ID" > "$RES/app/.bundle_id"
 
-# --- Python runtime + dependencies (built here, from pyproject.toml) ---
-say "downloading Python $PY_VERSION..."
-UV_PYTHON_INSTALL_DIR="$WORK/py" "$UV" python install "$PY_VERSION" --no-bin >/dev/null
-PY_DIR="$(find "$WORK/py" -maxdepth 1 -type d -name "cpython-$PY_VERSION.*-macos-aarch64-none" | head -1)"
-[ -n "$PY_DIR" ] || die "uv did not provide a Python runtime"
-rsync -a "$PY_DIR/" "$RES/runtime/python/"
-PY="$RES/runtime/python/bin/python3"
-
-say "installing dependencies into the bundled Python..."
-"$UV" pip install --python "$PY" --break-system-packages --link-mode copy \
-  -r "$ROOT/pyproject.toml" --extra search
+# --- locked dependencies: every user installs exactly these, verified by hash ---
+say "locking dependencies..."
+"$UV" pip compile pyproject.toml --extra search \
+  --python-version "$PY_VERSION" --python-platform aarch64-apple-darwin \
+  --generate-hashes --no-header --no-annotate --quiet \
+  -o "$RES/app/requirements-macos.lock"
 cp "$UV" "$RES/runtime/bin/uv"
-
-say "downloading Chromium for the browser tools..."
-install_chromium() { PLAYWRIGHT_BROWSERS_PATH="$RES/browsers" "$PY" -B -m playwright install chromium; }
-if ! install_chromium; then
-  # The official CDN redirects to Google storage, which some networks block.
-  # Same mirror as installer/_setup_env.bat uses.
-  say "download failed; retrying from the mirror..."
-  PLAYWRIGHT_DOWNLOAD_HOST="https://cdn.npmmirror.com/binaries/playwright" install_chromium \
-    || die "could not download Chromium"
-fi
-
-# Console scripts name the build location (and the builder's user name). Make them
-# relocatable: uv writes an sh trampoline ('''exec' '/path/python3' ...) when the
-# path has a space, which "QAI Appbuilder.app" does, and a plain shebang otherwise.
-for f in "$RES/runtime/python/bin"/*; do
-  [ -f "$f" ] && [ ! -L "$f" ] || continue
-  [ "$(head -c 2 "$f")" = "#!" ] || continue
-  BUNDLE_RES="$RES" perl -pi -e '
-    s{^\x27\x27\x27exec\x27 \x27\Q$ENV{BUNDLE_RES}\E[^\x27]*\x27}{\x27\x27\x27exec\x27 "\$(dirname -- "\$0")/python3"};
-    s{^#!\Q$ENV{BUNDLE_RES}\E.*$}{#!/usr/bin/env python3} if $. == 1;
-  ' "$f"
-done
-if grep -rIqF "$RES" "$RES/runtime/python/bin"; then
-  die "a script in the bundle still names the build location"
-fi
-find "$RES" -type d -name '__pycache__' -prune -exec rm -rf {} +
-rm -rf "$RES/browsers/.links"   # Playwright's own bookkeeping; names the build location
-# Ship the bytecode. Otherwise any Python started later (the agent's exec tool runs
-# this one) writes caches into the .app, which breaks its signature. Hash-based and
-# unchecked, so copying the app never makes them look stale.
-say "precompiling Python bytecode..."
-# -B and -f: the compiler's own imports would otherwise write caches first (naming
-# the build location), which it would then keep as up to date.
-"$PY" -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash \
-  -s "$RES" -p "QAI-Appbuilder" "$RES/runtime/python/lib" >/dev/null 2>&1 || true
-if grep -r -q -a -F "$RES" "$RES"; then
-  die "a file in the bundle still names the build location"
-fi
 
 # --- icon ---
 ICON_SRC="$ROOT/desktop/src-tauri/icons/icon.png"
@@ -174,32 +123,62 @@ PLIST
 cat > "$APP/Contents/MacOS/launch" <<'LAUNCH'
 #!/bin/bash
 # QAI Appbuilder launcher.
-#   1st open : copy the program files to the user's folder, create data/, start
-#              the backend and open the browser.
-#   next open: if the backend is running, offer "open page" or "stop service".
+#   double-click : if the backend runs, offer "open page" / "stop service";
+#                  otherwise start the work in the background (--run) and exit.
+#   --run        : copy the program files to the user's folder, set up Python,
+#                  the dependencies and headless Chromium if needed (progress in
+#                  the browser), create data/, start the backend, open the page.
 # Nothing is ever written inside the .app (that would break its signature).
 set -u
 
+SELF="$(cd "$(dirname "$0")" && pwd)/launch"
 RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
-SUPPORT="$HOME/Library/Application Support/QAI Appbuilder"
+SUPPORT="${QAI_HOME:-$HOME/Library/Application Support/QAI Appbuilder}"
 APP_ROOT="$SUPPORT/app"
+ENVS="$APP_ROOT/envs"
+VENV="$ENVS/venv"
+PY="$VENV/bin/python"
+BROWSERS="$ENVS/ms-playwright"
+UV="$RES/runtime/bin/uv"
+LOCK="$RES/app/requirements-macos.lock"
+MARKER="$ENVS/.setup_ok"
 LOG="$SUPPORT/launcher.log"
 PIDFILE="$SUPPORT/server.pid"
-PY="$RES/runtime/python/bin/python3"
+RUNPID="$SUPPORT/launcher.pid"
+PAGE="$SUPPORT/progress.html"
+STATE="$SUPPORT/progress.state"
+PY_VERSION="3.13"
 PORT="${QAI_PORT:-8989}"
 # "localhost", not 127.0.0.1: the SSO callback is http://localhost:<port>/callback
 # and the session cookie must belong to the origin the user's tab is on.
 URL="http://localhost:$PORT/"
+
+# Fallback mirrors, the same as the Windows installer (scripts/setup/net_config.ps1).
+CN_PYTHON="https://registry.npmmirror.com/-/binary/python-build-standalone/"
+CN_PYPI="https://pypi.tuna.tsinghua.edu.cn/simple"
+CN_PLAYWRIGHT="https://cdn.npmmirror.com/binaries/playwright"
 
 mkdir -p "$SUPPORT"
 
 case "$(defaults read -g AppleLanguages 2>/dev/null | sed -n 2p)" in
   *zh*) T_RUNNING="QAI Appbuilder 正在运行。"; T_STOP="停止服务"; T_OPEN="打开页面"
         T_OK="好"; T_STARTING="正在启动，请稍候…"; T_STOPPED="服务已停止。"
-        T_BUSY="端口 $PORT 已被其它程序占用，无法启动。"; T_FAIL="启动失败。日志目录：" ;;
+        T_BUSY="端口 $PORT 已被其它程序占用，无法启动。"; T_FAIL="启动失败。日志目录："
+        T_TITLE="正在准备 QAI Appbuilder"
+        T_NOTE="首次启动需要下载运行环境（约 250 MB），请保持网络连接。完成后本页会自动打开应用。"
+        T_S1="下载 Python"; T_S2="安装依赖"; T_S3="下载浏览器组件"; T_S4="初始化数据"; T_S5="启动服务"
+        T_READY="已就绪，正在打开应用…"; T_LINK="打开 QAI Appbuilder"
+        T_FAILED="安装未完成"; T_RETRY="请检查网络后再次打开 QAI Appbuilder，会从中断处继续。日志："
+        T_DISK="磁盘空间不足，需要至少 2 GB 可用空间。" ;;
   *)    T_RUNNING="QAI Appbuilder is running."; T_STOP="Stop service"; T_OPEN="Open page"
         T_OK="OK"; T_STARTING="Starting, please wait..."; T_STOPPED="The service has been stopped."
-        T_BUSY="Port $PORT is used by another program, so it cannot start."; T_FAIL="Failed to start. Logs: " ;;
+        T_BUSY="Port $PORT is used by another program, so it cannot start."; T_FAIL="Failed to start. Logs: "
+        T_TITLE="Setting up QAI Appbuilder"
+        T_NOTE="The first launch downloads the runtime (about 250 MB). Stay connected; the app opens here when done."
+        T_S1="Download Python"; T_S2="Install dependencies"; T_S3="Download browser component"; T_S4="Create data"; T_S5="Start the service"
+        T_READY="Ready, opening the app..."; T_LINK="Open QAI Appbuilder"
+        T_FAILED="Setup did not finish"; T_RETRY="Check the network and open QAI Appbuilder again; it continues where it stopped. Log: "
+        T_DISK="Not enough disk space: at least 2 GB must be free." ;;
 esac
 
 alert() {
@@ -212,94 +191,212 @@ server_pid() {
   pid="$(cat "$PIDFILE" 2>/dev/null)" || return 1
   [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -q "apps.cli.serve" && echo "$pid"
 }
+running_setup() {
+  local pid
+  pid="$(cat "$RUNPID" 2>/dev/null)" || return 1
+  [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -q -- "launch --run"
+}
 
-if PID="$(server_pid)"; then
-  CHOICE="$(osascript -e "button returned of (display dialog \"$T_RUNNING\" buttons {\"$T_STOP\", \"$T_OPEN\"} default button \"$T_OPEN\" with title \"QAI Appbuilder\")" 2>/dev/null)"
-  if [ "$CHOICE" = "$T_STOP" ]; then
-    kill "$PID" 2>/dev/null
-    for _ in $(seq 1 40); do server_pid >/dev/null || break; sleep 0.5; done
-    rm -f "$PIDFILE"
-    notify "$T_STOPPED"
-  elif [ "$CHOICE" = "$T_OPEN" ]; then
-    open "$URL"
+# ---------------------------------------------------------------- double-click
+if [ "${1:-}" != "--run" ]; then
+  if PID="$(server_pid)"; then
+    CHOICE="$(osascript -e "button returned of (display dialog \"$T_RUNNING\" buttons {\"$T_STOP\", \"$T_OPEN\"} default button \"$T_OPEN\" with title \"QAI Appbuilder\")" 2>/dev/null)"
+    if [ "$CHOICE" = "$T_STOP" ]; then
+      kill "$PID" 2>/dev/null
+      for _ in $(seq 1 40); do server_pid >/dev/null || break; sleep 0.5; done
+      rm -f "$PIDFILE"
+      notify "$T_STOPPED"
+    elif [ "$CHOICE" = "$T_OPEN" ]; then
+      open "$URL"
+    fi
+  elif running_setup; then
+    [ -f "$PAGE" ] && open "$PAGE"
+  elif lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    alert "$T_BUSY"
+    exit 1
+  else
+    nohup "$SELF" --run </dev/null >/dev/null 2>&1 &
   fi
   exit 0
 fi
-if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  alert "$T_BUSY"
+
+# ---------------------------------------------------------------------- worker
+echo $$ > "$RUNPID"
+PAGE_PID=""
+cleanup() { [ -n "$PAGE_PID" ] && kill "$PAGE_PID" 2>/dev/null; rm -f "$RUNPID"; }
+trap cleanup EXIT
+exec >>"$LOG" 2>&1
+echo "=== $(date) launch, bundle $(cat "$RES/app/.bundle_id")"
+
+# --- progress page (only shown when the environment has to be set up) ---
+SHOW_PAGE=0
+render() {  # running | ready | failed
+  {
+    echo '<!doctype html><meta charset="utf-8">'
+    [ "$1" = running ] && echo '<meta http-equiv="refresh" content="2">'
+    [ "$1" = ready ] && echo "<meta http-equiv=\"refresh\" content=\"1; url=$URL\">"
+    echo "<title>$T_TITLE</title>"
+    echo '<style>body{font:15px -apple-system,sans-serif;max-width:680px;margin:48px auto;color:#222;padding:0 20px}
+ul{padding-left:0}li{list-style:none;margin:8px 0}.wait{color:#999}.run{font-weight:600}.fail{color:#c00}
+pre{background:#f4f4f6;padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all}</style>'
+    echo "<h2>$T_TITLE</h2><p>$T_NOTE</p><ul>"
+    while IFS='|' read -r status label; do
+      case "$status" in
+        done) mark="✅" ;; run) mark="⏳" ;; fail) mark="❌" ;; skip) mark="⚠️" ;; *) mark="▫️" ;;
+      esac
+      echo "<li class=\"$status\">$mark $label</li>"
+    done < "$STATE"
+    echo '</ul>'
+    [ "$1" = ready ] && echo "<p><b>$T_READY</b></p><p><a href=\"$URL\">$T_LINK</a></p>"
+    [ "$1" = failed ] && echo "<p class=\"fail\"><b>$T_FAILED</b><br>${2:-}</p><p>$T_RETRY$LOG</p>"
+    echo '<pre>'
+    tail -n 12 "$LOG" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+    echo '</pre>'
+  } > "$PAGE.tmp" && mv -f "$PAGE.tmp" "$PAGE"
+}
+step() {  # <number> <wait|run|done|fail|skip>
+  awk -F'|' -v n="$1" -v s="$2" 'BEGIN{OFS="|"} NR==n{$1=s} {print}' "$STATE" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+}
+start_page() {
+  SHOW_PAGE=1
+  printf 'wait|%s\n' "$T_S1" "$T_S2" "$T_S3" "$T_S4" "$T_S5" > "$STATE"
+  render running
+  ( while sleep 2 && kill -0 $$ 2>/dev/null; do render running; done ) &
+  PAGE_PID=$!
+  open "$PAGE"
+}
+stop_page() { [ -n "$PAGE_PID" ] && { kill "$PAGE_PID" 2>/dev/null; wait "$PAGE_PID" 2>/dev/null; PAGE_PID=""; }; }
+fail() {  # <step number> <message>
+  echo "ERROR: $2"
+  if [ "$SHOW_PAGE" = 1 ]; then stop_page; step "$1" fail; render failed "$2"; notify "$T_FAILED"
+  else alert "$T_FAIL$SUPPORT"; fi
   exit 1
+}
+mark_step() { if [ "$SHOW_PAGE" = 1 ]; then step "$1" "$2"; fi; }
+
+# --- program files ---
+# They live in the user's folder: the app writes next to them (data/, memory/,
+# envs/, its default workspace). Refresh them when the bundle changed, keeping
+# what belongs to the user - as the Windows installer does on upgrade.
+NEEDS_INIT=0
+if ! cmp -s "$RES/app/.bundle_id" "$APP_ROOT/.bundle_id"; then
+  mkdir -p "$APP_ROOT/config" "$APP_ROOT/skills" "$APP_ROOT/memory" "$APP_ROOT/frontend"
+  for d in src apps interfaces scripts factory tools samples frontend/dist; do
+    mkdir -p "$APP_ROOT/$d"
+    rsync -a --delete "$RES/app/$d/" "$APP_ROOT/$d/"
+  done
+  rsync -a "$RES/app/skills/" "$APP_ROOT/skills/"                 # keeps user-installed skills
+  rsync -a --ignore-existing "$RES/app/config/" "$APP_ROOT/config/"
+  [ -f "$APP_ROOT/memory/USER.md" ] || cp "$RES/app/memory/USER.md" "$APP_ROOT/memory/USER.md"
+  rsync -a --exclude='USER.md' "$RES/app/memory/" "$APP_ROOT/memory/"
+  cp "$RES/app/pyproject.toml" "$RES/app/build_info.json" "$APP_ROOT/"
+  NEEDS_INIT=1
+fi
+mkdir -p "$ENVS"
+
+export UV_PYTHON_INSTALL_DIR="$ENVS/python"
+export UV_CACHE_DIR="$ENVS/uv-cache"
+export UV_SYSTEM_CERTS=1 UV_NO_PROGRESS=1 UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}"
+export PYTHONNOUSERSITE=1
+export LANG="${LANG:-en_US.UTF-8}"
+cd "$APP_ROOT" || exit 1
+
+get_chromium() {
+  PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$PY" -m playwright install --only-shell chromium && return 0
+  echo "download failed; retrying from the mirror..."
+  PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" PLAYWRIGHT_DOWNLOAD_HOST="$CN_PLAYWRIGHT" \
+    "$PY" -m playwright install --only-shell chromium
+}
+have_chromium() { ls -d "$BROWSERS"/chromium_headless_shell-* >/dev/null 2>&1; }
+
+# --- environment: needed on the first launch and when the dependencies change ---
+ENV_ID="$(shasum "$LOCK" | cut -d' ' -f1)-$PY_VERSION"
+if [ "$(cat "$MARKER" 2>/dev/null)" != "$ENV_ID" ] || ! "$PY" -c '' >/dev/null 2>&1; then
+  rm -f "$MARKER"
+  # Company TLS inspection: the Chromium downloader (node) must trust the keychain.
+  security find-certificate -a -p /Library/Keychains/System.keychain \
+    /System/Library/Keychains/SystemRootCertificates.keychain > "$SUPPORT/ca.pem" 2>/dev/null
+  [ -s "$SUPPORT/ca.pem" ] && export NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-$SUPPORT/ca.pem}"
+  start_page
+  free_kb="$(df -k "$SUPPORT" | awk 'NR==2{print $4}')"
+  [ "${free_kb:-0}" -ge 2097152 ] || fail 1 "$T_DISK"
+
+  step 1 run
+  if ! "$UV" python install "$PY_VERSION" --no-bin; then
+    echo "download failed; retrying from the mirror..."
+    UV_PYTHON_INSTALL_MIRROR="$CN_PYTHON" "$UV" python install "$PY_VERSION" --no-bin || fail 1 "$T_S1"
+  fi
+  step 1 done
+
+  step 2 run
+  if ! "$PY" -c '' >/dev/null 2>&1; then
+    "$UV" venv "$VENV" --python "$PY_VERSION" --python-preference only-managed --clear || fail 2 "$T_S2"
+  fi
+  if ! "$UV" pip install --python "$PY" --require-hashes -r "$LOCK"; then
+    echo "download failed; retrying from the mirror..."
+    "$UV" pip install --python "$PY" --require-hashes -r "$LOCK" --index-url "$CN_PYPI" || fail 2 "$T_S2"
+  fi
+  step 2 done
+
+  # The browser tools work without it, so a failure does not stop the setup.
+  step 3 run
+  if get_chromium; then step 3 done; else step 3 skip; echo "WARNING: Chromium not downloaded"; fi
+  echo "$ENV_ID" > "$MARKER"
 fi
 
-notify "$T_STARTING"
-{
-  echo "=== $(date) launch, bundle $(cat "$RES/app/.bundle_id")"
+export PYTHONPATH="$APP_ROOT/src:$APP_ROOT"
+export VIRTUAL_ENV="$VENV"
+export PATH="$VENV/bin:$RES/runtime/bin:$PATH"
+export PLAYWRIGHT_BROWSERS_PATH="$BROWSERS"
 
-  # Program files live in the user's folder: the app writes next to them (data/,
-  # memory/, envs/, its default workspace). Refresh them when the bundle changed,
-  # keeping what belongs to the user - as the Windows installer does on upgrade.
-  NEEDS_INIT=0
-  if ! cmp -s "$RES/app/.bundle_id" "$APP_ROOT/.bundle_id"; then
-    mkdir -p "$APP_ROOT/config" "$APP_ROOT/skills" "$APP_ROOT/memory" "$APP_ROOT/frontend"
-    for d in src apps interfaces scripts factory tools samples frontend/dist; do
-      mkdir -p "$APP_ROOT/$d"
-      rsync -a --delete "$RES/app/$d/" "$APP_ROOT/$d/"
-    done
-    rsync -a "$RES/app/skills/" "$APP_ROOT/skills/"                 # keeps user-installed skills
-    rsync -a --ignore-existing "$RES/app/config/" "$APP_ROOT/config/"
-    [ -f "$APP_ROOT/memory/USER.md" ] || cp "$RES/app/memory/USER.md" "$APP_ROOT/memory/USER.md"
-    rsync -a --exclude='USER.md' "$RES/app/memory/" "$APP_ROOT/memory/"
-    cp "$RES/app/pyproject.toml" "$RES/app/build_info.json" "$APP_ROOT/"
-    NEEDS_INIT=1
-  fi
+# --- data/ (seeds factory defaults and migrates; safe to repeat) ---
+[ "$SHOW_PAGE" = 1 ] || notify "$T_STARTING"
+mark_step 4 run
+if [ "$NEEDS_INIT" = 1 ] || [ ! -f "$APP_ROOT/data/init_manifest.json" ]; then
+  "$PY" -m scripts.init.install --apply --factory-root "$APP_ROOT/factory" \
+    --data-root "$APP_ROOT/data" \
+    --sql-migrations "$APP_ROOT/src/qai/platform/persistence/migrations_sql" \
+    --secret-backend auto --skip compile_factory || fail 4 "$T_S4"
+  cp "$RES/app/.bundle_id" "$APP_ROOT/.bundle_id"
+fi
+mark_step 4 done
 
-  export PYTHONPATH="$APP_ROOT/src:$APP_ROOT"
-  export PYTHONPYCACHEPREFIX="$SUPPORT/pycache"
-  export PYTHONNOUSERSITE=1
-  export PATH="$RES/runtime/python/bin:$RES/runtime/bin:$PATH"
-  export PLAYWRIGHT_BROWSERS_PATH="$RES/browsers"
-  export LANG="${LANG:-en_US.UTF-8}"
-  cd "$APP_ROOT" || exit 1
-
-  # Create / migrate data/ (seeds factory defaults; safe to repeat).
-  if [ "$NEEDS_INIT" = 1 ] || [ ! -f "$APP_ROOT/data/init_manifest.json" ]; then
-    if "$PY" -m scripts.init.install --apply --factory-root "$APP_ROOT/factory" \
-        --data-root "$APP_ROOT/data" \
-        --sql-migrations "$APP_ROOT/src/qai/platform/persistence/migrations_sql" \
-        --secret-backend auto --skip compile_factory; then
-      cp "$RES/app/.bundle_id" "$APP_ROOT/.bundle_id"
-    else
-      echo "data initialisation failed"
-    fi
-  fi
-
-  # Right after a stop the port can stay in TIME_WAIT for up to a minute, and the
-  # backend's own free-port probe refuses it then: wait for it instead of failing.
-  for _ in $(seq 1 90); do
-    "$PY" -B -c 'import socket,sys; socket.socket().bind(("127.0.0.1", int(sys.argv[1])))' "$PORT" 2>/dev/null && break
-    sleep 1
-  done
-
-  nohup "$PY" -m apps.cli.serve --host 127.0.0.1 --port "$PORT" </dev/null >>"$SUPPORT/server.log" 2>&1 &
-  echo $! > "$PIDFILE"
-} >> "$LOG" 2>&1
-
+# --- backend ---
+mark_step 5 run
+# Right after a stop the port can stay in TIME_WAIT for up to a minute, and the
+# backend's own free-port probe refuses it then: wait for it instead of failing.
+for _ in $(seq 1 90); do
+  "$PY" -c 'import socket,sys; socket.socket().bind(("127.0.0.1", int(sys.argv[1])))' "$PORT" 2>/dev/null && break
+  sleep 1
+done
+nohup "$PY" -m apps.cli.serve --host 127.0.0.1 --port "$PORT" </dev/null >>"$SUPPORT/server.log" 2>&1 &
+echo $! > "$PIDFILE"
 for _ in $(seq 1 180); do
   healthy && break
   server_pid >/dev/null || break
   sleep 0.5
 done
-if healthy; then
-  open "$URL"
+healthy || fail 5 "$T_S5"
+mark_step 5 done
+
+if [ "$SHOW_PAGE" = 1 ]; then
+  stop_page
+  render ready      # the progress tab moves on to the app by itself
+  notify "$T_READY"
 else
-  alert "$T_FAIL$SUPPORT"
-  exit 1
+  open "$URL"
+  # A browser component that failed earlier is retried quietly, after the start.
+  have_chromium || get_chromium || echo "WARNING: Chromium still not downloaded"
 fi
 LAUNCH
 chmod +x "$APP/Contents/MacOS/launch"
 
-# --- the package must not contain anybody's data ---
+# --- the package must not contain anybody's data or name the build location ---
 [ ! -e "$RES/app/data" ] || die "data/ ended up in the bundle"
 [ ! -e "$RES/app/envs" ] || die "envs/ ended up in the bundle"
+if grep -r -q -a -F "$ROOT" "$RES"; then
+  die "a file in the bundle names the build location"
+fi
 
 # --- ad-hoc signature (no Apple Developer ID yet) ---
 # Gives Gatekeeper a consistent bundle ("unidentified developer" instead of
@@ -317,7 +414,7 @@ rm -f "$DMG"
 say "creating the dmg..."
 # makehybrid builds the image without mounting it. "hdiutil create -srcfolder"
 # copies file by file into a mounted volume, which endpoint security (DLP /
-# antivirus treating it as removable media) slows to hours for this many files.
+# antivirus treating it as removable media) can slow to hours.
 hdiutil makehybrid -hfs -hfs-volume-name "$APP_NAME" -o "$WORK/raw.dmg" "$WORK/dmg" >/dev/null
 hdiutil convert "$WORK/raw.dmg" -format UDZO -o "$DMG" >/dev/null
 hdiutil verify "$DMG" >/dev/null 2>&1 || die "dmg verification failed"
