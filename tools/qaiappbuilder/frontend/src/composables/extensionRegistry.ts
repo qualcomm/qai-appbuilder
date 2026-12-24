@@ -19,6 +19,8 @@ export interface OverlayEntry {
   component: Component;
   when?: (ctx: { activeMode: string | null }) => boolean;
   onAppMounted?: () => Promise<void> | void;
+  /** appbuilder only. `false`: it places itself and stays open until it closes itself. */
+  dismissible?: boolean;
 }
 
 export interface ComposerActionEntry {
@@ -100,7 +102,7 @@ export function noteComposerClick(button: Element): void {
 export function openOverlay(id: string, props: Record<string, unknown> = {}): boolean {
   const entry = overlays.get(id);
   if (!entry) return false;
-  const anchor = clicked && Date.now() - clicked.at < ANCHOR_TTL_MS ? clicked.anchor : undefined;
+  const anchor = entry.dismissible !== false && clicked && Date.now() - clicked.at < ANCHOR_TTL_MS ? clicked.anchor : undefined;
   clicked = null;
   // One window above the toolbar at a time: the owner's others would sit under this one.
   if (anchor) {

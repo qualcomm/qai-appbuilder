@@ -1,14 +1,80 @@
 // Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
 // SPDX-License-Identifier: BSD-3-Clause
 
-// The quick-start panel: how to get and save the QSC API key, what the extension
-// can do, and examples to click. A click sends the example as the next chat
-// message and closes the dialog. All text is fixed, so nothing here asks the model.
-// Route A: the host's Vue instance; no bare imports or template compiler.
-export function activate(api) {
-  const { h, ref, reactive, computed, onMounted } = api.vue;
-  const isEnglish = computed(() => String(api.locale || "zh-CN").startsWith("en"));
+// Qualcomm Package Manager front end, on appbuilder and on ModelBuilder.
+//
+// Three windows (Get started, Request CR delivery, Settings) and the mode toolbar that opens
+// them. All are centred. Get started and Settings are short visits: they replace each other and
+// their button closes them again; a click outside closes Get started only (Settings may hold a
+// half-typed key). Request CR delivery is filled in while reading the chat, so it can be
+// minimised: it keeps what was typed until it is closed, also while another window is shown.
+//
+// The Get started panel sends each example as the next chat message. All text is fixed.
+// Plain ES module: no imports, synchronous activate(api), host Vue via api.vue.
+
+const EXT = "qualcomm-package-manager";
+const ROUTES = "/api/ext/qualcomm-package-manager";
+const CONFIG = "/api/extensions/qualcomm-package-manager/config";
+
+export function activate(host) {
+  const vue = host.vue;
+  const { h, ref, reactive, computed, watch, onMounted, onUnmounted, defineComponent, Teleport } = vue;
+  api_i18n(host);
+  const locale = host.i18n.locale;
+  const isEnglish = computed(() => String(locale.value || "zh-CN").startsWith("en"));
   const tr = (zh, en) => (isEnglish.value ? en : zh);
+  const toast = host.components.useToast();
+
+  // Which windows exist: at most one of Get started / Settings (`side`), and the delivery form,
+  // which may stay minimised (`tucked`) behind them.
+  const ui = reactive({ side: "", form: false, tucked: false });
+  const panels = [];
+  const isOpen = (id) => (id === "submit" ? ui.form : ui.side === id);
+  const isShown = (id) => isOpen(id) && !(id === "submit" && ui.tucked);
+  const close = (id) => {
+    if (id === "submit") {
+      ui.form = false;
+      ui.tucked = false;
+    } else if (ui.side === id) {
+      ui.side = "";
+    }
+  };
+  const closeAll = () => panels.forEach((panel) => close(panel.id));
+  // Put a window on screen; only one is visible at a time.
+  const reveal = (id) => {
+    if (id === "submit") {
+      ui.side = "";
+      ui.form = true;
+      ui.tucked = false;
+    } else {
+      ui.side = id;
+      if (ui.form) ui.tucked = true;
+    }
+  };
+  // The toolbar button: open; press again to close (the delivery form: to minimise).
+  const press = (id) => {
+    if (isShown(id)) {
+      if (id === "submit") ui.tucked = true;
+      else close(id);
+      return;
+    }
+    reveal(id);
+    host.overlays.open(EXT + ":" + id);
+  };
+
+  // What the three forms below use.
+  const api = {
+    vue,
+    panel: (spec) => panels.push(spec),
+    fetch: (path, init) => {
+      const options = { ...(init || {}) };
+      if (options.body !== undefined) options.body = JSON.stringify(options.body);
+      return host.http.json(ROUTES + "/" + path, options);
+    },
+    sendPrompt: (text) => host.composer.submit(text),
+    closePanel: close,
+    toast,
+  };
   const message = (error) => (error instanceof Error ? error.message : String(error));
 
   const QSC_URL = "https://softwarecenter.qualcomm.com/";
@@ -168,22 +234,33 @@ export function activate(api) {
 
   api.panel({
     id: "guide",
-    title: { en: "Get started", "zh-CN": "快速上手", "zh-TW": "快速上手" },
+    title: () => tr("快速上手", "Get started"),
     component: {
       name: "QpmQuickStart",
       setup() {
         const keySet = ref(null); // null = unknown yet
-        onMounted(async () => {
+        async function readKey() {
           try {
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
           } catch {
             keySet.value = null;
           }
+        }
+        // Back from being minimised: the key may have been saved in Settings meanwhile.
+        watch(
+          () => ui.tucked,
+          (tucked) => {
+            if (!tucked && ui.form) readKey();
+          },
+        );
+
+        onMounted(async () => {
+          await readKey();
         });
         function ask(item) {
           api.sendPrompt(item.ask());
-          if (typeof api.closePanel === "function") api.closePanel();
+          if (typeof api.closePanel === "function") api.closePanel("guide");
         }
 
         const flow = () =>
@@ -301,7 +378,7 @@ export function activate(api) {
 
   api.panel({
     id: "submit",
-    title: { en: "Request CR delivery", "zh-CN": "申请 CR 交付", "zh-TW": "申請 CR 交付" },
+    title: () => tr("申请 CR 交付", "Request CR delivery"),
     component: {
       name: "QpmSubmitSr",
       // `form_id`: set when the assistant just saved an ST form and the host opened this panel for it.
@@ -319,17 +396,28 @@ export function activate(api) {
         const notice = ref(""); // a check that found nothing to submit
         const keySet = ref(null);
 
-        onMounted(async () => {
+        async function readKey() {
           try {
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
           } catch {
             keySet.value = null;
           }
+        }
+        // Back from being minimised: the key may have been saved in Settings meanwhile.
+        watch(
+          () => ui.tucked,
+          (tucked) => {
+            if (!tucked && ui.form) readKey();
+          },
+        );
+
+        onMounted(async () => {
+          await readKey();
           // The assistant saved an ST form: fill the dialog with it. The user still has to check and confirm.
-          if (props.form_id) {
+          if (props.form_id || host.host_name !== "x_appbuilder") {
             try {
-              const r = await api.fetch(`forms/${encodeURIComponent(props.form_id)}`);
+              const r = await api.fetch(props.form_id ? "forms/" + encodeURIComponent(props.form_id) : "forms-latest");
               const saved = (r && r.form) || {};
               if (ST_KINDS.includes(saved.kind)) kind.value = saved.kind;
               for (const key of Object.keys(form)) if (saved[key] != null) form[key] = String(saved[key]);
@@ -433,7 +521,7 @@ export function activate(api) {
               disabled: busy.value || opts.shown === false,
               tabindex: opts.shown === false ? -1 : undefined,
               class: "config-input",
-              "data-testid": opts.shown === false ? undefined : `qpm-sr-${key}`,
+              "data-testid": opts.shown === false ? undefined : "qpm-sr-" + key,
               style: opts.multiline ? { resize: "vertical" } : undefined,
               onInput: (e) => {
                 form[key] = e.target.value;
@@ -456,7 +544,7 @@ export function activate(api) {
                   class: kind.value === k.id ? "rename-dialog-btn rename-dialog-btn--confirm" : "rename-dialog-btn rename-dialog-btn--cancel",
                   style: { flex: "1 1 0", minWidth: 0, padding: "var(--space-2) var(--space-3)" },
                   disabled: busy.value,
-                  "data-testid": `qpm-tab-${k.id}`,
+                  "data-testid": "qpm-tab-" + k.id,
                   onClick: () => pick(k.id),
                 },
                 k.label(),
@@ -483,7 +571,7 @@ export function activate(api) {
         // The fields of one tab. `shown` false = laid out but invisible (see formView).
         const fieldsFor = (id, shown) =>
           id === "create_st"
-            ? h("div", { key: id, style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" }, "aria-hidden": shown ? undefined : "true", "data-testid": `qpm-form-${id}` }, [
+            ? h("div", { key: id, style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" }, "aria-hidden": shown ? undefined : "true", "data-testid": "qpm-form-" + id }, [
                 h("div", { style: { display: "flex", gap: "var(--space-2)" } }, [
                   field("sp", tr("软件产品", "Software product"), "", { shown }),
                   field("base_build", tr("基线构建", "Base build"), tr("或填下面的 tag", "Or give a tag below"), { shown }),
@@ -498,7 +586,7 @@ export function activate(api) {
                 field("cr_ids", tr("CR 编号（可选）", "CR numbers (optional)"), tr("用逗号、空格或换行分隔，最多 30 个", "Separated by commas, spaces or new lines, at most 30"), { multiline: true, shown }),
               ])
             : id === "update_st"
-              ? h("div", { key: id, style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" }, "aria-hidden": shown ? undefined : "true", "data-testid": `qpm-form-${id}` }, [
+              ? h("div", { key: id, style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" }, "aria-hidden": shown ? undefined : "true", "data-testid": "qpm-form-" + id }, [
                   field("st_id", tr("ST 编号", "ST number"), "", { shown }),
                   field("subject", tr("新主题", "New subject"), "", { shown }),
                 ])
@@ -508,7 +596,7 @@ export function activate(api) {
               key: id,
               style: { ...column, gridArea: "1 / 1", visibility: shown ? "visible" : "hidden" },
               "aria-hidden": shown ? undefined : "true",
-              "data-testid": `qpm-form-${id}`,
+              "data-testid": "qpm-form-" + id,
             },
             [
               id === "add_cr"
@@ -521,8 +609,8 @@ export function activate(api) {
                 "cr_ids",
                 tr("CR 编号", "CR numbers"),
                 tr(
-                  `用逗号、空格或换行分隔，最多 ${id === "add_cr" ? 30 : 20} 个`,
-                  `Separated by commas, spaces or new lines, at most ${id === "add_cr" ? 30 : 20}`,
+                  "用逗号、空格或换行分隔，最多 " + (id === "add_cr" ? 30 : 20) + " 个",
+                  "Separated by commas, spaces or new lines, at most " + (id === "add_cr" ? 30 : 20),
                 ),
                 { multiline: true, shown },
               ),
@@ -582,7 +670,7 @@ export function activate(api) {
               ? h(
                   "div",
                   { style: { ...box, marginBottom: 0, borderColor: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-sr-nokey" },
-                  tr("还没有保存 QSC API key。请先打开“快速上手”保存。", "No QSC API key is saved yet. Open \"Get started\" and save it first."),
+                  tr("还没有保存 QSC API key。请先打开“设置”保存。", "No QSC API key is saved yet. Open \"Settings\" and save it first."),
                 )
               : null,
             tabs(),
@@ -597,7 +685,7 @@ export function activate(api) {
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-cancel", onClick: cancel }, tr("取消", "Cancel"))
                 : // Before a check nothing is pending: Cancel just closes the window.
-                  h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-close", onClick: () => api.closePanel() }, tr("取消", "Cancel")),
+                  h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--cancel", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-close", onClick: () => api.closePanel("submit") }, tr("取消", "Cancel")),
               checked.value
                 ? h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-confirm", onClick: confirm }, tr("确认提交到 QSC", "Confirm and submit to QSC"))
                 : h("button", { type: "button", class: "rename-dialog-btn rename-dialog-btn--confirm", style: btnStyle, disabled: busy.value, "data-testid": "qpm-sr-check", onClick: check }, busy.value ? tr("检查中…", "Checking…") : tr("检查", "Check")),
@@ -608,59 +696,341 @@ export function activate(api) {
   });
 
   // ---- the Settings dialog ----------------------------------------------------------------
-  // Everything here is the host's own settings form, the same one as Settings > Extensions >
-  // Configure: the fields (API key, user ID, timeout), saving, and the "Test connection" button
-  // (declared in extension.json as an action with "in_settings", handled in Python). The key is
-  // write-only: the page never gets it back. The user ID is not a secret, so it is shown.
-  // This panel only adds the "key saved?" line and a Cancel button.
+  // The app's own config route stores the values. The API key is write-only: the page never
+  // gets it back, and an empty box keeps the saved one. The user ID is not a secret.
+  const FIELDS = [
+    { key: "qsc_api_key", secret: true, label: () => "QSC API key",
+      hint: () => tr("你自己的 key。在 Qualcomm Software Center 网站生成：你的用户名 > Settings > API Keys > Generate。加密保存，之后不再显示。key 6 个月后过期。",
+        "Your own key. Generate it on the Qualcomm Software Center site: your username > Settings > API Keys > Generate. Stored encrypted, never shown again. Keys expire after 6 months.") },
+    { key: "qsc_user_id", label: () => tr("QSC 用户 ID（可选）", "QSC user ID (optional)"),
+      hint: () => tr("QSC 使用的请求人标识，可能是用户名或邮箱。只用来列出你自己的 Standard Request，不会查别人的。清空并保存即清除。",
+        "The requester identifier QSC uses; it may be a user name or an e-mail address. Only used to list your own Standard Requests, never anyone else's. Empty it and save to clear it.") },
+    { key: "timeout", number: true, label: () => tr("请求超时（秒）", "Request timeout (s)"),
+      hint: () => tr("等待 QSC 回应一次请求的最长时间。网络较慢时可调大。创建 Standard Request 和下载差异包始终至少等待 60 秒，这里设得更长时也对它们生效。",
+        "How long to wait for QSC to answer one request. Raise it on a slow network. Creating a Standard Request and downloading a diff always wait at least 60 s; a longer value here applies to them too.") },
+  ];
+
   api.panel({
     id: "settings",
-    title: { en: "Settings", "zh-CN": "设置", "zh-TW": "設定" },
+    title: () => tr("设置", "Settings"),
     component: {
       name: "QpmSettings",
       setup() {
-        const SettingsForm = api.components.SettingsForm;
         const keySet = ref(null);
         const error = ref("");
+        const busy = ref(false);
+        const result = ref(null); // { ok, message } of Test connection
+        const values = reactive({ qsc_api_key: "", qsc_user_id: "", timeout: "60" });
+        const saved = reactive({ qsc_api_key: "", qsc_user_id: "", timeout: "60" });
+        const dirty = computed(() => FIELDS.some((f) => values[f.key] !== saved[f.key]));
 
-        async function loadStatus() {
+        async function load() {
           try {
+            const config = await host.http.json(CONFIG);
+            const stored = (config && config.values) || {};
+            saved.qsc_api_key = "";
+            saved.qsc_user_id = String(stored.qsc_user_id || "");
+            saved.timeout = String(stored.timeout == null ? 60 : stored.timeout);
+            Object.assign(values, saved);
             const status = await api.fetch("status");
             keySet.value = Boolean(status && status.api_key_set);
           } catch (err) {
             error.value = message(err);
           }
         }
-        onMounted(loadStatus);
+        onMounted(load);
 
-        function onSaved() {
+        async function send(updates, done) {
+          if (busy.value) return;
+          busy.value = true;
           error.value = "";
-          api.toast.success(tr("已保存", "Saved"));
-          loadStatus();
+          result.value = null;
+          try {
+            await host.http.json(CONFIG, { method: "PUT", body: JSON.stringify({ values: updates }) });
+            toast.success(done);
+            await load();
+          } catch (err) {
+            error.value = message(err);
+          } finally {
+            busy.value = false;
+          }
         }
+        function save() {
+          const updates = {};
+          if (values.qsc_api_key.trim()) updates.qsc_api_key = values.qsc_api_key.trim();
+          if (values.qsc_user_id !== saved.qsc_user_id) updates.qsc_user_id = values.qsc_user_id.trim() || null;
+          if (values.timeout !== saved.timeout) updates.timeout = values.timeout === "" ? null : Number(values.timeout);
+          return send(updates, tr("已保存", "Saved"));
+        }
+        const clearKey = () => send({ qsc_api_key: null }, tr("已清除 API key", "API key removed"));
+
+        async function test() {
+          if (busy.value) return;
+          busy.value = true;
+          error.value = "";
+          result.value = null;
+          try {
+            result.value = await api.fetch("test", { method: "POST", body: { lang: locale.value } });
+          } catch (err) {
+            error.value = message(err);
+          } finally {
+            busy.value = false;
+          }
+        }
+
+        const button = (testid, label, onClick, disabled, primary) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: primary ? "rename-dialog-btn rename-dialog-btn--confirm" : "rename-dialog-btn rename-dialog-btn--cancel",
+              style: btnStyle,
+              disabled: busy.value || disabled,
+              "data-testid": testid,
+              onClick,
+            },
+            label,
+          );
+        const input = (field) =>
+          h("label", { style: { display: "flex", flexDirection: "column", gap: "var(--space-1)" } }, [
+            h("span", { style: labelStyle }, field.label()),
+            h("input", {
+              class: "config-input",
+              type: field.secret ? "password" : field.number ? "number" : "text",
+              autocomplete: field.secret ? "new-password" : "off",
+              placeholder: field.secret && keySet.value ? tr("已保存，留空则保持不变", "Saved; leave empty to keep it") : "",
+              value: values[field.key],
+              disabled: busy.value,
+              "data-testid": "qpm-set-" + field.key,
+              onInput: (e) => {
+                values[field.key] = e.target.value;
+                result.value = null;
+              },
+            }),
+            h("span", { style: muted }, field.hint()),
+          ]);
 
         return () =>
           h("div", { style: { ...root, display: "flex", flexDirection: "column", gap: "var(--space-3)" } }, [
-            // Cancel closes this dialog; nothing unsaved is kept (the form re-reads when reopened).
-            h(SettingsForm, { onSaved, cancellable: true, onCancel: () => api.closePanel() }, {
-              default: () => [
-                h(
-                  "div",
-                  {
-                    style: { fontWeight: "bold", color: keySet.value ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
-                    "data-testid": "qpm-key-state",
-                  },
-                  keySet.value === null
-                    ? ""
-                    : keySet.value
-                      ? tr("✓ 已保存 API key", "✓ API key saved")
-                      : tr("还没有保存 API key。不要把 key 发到聊天里；怎么获取见“快速上手”。", "No API key saved yet. Never paste the key into the chat; \"Get started\" shows how to get one."),
-                ),
-              ],
-            }),
+            ...FIELDS.map(input),
+            h(
+              "div",
+              {
+                style: { fontWeight: "bold", color: keySet.value ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" },
+                "data-testid": "qpm-key-state",
+              },
+              keySet.value === null
+                ? ""
+                : keySet.value
+                  ? tr("✓ 已保存 API key", "✓ API key saved")
+                  : tr("还没有保存 API key。不要把 key 发到聊天里；怎么获取见“快速上手”。", "No API key saved yet. Never paste the key into the chat; \"Get started\" shows how to get one."),
+            ),
             error.value ? h("div", { style: { color: "var(--danger, #d33)" }, role: "alert", "data-testid": "qpm-set-error" }, error.value) : null,
+            result.value
+              ? h(
+                  "div",
+                  { role: "status", style: { color: result.value.ok ? "var(--success, #2a9d5c)" : "var(--danger, #d33)" }, "data-testid": "qpm-set-result" },
+                  result.value.message,
+                )
+              : null,
+            h("div", { style: { display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: "var(--space-2)" } }, [
+              keySet.value ? button("qpm-set-clear", tr("清除 key", "Remove key"), clearKey, false) : null,
+              button("qpm-set-test", tr("测试连接", "Test connection"), test, dirty.value),
+              button("qpm-set-cancel", tr("取消", "Cancel"), () => close("settings"), false),
+              button("qpm-set-save", tr("保存", "Save"), save, !dirty.value, true),
+            ]),
           ]);
       },
     },
   });
+
+  // ---- the window frame ------------------------------------------------------------------
+  const layer = {
+    position: "fixed", inset: "0", zIndex: 1000, display: "flex", alignItems: "center",
+    justifyContent: "center", padding: "var(--space-4)", pointerEvents: "none",
+  };
+  const windowStyle = {
+    pointerEvents: "auto", boxSizing: "border-box", width: "min(520px, 94vw)", maxHeight: "76vh",
+    overflowY: "auto", padding: "var(--space-4)", display: "flex", flexDirection: "column",
+    gap: "var(--space-3)", background: "var(--bg-secondary)", color: "var(--text-primary)",
+    borderRadius: "var(--radius-lg, 10px)",
+    boxShadow: "0 8px 32px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border)",
+  };
+  const headerStyle = {
+    position: "sticky", top: "calc(-1 * var(--space-4))", zIndex: 1, display: "flex", alignItems: "center",
+    gap: "var(--space-2)", margin: "calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0",
+    padding: "var(--space-3) var(--space-4)", background: "var(--bg-secondary)", fontWeight: "bold",
+  };
+  const headerButton = (testid, title, label, onClick, style) =>
+    h(
+      "button",
+      { type: "button", class: "btn btn-ghost btn-sm", style, title, "aria-label": title, "data-testid": testid, onClick },
+      label,
+    );
+
+  function frameOf(panel) {
+    return defineComponent({
+      name: "QpmWindow",
+      props: { open: { type: Boolean, default: false }, form_id: { type: String, default: "" } },
+      emits: ["close"],
+      setup(props, { emit }) {
+        // Rebuilt for every new opening, so a closed window starts empty again.
+        const round = ref(0);
+        const formId = ref("");
+        // The app opened it (a finished tool, a slash command) rather than the toolbar.
+        watch(
+          () => [props.open, props.form_id],
+          () => {
+            if (!props.open) return;
+            if (props.form_id && props.form_id !== formId.value) {
+              formId.value = props.form_id;
+              round.value += 1;
+              reveal(panel.id);
+            } else if (!isOpen(panel.id)) {
+              reveal(panel.id);
+            }
+          },
+          { immediate: true },
+        );
+        // Closed by any route: tell the host, and start empty next time.
+        watch(
+          () => isOpen(panel.id),
+          (mine) => {
+            if (mine) return;
+            formId.value = "";
+            round.value += 1;
+            emit("close");
+          },
+        );
+        // Esc works without a click into the window first.
+        const box = ref(null);
+        watch(
+          () => isShown(panel.id),
+          (shown) => {
+            if (shown && box.value) box.value.focus();
+          },
+          { flush: "post" },
+        );
+        const focusBox = (el) => {
+          const fresh = el && el !== box.value;
+          box.value = el;
+          if (fresh) queueMicrotask(() => el.isConnected && el.focus());
+        };
+        if (panel.id === "guide") {
+          const outside = (e) => {
+            if (!isOpen(panel.id) || !box.value || box.value.contains(e.target)) return;
+            // Its own toolbar button closes it through press().
+            if (e.target.closest && e.target.closest('[data-testid="qpm-open-guide"]')) return;
+            close(panel.id);
+          };
+          onMounted(() => document.addEventListener("mousedown", outside, true));
+          onUnmounted(() => document.removeEventListener("mousedown", outside, true));
+        }
+        return () =>
+          !isOpen(panel.id)
+            ? null
+            : h(Teleport, { to: "body" }, [
+                h("div", { style: { ...layer, display: isShown(panel.id) ? "flex" : "none" } }, [
+                  h(
+                    "div",
+                    {
+                      ref: focusBox,
+                      role: "dialog",
+                      "aria-label": panel.title(),
+                      tabindex: -1,
+                      style: windowStyle,
+                      "data-testid": "qpm-window-" + panel.id,
+                      onKeydown: (e) => {
+                        if (e.key === "Escape" && !e.isComposing) close(panel.id);
+                      },
+                    },
+                    [
+                      h("div", { style: headerStyle }, [
+                        h("span", panel.title()),
+                        panel.id === "submit"
+                          ? headerButton("qpm-window-minimize", tr("最小化", "Minimise"), "\u2212", () => (ui.tucked = true), { marginLeft: "auto" })
+                          : null,
+                        headerButton("qpm-window-close", tr("关闭", "Close"), "\u2715", () => close(panel.id),
+                          panel.id === "submit" ? undefined : { marginLeft: "auto" }),
+                      ]),
+                      h(panel.component, { key: round.value, ...(panel.id === "submit" ? { form_id: formId.value } : {}) }),
+                    ],
+                  ),
+                ]),
+              ]);
+      },
+    });
+  }
+
+  for (const panel of panels) host.overlays.register({ id: EXT + ":" + panel.id, component: frameOf(panel), dismissible: false });
+
+  // ---- the mode toolbar --------------------------------------------------------------------
+  const Toolbar = defineComponent({
+    name: "QpmToolbar",
+    props: {
+      tab: { type: Object, required: true },
+      shell: { type: String, required: true },
+      exitable: { type: Boolean, default: false },
+      exit: { type: null, required: true },
+      fillPrompt: { type: null, required: true },
+    },
+    setup(props) {
+      // Leaving the extension closes its windows.
+      onUnmounted(closeAll);
+      return () => {
+        const classic = props.shell === "classic";
+        return h("div", { class: classic ? "rit-left" : "sub-wrap", "data-testid": "mode-frame-qpm" }, [
+          props.exitable
+            ? h(
+                "button",
+                {
+                  type: "button", class: classic ? "rit-mode-badge" : "sub-btn", "data-testid": "mode-frame-exit",
+                  onClick: () => {
+                    closeAll();
+                    props.exit();
+                  },
+                },
+                [h("span", host.i18n.t("ext.qualcomm_package_manager.mode")), h("span", { class: "rit-close" }, "\u2715")],
+              )
+            : null,
+          h("span", { class: "rit-sep" }),
+          ...panels.map((panel) =>
+            h(
+              "button",
+              {
+                type: "button",
+                class: classic ? "rit-btn" : "sub-btn",
+                style: isOpen(panel.id) && !isShown(panel.id) ? { borderStyle: "dashed", borderColor: "var(--accent, #3a7bd5)" } : undefined,
+                "aria-pressed": String(isShown(panel.id)),
+                "data-testid": "qpm-open-" + panel.id,
+                onClick: () => press(panel.id),
+              },
+              panel.title(),
+            ),
+          ),
+        ]);
+      };
+    },
+  });
+
+  host.modes.register({
+    id: EXT,
+    toolbarKey: "qualcomm_package_manager",
+    labelKey: "ext.qualcomm_package_manager.mode",
+    icon: { classic: ICON, terminal: ICON },
+    toolbar: { classic: Toolbar, terminal: Toolbar },
+  });
 }
+
+const ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>';
+
+function api_i18n(host) {
+  host.i18n.merge({
+    en: { "ext.qualcomm_package_manager.mode": "Qualcomm Package Manager" },
+    "zh-CN": { "ext.qualcomm_package_manager.mode": "高通软件包管理" },
+    "zh-TW": { "ext.qualcomm_package_manager.mode": "高通軟體套件管理" },
+  });
+}
+
+export default { id: EXT, activate };

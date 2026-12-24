@@ -13,7 +13,5 @@ not collected. Remove the file from this list together with its migration.
 """
 
 collect_ignore = [
-    "test_qualcomm_package_manager_extension.py",
-    "test_qpm_search_stuck_pending.py",
     "test_qualcomm_case_manager_extension.py",
 ]

@@ -30,17 +30,22 @@ def use(logger: logging.Logger) -> None:
     _logger = logger
 
 
+def _text(message: str, args: tuple[Any, ...]) -> str:
+    """Filled in here: ModelBuilder's logger does not apply ``%s`` arguments."""
+    return message % args if args else message
+
+
 def debug(message: str, *args: Any) -> None:
-    _logger.debug(message, *args)
+    _logger.debug(_text(message, args))
 
 
 def info(message: str, *args: Any) -> None:
-    _logger.info(message, *args)
+    _logger.info(_text(message, args))
 
 
 def warning(message: str, *args: Any) -> None:
-    _logger.warning(message, *args)
+    _logger.warning(_text(message, args))
 
 
 def error(message: str, *args: Any, exc_info: bool = False) -> None:
-    _logger.error(message, *args, exc_info=exc_info)
+    _logger.error(_text(message, args), exc_info=exc_info)

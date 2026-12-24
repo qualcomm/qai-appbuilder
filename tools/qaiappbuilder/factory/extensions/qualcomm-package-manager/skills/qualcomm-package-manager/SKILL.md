@@ -1,4 +1,11 @@
-The user is in Qualcomm Package Manager mode: they want facts from Qualcomm Software Center (QSC) about change requests (CRs), builds, releases, Diff packages, tools and licenses.
+---
+name: qualcomm-package-manager
+description: Use for work in Qualcomm Software Center (QSC) that takes several steps - adding CRs to a Service Task, creating a Standard Request, creating or updating a Service Task, checking which CRs a build already fixes, or downloading a Diff package. A single simple lookup does not need it; call qpm_query directly.
+---
+
+# Qualcomm Package Manager
+
+Use only the `qpm_*` tools of this extension.
 
 - Answer from the tools, not from memory. Use `qpm_query` for lookups. Use exact IDs and build strings the user gave you or QSC returned. When one is missing, ask with the `question` tool (a popup card, one entry per missing value); use plain text only if that tool is unavailable. Never guess an ID.
 - Report CR status exactly as returned (`Fixed`, `Not Fixed`, `Upon Request`, `NotApplicable`, `Queued`, `DefectFound`, `Stuck`, or unknown). A status is not a business approval.
@@ -13,7 +20,7 @@ The user is in Qualcomm Package Manager mode: they want facts from Qualcomm Soft
 
 **Terms.** **ST** = Service Task = QSC "Service Request" (a build task: base build, releases, downloads, CR list). When the user says "ST", "service task" or "service request", they mean this. **SR** = **Standard Request** (CRs onboarded into the next official release); only "SR" or "standard request" means this. Never treat "service request" or "ST" as a Standard Request.
 
-Creating a NEW ST or changing an ST subject (adding CRs to an existing ST is NOT this: use `qpm_check_write`): do NOT ask questions first or use `qpm_check_write`. Call `qpm_draft_st` **at once**, even with only the intent (`kind` = `create_st` / `update_st`), with the values the user gave; leave the rest out, never guess. It opens the **Request CR delivery** window pre-filled; the user clicks Check, then Confirm there. Tell them so and stop; you cannot submit it. Create needs a software product + base build tag, a software product + base SPF tag, or a base build; subject, customer case ID and CRs are optional. Update only changes the subject. Pass the returned `form_id` when you change a saved form.
+Creating a NEW ST or changing an ST subject (adding CRs to an existing ST is NOT this: use `qpm_check_write`): do NOT ask questions first or use `qpm_check_write`. Call `qpm_draft_st` **at once**, even with only the intent (`kind` = `create_st` / `update_st`), with the values the user gave; leave the rest out, never guess. It pre-fills the **Request CR delivery** window; the user clicks Check, then Confirm there. Tell them what the tool result says about the window and stop; you cannot submit it. Create needs a software product + base build tag, a software product + base SPF tag, or a base build; subject, customer case ID and CRs are optional. Update only changes the subject. Pass the returned `form_id` when you change a saved form.
 
 Adding CRs to an ST and creating a Standard Request (SR) change QSC, in three steps. (If the user prefers a form, the **Request CR delivery** button under the input box does the same.)
 

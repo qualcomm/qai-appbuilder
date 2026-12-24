@@ -45,6 +45,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -133,6 +134,9 @@ _JOB_TTL = 3600  # 1 hour
 
 # Cooperative deadline: checked around calls; in-flight network I/O may exceed it
 # Convention: "retry with back-off -> per-endpoint fallback -> stop and report after 30 minutes"
+#: Set by the tool handler; set() when the user stops the turn.
+current_cancel: ContextVar[threading.Event | None] = ContextVar("qpm_cancel", default=None)
+
 GLOBAL_DEADLINE_S = 1800  # 30 minutes
 _MAX_RESULT_ITEMS = 5000
 _MAX_RESULT_PAGES = 100
@@ -563,8 +567,11 @@ def wait_for_job(job_id: str, timeout: float = 700) -> Any:
     """
     from .skills.st_skills import SkillResult
 
+    cancel = current_cancel.get()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            return SkillResult(ok=False, message="The user stopped waiting for this job.")
         with _lock:
             job = _jobs.get(job_id)
         if job and job.state in (STATE_DONE, STATE_FAILED):

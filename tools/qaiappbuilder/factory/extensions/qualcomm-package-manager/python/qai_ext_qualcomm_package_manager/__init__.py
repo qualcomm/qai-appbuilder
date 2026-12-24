@@ -23,20 +23,16 @@ retried, and is refused if the check is older than the confirm gate's time limit
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from qai.ext import (
-    ActionCall,
-    ActionResult,
-    ExtensionContext,
-    ExtensionError,
-    RouteRequest,
-    ToolCall,
-)
+from fastapi import APIRouter, Body
 
 from . import async_runner, config, confirm_gate, dispatcher, log
 from .qsc_client import QSCAuthError, QSCClient, QSCError
@@ -46,6 +42,9 @@ _READ = frozenset({"read"})
 _DOWNLOAD = frozenset({"download"})
 _PREPARE = frozenset({"prepare"})  # the check step of a write (dialog route and qpm_check_write)
 
+_SKILL_HINT = (
+    "Before changing QSC, load the skill 'qualcomm-package-manager' and follow its flow. "
+)
 _QUERY_DESCRIPTION = (
     "Read-only lookups in Qualcomm Software Center (QSC). Pick an `intent` and pass its "
     "`params`. Intents: list_st_crs(st_id); get_cr_detail(cr_ids) = CR descriptions and "
@@ -152,37 +151,37 @@ _COMMENTS_MAX = 2000
 _NUMBER_RE = re.compile(r"\d{1,12}")
 
 
-def _body(req: RouteRequest) -> dict[str, Any]:
-    return req.body if isinstance(req.body, dict) else {}
+class FormError(Exception):
+    """A form value the user has to fix; the message is shown in the dialog."""
 
 
 def _cr_numbers(raw: Any, limit: int) -> list[int]:
     """CR numbers typed by the user: a list, or text split on commas / spaces / lines."""
     items = re.split(r"[\s,;]+", raw) if isinstance(raw, str) else raw
     if not isinstance(items, list):
-        raise ExtensionError("Enter the CR numbers.")
+        raise FormError("Enter the CR numbers.")
     numbers: list[int] = []
     for item in items:
         word = str(item).strip()
         if not word:
             continue
         if not _NUMBER_RE.fullmatch(word):
-            raise ExtensionError(f"'{word[:20]}' is not a CR number.")
+            raise FormError(f"'{word[:20]}' is not a CR number.")
         if int(word) not in numbers:
             numbers.append(int(word))
     if not numbers:
-        raise ExtensionError("Enter at least one CR number.")
+        raise FormError("Enter at least one CR number.")
     if len(numbers) > limit:
-        raise ExtensionError(f"At most {limit} CRs at a time; {len(numbers)} were entered.")
+        raise FormError(f"At most {limit} CRs at a time; {len(numbers)} were entered.")
     return numbers
 
 
 def _line(body: dict[str, Any], key: str, label: str, limit: int = 200) -> str:
     value = str(body.get(key) or "").strip()
     if not value:
-        raise ExtensionError(f"Enter {label}.")
+        raise FormError(f"Enter {label}.")
     if len(value) > limit or "\n" in value:
-        raise ExtensionError(f"{label[:1].upper()}{label[1:]} is not valid.")
+        raise FormError(f"{label[:1].upper()}{label[1:]} is not valid.")
     return value
 
 
@@ -217,7 +216,7 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if kind == "update_st":
         st_id = _line(body, "st_id", "the ST number", 12)
         if not _NUMBER_RE.fullmatch(st_id):
-            raise ExtensionError("The ST number must be digits only.")
+            raise FormError("The ST number must be digits only.")
         return "prepare_update_st", {
             "st_id": int(st_id),
             "subject": _line(body, "subject", "the new subject", _ST_SUBJECT_MAX),
@@ -225,17 +224,17 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     base_build = _line(body, "base_build", "the baseline build")
     item_type = str(body.get("item_type") or "auto").strip()
     if item_type not in ("auto", "ProductBuild", "ImageBuild"):
-        raise ExtensionError("item_type must be auto, ProductBuild or ImageBuild.")
+        raise FormError("item_type must be auto, ProductBuild or ImageBuild.")
     if kind == "add_cr":
         if (
             "st_id" in body
             and "sr_id" in body
             and str(body["st_id"]).strip() != str(body["sr_id"]).strip()
         ):
-            raise ExtensionError("Conflicting st_id and legacy sr_id.")
+            raise FormError("Conflicting st_id and legacy sr_id.")
         st_id = _line(body, "st_id" if "st_id" in body else "sr_id", "the ST number", 12)
         if not _NUMBER_RE.fullmatch(st_id):
-            raise ExtensionError("The ST number must be digits only (not a Standard Request ID).")
+            raise FormError("The ST number must be digits only (not a Standard Request ID).")
         return "prepare_add_cr", {
             "st_id": int(st_id),
             "cr_ids": _cr_numbers(body.get("cr_ids"), _ADD_CR_MAX),
@@ -251,17 +250,18 @@ def _write_params(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         }
         comments = str(body.get("comments") or "").strip()
         if len(comments) > _COMMENTS_MAX:
-            raise ExtensionError(f"The comments are too long ({_COMMENTS_MAX} characters at most).")
+            raise FormError(f"The comments are too long ({_COMMENTS_MAX} characters at most).")
         if comments:
             params["comments"] = comments
         family = str(body.get("family") or "").strip()
         if family:
             params["family"] = _line(body, "family", "the product family")
         return "prepare_create_sr", params
-    raise ExtensionError("Choose what to submit: add CRs to an SR, or create an SR.")
+    raise FormError("Choose what to submit: add CRs to an SR, or create an SR.")
 
 
 _CHECK_DESCRIPTION = (
+    _SKILL_HINT +
     "Check a request to change QSC BEFORE anything is sent. Changes nothing in QSC. "
     "kind=add_cr: add CRs to an existing ST (needs st_id, cr_ids, base_build). "
     "kind=create_sr: create a Standard Request (needs sp, cr_ids, base_build; optional "
@@ -275,6 +275,7 @@ _CHECK_DESCRIPTION = (
 )
 
 _SUBMIT_DESCRIPTION = (
+    _SKILL_HINT +
     "Send to QSC the request that the LAST qpm_check_write of this conversation approved. "
     "Call it only after the user, in a message AFTER you showed them the check summary, "
     "clearly said to submit (e.g. yes / confirm). Never call it in the same turn as the "
@@ -306,6 +307,11 @@ _SUBMIT_SCHEMA["required"] = ["user_reply"]
 #: conversation id -> the token of its last passed check. Only the newest check counts: a new
 #: check cancels the earlier one, so "submit" can never run something the user did not see last.
 _pending_by_conversation: dict[str, str] = {}
+#: The newest form saved by ``qpm_draft_st`` that no dialog has loaded yet. ModelBuilder cannot
+#: open the dialog by itself, so the dialog asks for it when the user opens it.
+_latest_draft = ""
+#: Whether the app opens the dialog when a form is saved (appbuilder only).
+_opens_dialog = True
 
 
 _DRAFT_KINDS = ("create_st", "update_st")
@@ -313,8 +319,9 @@ _DRAFT_MAX = 50  # drafts kept in memory; the oldest is dropped first
 _drafts: dict[str, dict[str, Any]] = {}
 
 _DRAFT_DESCRIPTION = (
-    "Save a Service Task (ST) form for the user and OPEN the 'Request CR delivery' window "
-    "pre-filled with it. Nothing is sent to QSC: the user checks the values in the window and "
+    _SKILL_HINT +
+    "Save a Service Task (ST) form for the user; it pre-fills the 'Request CR delivery' "
+    "window. Nothing is sent to QSC: the user checks the values in the window and "
     "clicks Check, then Confirm there; you cannot submit it. kind=create_st: create an ST "
     "(fields: sp, base_build, base_build_tag, base_build_spf, base_build_spf_tag, subject, "
     "customer_case_id, cr_ids). kind=update_st: change the subject of an ST (st_id, subject). "
@@ -323,7 +330,7 @@ _DRAFT_DESCRIPTION = (
     "when the user wants to create a new ST or change an ST subject: do not ask for the fields first. The form may be "
     "INCOMPLETE: save what the user said and leave the rest out; never guess or "
     "invent a value. When you change a form you saved earlier, pass its form_id. Afterwards "
-    "tell the user the window has opened for them to review and confirm."
+    "pass on what the result says about the window."
 )
 _DRAFT_SCHEMA = _obj(
     kind={"type": "string", "enum": list(_DRAFT_KINDS)},
@@ -351,8 +358,24 @@ _DRAFT_FIELDS = (
 )
 
 
-def _draft_st(call: ToolCall) -> str:
-    """``qpm_draft_st``: keep an ST form in memory; the host then opens the dialog on it."""
+_DRAFT_OPENED = (
+    "The Request CR delivery window has opened with this form: tell the user to review it "
+    "there, click Check and then Confirm."
+)
+_DRAFT_NOT_OPENED = (
+    "Tell the user to click 'Request CR delivery' under the input box: it loads this form. "
+    "There they review it, click Check and then Confirm."
+)
+
+
+def _conversation_id(call: Any) -> str:
+    value = getattr(call, "conversation_id", "")
+    return str(getattr(value, "value", value) or "")
+
+
+def _draft_st(call: Any) -> str:
+    """``qpm_draft_st``: keep an ST form in memory for the dialog."""
+    global _latest_draft  # noqa: PLW0603
     args = dict(call.arguments)
     kind = str(args.get("kind") or "")
     if kind not in _DRAFT_KINDS:
@@ -366,27 +389,29 @@ def _draft_st(call: ToolCall) -> str:
     if raw not in (None, "", []):
         try:
             form["cr_ids"] = ", ".join(str(n) for n in _cr_numbers(raw, _ADD_CR_MAX))
-        except ExtensionError as exc:
+        except FormError as exc:
             return f"ERROR: {exc}"
     form_id = str(args.get("form_id") or "")
     if form_id not in _drafts:
         form_id = uuid.uuid4().hex[:16]
     _drafts[form_id] = form
+    _latest_draft = form_id
     while len(_drafts) > _DRAFT_MAX:
         _drafts.pop(next(iter(_drafts)))
     log.info("st form saved kind=%s", kind)
     shown = ", ".join(f"{k}={v}" for k, v in form.items() if k != "kind") or "(empty)"
     return (
         f"Saved the {kind} form: {shown}\n"
-        "Nothing has been sent to QSC. The Request CR delivery window has opened with this form: "
-        "tell the user to review it there, click Check and then Confirm.\n"
+        "Nothing has been sent to QSC. "
+        + (_DRAFT_OPENED if _opens_dialog else _DRAFT_NOT_OPENED)
+        + "\n"
         f"form_id: {form_id}"
     )
 
 
-def _check_write(call: ToolCall) -> str:
+def _check_write(call: Any) -> str:
     """``qpm_check_write``: validate, check against QSC, register the write. Sends nothing."""
-    conversation = str(call.conversation_id or "")
+    conversation = _conversation_id(call)
     if str(call.arguments.get("kind") or "") in _DRAFT_KINDS:
         return (
             "ERROR: ST changes are confirmed by the user in the Request CR delivery window. "
@@ -394,7 +419,7 @@ def _check_write(call: ToolCall) -> str:
         )
     try:
         intent, params = _write_params(dict(call.arguments))
-    except ExtensionError as exc:
+    except FormError as exc:
         return f"ERROR: {exc}"
     previous = _pending_by_conversation.pop(conversation, "")
     if previous:
@@ -413,9 +438,9 @@ def _check_write(call: ToolCall) -> str:
     )
 
 
-def _submit_write(call: ToolCall) -> str:
+def _submit_write(call: Any) -> str:
     """``qpm_submit_write``: run the last passed check of this conversation, once."""
-    conversation = str(call.conversation_id or "")
+    conversation = _conversation_id(call)
     if not str(call.arguments.get("user_reply") or "").strip():
         return "ERROR: Ask the user to confirm first; pass their words in user_reply."
     token = _pending_by_conversation.pop(conversation, "")
@@ -425,23 +450,35 @@ def _submit_write(call: ToolCall) -> str:
     return _text(confirm_gate.execute(token, conversation_id=conversation))
 
 
-def _register_routes(ctx: ExtensionContext) -> None:
-    """The routes behind the front-end dialogs (web/index.js).
+_BODY = Body(default=None)
 
-    ``status`` says whether a key is saved. ``write/*`` is how QSC gets changed. Only the Submit SR dialog calls it, so a write
-    always starts from the user's own click; no tool of the assistant leads here.
+
+def _invalid(message: str) -> dict[str, Any]:
+    return {"ok": False, "invalid": True, "message": message}
+
+
+def _router_factory(_services: Any, _ctx: Any) -> APIRouter:
+    """The routes behind the front-end dialogs (frontend/index.js).
+
+    ``write/*`` is how QSC gets changed. Only the Request CR delivery dialog calls it, so a
+    write always starts from the user's own click; no tool of the assistant leads here.
+    Plain ``def`` handlers: they block, so FastAPI runs them in worker threads.
     """
+    router = APIRouter()
 
-    def status(_req: RouteRequest) -> dict[str, Any]:
+    def status() -> dict[str, Any]:
         # Whether a key is saved, never the key itself. The user id is not a secret.
         return {"api_key_set": config.api_key_ok(), "user_id": config.read_user_id()}
 
-    # The key, the user ID and the timeout are saved by the host's settings form (the manifest's
-    # settings[]), not by a route of this extension.
+    # The key, the user ID and the timeout are saved by the app's own config route
+    # (``PUT /api/extensions/<name>/config``), not by a route of this extension.
 
-    def write_prepare(req: RouteRequest) -> dict[str, Any]:
+    def write_prepare(body: dict[str, Any] | None = _BODY) -> dict[str, Any]:
         """Check the form against QSC and register the write. Changes nothing in QSC."""
-        intent, params = _write_params(_body(req))
+        try:
+            intent, params = _write_params(body or {})
+        except FormError as exc:
+            return {**_invalid(str(exc)), "ready": False}
         result = dispatcher.dispatch(intent, allowed_groups=_PREPARE, **params)
         token = str((result.data or {}).get("confirm_token") or "") if result.ok else ""
         log.info("write check intent=%s ok=%s ready=%s", intent, bool(result.ok), bool(token))
@@ -457,32 +494,45 @@ def _register_routes(ctx: ExtensionContext) -> None:
             "expires_in": pending.remaining_seconds if pending else 0,
         }
 
-    def write_confirm(req: RouteRequest) -> dict[str, Any]:
-        token = str(_body(req).get("token") or "")
+    def write_confirm(body: dict[str, Any] | None = _BODY) -> dict[str, Any]:
+        token = str((body or {}).get("token") or "")
         if not token:
-            raise ExtensionError("Check the request first.")
+            return _invalid("Check the request first.")
         result = confirm_gate.execute(token)
         return {"ok": bool(result.ok), "message": _text(result)}
 
-    def write_cancel(req: RouteRequest) -> dict[str, Any]:
-        token = str(_body(req).get("token") or "")
+    def write_cancel(body: dict[str, Any] | None = _BODY) -> dict[str, Any]:
+        token = str((body or {}).get("token") or "")
         if not token:
             return {"ok": True, "message": ""}
         result = confirm_gate.cancel(token)
         return {"ok": bool(result.ok), "message": _text(result)}
 
-    def get_form(req: RouteRequest) -> dict[str, Any]:
+    def get_form(form_id: str) -> dict[str, Any]:
         """The ST form the assistant saved, for the dialog to pre-fill."""
-        form = _drafts.get(str(req.params.get("form_id", "")))
+        form = _drafts.get(form_id)
         if form is None:
-            raise ExtensionError("This form no longer exists. Ask the assistant to save it again.")
+            return _invalid("This form no longer exists. Ask the assistant to save it again.")
         return {"form": dict(form)}
 
-    ctx.register_route("GET", "status", status)
-    ctx.register_route("GET", "forms/{form_id}", get_form)
-    ctx.register_route("POST", "write/prepare", write_prepare)
-    ctx.register_route("POST", "write/confirm", write_confirm)
-    ctx.register_route("POST", "write/cancel", write_cancel)
+    def latest_form() -> dict[str, Any]:
+        """The form saved since the dialog last asked (ModelBuilder); handed out once."""
+        global _latest_draft
+        form, _latest_draft = _drafts.get(_latest_draft), ""
+        return {"form": dict(form) if form else None}
+
+    def test(body: dict[str, Any] | None = _BODY) -> dict[str, Any]:
+        ok, message = _test_saved_key(str((body or {}).get("lang") or ""))
+        return {"ok": ok, "message": message}
+
+    router.add_api_route("/status", status, methods=["GET"])
+    router.add_api_route("/forms-latest", latest_form, methods=["GET"])
+    router.add_api_route("/forms/{form_id}", get_form, methods=["GET"])
+    router.add_api_route("/write/prepare", write_prepare, methods=["POST"])
+    router.add_api_route("/write/confirm", write_confirm, methods=["POST"])
+    router.add_api_route("/write/cancel", write_cancel, methods=["POST"])
+    router.add_api_route("/test", test, methods=["POST"])
+    return router
 
 
 # What the Test connection button says itself, per UI language. What QSC says is shown as received.
@@ -518,30 +568,38 @@ def _test_text(key: str, lang: str) -> str:
     return texts["zh-CN"] if text.startswith("zh") else texts["en"]
 
 
-def test_connection(call: ActionCall) -> ActionResult:
-    """The Settings button "Test connection": one light read of QSC with the SAVED key.
+def test_connection(call: Any) -> Any:
+    """appbuilder's Settings button "Test connection" (Settings > Extensions)."""
+    from qai.ext import ActionResult  # noqa: PLC0415 - appbuilder only
 
-    One attempt, no back-off (a test that waits through retries feels broken). The result is
-    one line in the UI language; a failure carries QSC's own words and traceId, never the key.
+    ok, message = _test_saved_key(call.lang)
+    return ActionResult(message=message, ok=ok)
+
+
+def _test_saved_key(lang: str) -> tuple[bool, str]:
+    """One light read of QSC with the SAVED key, as ``(ok, one line in the UI language)``.
+
+    One attempt, no back-off (a test that waits through retries feels broken). A failure
+    carries QSC's own words and traceId, never the key.
     """
     if not config.api_key_ok():
-        return ActionResult(message=_test_text("no_key", call.lang), ok=False)
+        return False, _test_text("no_key", lang)
     try:
         QSCClient(max_retries=0).get("/tools", {"pageSize": 1})
     except QSCAuthError as exc:
         log.info("setup: the connection test failed (%s)", type(exc).__name__)
-        return ActionResult(message=_test_text("auth", call.lang), ok=False)
+        return False, _test_text("auth", lang)
     except QSCError as exc:
         log.info("setup: the connection test failed (%s)", type(exc).__name__)
         detail = _handle_qsc_error(exc).message
-        return ActionResult(message=f"{_test_text('failed', call.lang)} {detail}", ok=False)
+        return False, f"{_test_text('failed', lang)} {detail}"
     log.info("setup: the connection test passed")
-    return ActionResult(message=_test_text("ok", call.lang), ok=True)
+    return True, _test_text("ok", lang)
 
 
 # ---- the /qpm slash command ----------------------------------------------------------------
 
-#: What follows ``/qpm`` -> the front-end panel it opens (``web/index.js``).
+#: What follows ``/qpm`` -> the front-end panel it opens (``frontend/index.js``).
 _QPM_PANELS = {
     "": "guide",
     "guide": "guide",
@@ -594,12 +652,14 @@ def _qpm_text(key: str, lang: str) -> str:
     return texts["zh-CN"] if text.startswith("zh") else texts["en"]
 
 
-def open_qpm(call: ActionCall) -> ActionResult:
+def open_qpm(call: Any) -> Any:
     """``/qpm [guide|settings|submit|help]``: select Package Manager and open one panel.
 
     Selecting it (done by the app for ``open_panel``) also adds this extension's prompt to the
     turns that follow. Nothing here touches QSC; the argument is only compared, never executed.
     """
+    from qai.ext import ActionResult  # noqa: PLC0415 - appbuilder only
+
     arg = call.arg.strip().lower()
     if arg in ("help", "?"):
         return ActionResult(message=_qpm_text("usage", call.lang))
@@ -612,72 +672,91 @@ def open_qpm(call: ActionCall) -> ActionResult:
     return ActionResult(open_panel=panel)
 
 
-def activate(ctx: ExtensionContext) -> None:
-    log.use(ctx.logger)
+def _settings(ctx: Any) -> dict[str, Any]:
+    """The non-secret settings, read on every use so a change applies at once."""
+    if getattr(ctx, "host_name", None) == "x_appbuilder":
+        return ctx.host_settings()
+    path = ctx.data_root / "config" / "extensions" / f"{ctx.name}.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
-    def _secret(name: str) -> str:
+
+def _tool(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
+    function = {"name": name, "description": description, "parameters": parameters}
+    return {"type": "function", "function": function}
+
+
+def _in_thread(run: Any) -> Any:
+    """A tool handler: ``run`` blocks, so it gets a worker thread. Stop ends its waiting."""
+
+    async def handler(call: Any) -> str:
+        cancelled = threading.Event()
+        async_runner.current_cancel.set(cancelled)  # to_thread copies the context
         try:
-            return ctx.secrets.get(name) or ""
-        except Exception:  # noqa: BLE001 - no secret store: treated as "not configured"
+            return await asyncio.to_thread(run, call)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    return handler
+
+
+def _query(call: Any) -> str:
+    args = call.arguments
+    intent = str(args.get("intent") or "")
+    return _run(intent, _as_dict(args.get("params")), _READ, _conversation_id(call))
+
+
+def _download(call: Any) -> str:
+    args = dict(call.arguments)
+    try:
+        args["save_dir"] = _download_dir(args.get("save_dir"))
+    except ValueError as exc:
+        return f"ERROR: {exc}"
+    return _run("release_diff_download", args, _DOWNLOAD, _conversation_id(call))
+
+
+def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
+    global _opens_dialog  # noqa: PLW0603
+    log.use(ctx.logger)
+    _opens_dialog = getattr(ctx, "host_name", None) == "x_appbuilder"
+    secrets = ctx.secret_store()
+
+    def _api_key() -> str:
+        try:
+            return secrets.get("qsc_api_key") or ""
+        except Exception:  # noqa: BLE001 - not saved yet: treated as "not configured"
             return ""
 
     config.configure(
-        api_key=lambda: _secret("qsc_api_key"),
-        user_id=lambda: _secret("qsc_user_id"),
-        timeout=lambda: int(ctx.settings.get("timeout") or config.DEFAULT_TIMEOUT),
+        api_key=_api_key,
+        user_id=lambda: str(_settings(ctx).get("qsc_user_id") or ""),
+        timeout=lambda: int(_settings(ctx).get("timeout") or config.DEFAULT_TIMEOUT),
         proxy_url=ctx.proxy_url,
         ssl_verify=lambda: ctx.ssl_verify,
-        data_dir=lambda: ctx.data_dir,
+        data_dir=lambda: ctx.data_root / "ext_data" / ctx.name,
     )
     async_runner.restart()
-    ctx.on_unload(_unload)
 
-    # -- tools -----------------------------------------------------------------
-
-    def qpm_query(call: ToolCall) -> str:
-        args = call.arguments
-        return _run(
-            str(args.get("intent") or ""), _as_dict(args.get("params")), _READ, call.conversation_id
-        )
-
-    def qpm_download_diff(call: ToolCall) -> str:
-        args = dict(call.arguments)
-        try:
-            args["save_dir"] = _download_dir(args.get("save_dir"))
-        except ValueError as exc:
-            return f"ERROR: {exc}"
-        return _run("release_diff_download", args, _DOWNLOAD, call.conversation_id)
-
-    ctx.register_tool(
-        "qpm_query", qpm_query, description=_QUERY_DESCRIPTION, parameters=_QUERY_SCHEMA
+    tools = (
+        ("qpm_query", _query, _QUERY_DESCRIPTION, _QUERY_SCHEMA),
+        ("qpm_download_diff", _download, _DOWNLOAD_DESCRIPTION, _DOWNLOAD_SCHEMA),
+        ("qpm_check_write", _check_write, _CHECK_DESCRIPTION, _CHECK_SCHEMA),
+        ("qpm_draft_st", _draft_st, _DRAFT_DESCRIPTION, _DRAFT_SCHEMA),
+        ("qpm_submit_write", _submit_write, _SUBMIT_DESCRIPTION, _SUBMIT_SCHEMA),
     )
-    ctx.register_tool(
-        "qpm_download_diff",
-        qpm_download_diff,
-        description=_DOWNLOAD_DESCRIPTION,
-        parameters=_DOWNLOAD_SCHEMA,
-    )
-    ctx.register_tool(
-        "qpm_check_write",
-        _check_write,
-        description=_CHECK_DESCRIPTION,
-        parameters=_CHECK_SCHEMA,
-    )
-    ctx.register_tool(
-        "qpm_draft_st", _draft_st, description=_DRAFT_DESCRIPTION, parameters=_DRAFT_SCHEMA
-    )
-    ctx.register_tool(
-        "qpm_submit_write",
-        _submit_write,
-        description=_SUBMIT_DESCRIPTION,
-        parameters=_SUBMIT_SCHEMA,
-    )
-    _register_routes(ctx)
-    ctx.register_action("test_connection", test_connection)
-    ctx.register_action("open_qpm", open_qpm)
-    log.info("activated version=%s", ctx.version)
+    for name, run, description, parameters in tools:
+        ctx.register_chat_tool(name, _in_thread(run), schema=_tool(name, description, parameters))
+    ctx.register_router(_router_factory, prefix=f"/api/ext/{ctx.name}")
+    if _opens_dialog:  # appbuilder only: the Settings page button and the /qpm command
+        ctx.register_action("test_connection", test_connection)
+        ctx.register_action("open_qpm", open_qpm)
+    return tuple(name for name, *_ in tools)
 
 
-def _unload() -> None:
+def on_shutdown(ctx: Any) -> None:
     async_runner.shutdown()
     config.reset()

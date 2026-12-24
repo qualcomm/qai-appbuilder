@@ -296,6 +296,7 @@ function buildApi(name: string) {
           owner: name,
           when: spec.when,
           onAppMounted: spec.onAppMounted,
+          dismissible: spec.dismissible,
         });
       },
       open(id: string, props?: Record<string, unknown>): void {
