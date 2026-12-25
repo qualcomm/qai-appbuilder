@@ -420,7 +420,7 @@ def test_a_refused_value_tells_the_assistant_to_ask_again_not_to_invent(world) -
     )
     assert out.startswith("ERROR") and "NOT saved" in out
     assert "`question` tool" in out and "never make a value up" in out
-    assert list((world.tmp / "ext_data").rglob("drafts/*.json")) == [], "nothing was stored"
+    assert list((world.tmp / "extension" / "data").rglob("drafts/*.json")) == [], "nothing was stored"
 
 
 def test_the_skill_marks_every_required_field_as_required(world) -> None:
@@ -899,7 +899,7 @@ def test_a_second_save_without_the_id_updates_the_same_draft(world) -> None:
         world, mode="new", fields={"subject": "  same   PROBLEM ", "AMSSDMSSBuildID": "B1"}
     )
     assert _draft_id(first) == _draft_id(second) and "UPDATED" in second
-    assert len(list((world.tmp / "ext_data" / NAME / "drafts").glob("*.json"))) == 1
+    assert len(list((world.tmp / "extension" / "data" / NAME / "drafts").glob("*.json"))) == 1
     other = _tool_save(world, mode="new", new_draft=True, fields={"subject": "Same problem"})
     assert _draft_id(other) != _draft_id(first), "new_draft forces a separate draft"
     different = _tool_save(world, mode="new", fields={"subject": "Another problem"})
@@ -909,7 +909,7 @@ def test_a_second_save_without_the_id_updates_the_same_draft(world) -> None:
 def test_an_old_or_submitted_draft_is_not_reused(world) -> None:
     _creds(world)
     first = _save_new(world)
-    path = world.tmp / "ext_data" / NAME / "drafts" / f"{first}.json"
+    path = world.tmp / "extension" / "data" / NAME / "drafts" / f"{first}.json"
     old = time.time() - 3600
     os.utime(path, (old, old))
     again = _tool_save(world, mode="new", fields={"subject": "Reboot after resume"})

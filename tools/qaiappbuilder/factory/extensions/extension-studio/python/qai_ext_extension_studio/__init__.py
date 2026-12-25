@@ -5,7 +5,7 @@
 
 """Extension Studio: the ``extension_dev`` tool and the routes of its install window.
 
-The assistant edits a DRAFT (``data/ext_drafts/<name>``, never loaded). It cannot install:
+The assistant edits a DRAFT (``data/extension/drafts/<name>``, never loaded). It cannot install:
 ``request_install`` only prints an ``install_request`` line, which makes the app open a
 window; the install token is created by that window's request and never reaches the model.
 """

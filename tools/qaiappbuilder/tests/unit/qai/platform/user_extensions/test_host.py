@@ -573,7 +573,7 @@ def test_remove_with_purge(make_ext, make_host, data_root: Path) -> None:
     host = make_host()
     host.load_all()
     data_dir = host.data_dir_of("demo-ext")
-    assert data_dir == data_root / "ext_data" / "demo-ext"
+    assert data_dir == data_root / "extension" / "data" / "demo-ext"
     data_dir.mkdir(parents=True)
     host.config_values.write("demo-ext", {"a": 1})
     host.remove("demo-ext", purge_data=True)

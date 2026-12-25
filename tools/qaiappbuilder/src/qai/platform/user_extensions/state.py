@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Persistent per-extension on/off switch (``<data>/config/extensions.json``).
+"""Persistent per-extension switches: disabled and sandbox (``<data>/extension/state.json``).
 
 Document shape::
 
-    {"version": 2, "disabled": ["a-ext"]}
+    {"version": 2, "disabled": ["a-ext"], "sandbox": {"b-ext": true}}
+
+Both keys are per extension; ``sandbox`` holds only the choices the user made (no entry =
+the manifest default).
 
 Settings values are NOT here any more: they live where MB keeps them
-(``<data>/config/extensions/<name>.json``, see :mod:`.config_values`).
+(``<data>/extension/config/<name>.json``, see :mod:`.config_values`).
 
 A missing or unreadable file reads as "nothing disabled" (an unreadable file
 is logged and left in place until the next successful write). Writes are
@@ -27,11 +30,10 @@ import threading
 from pathlib import Path
 from typing import Any, Final
 
-__all__ = ["STATE_FILENAME", "ExtensionStateStore"]
+__all__ = ["ExtensionStateStore"]
 
 logger = logging.getLogger("qai.platform.user_extensions")
 
-STATE_FILENAME: Final[str] = "extensions.json"
 _VERSION: Final[int] = 2
 
 

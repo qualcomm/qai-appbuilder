@@ -858,7 +858,7 @@ def test_ledger_query_binds_filters_and_preserves_order(world, monkeypatch, filt
 
 def test_the_ledger_lives_in_the_extension_data_dir_not_the_home_dir(world) -> None:
     where = pkg(world, "ledger")._db_path()
-    data_dir = world.tmp / "ext_data" / NAME
+    data_dir = world.tmp / "extension" / "data" / NAME
     assert where == data_dir / "ledger.db"
     assert "qpm_skill" not in where.parts  # not the old ~/.qpm_skill folder
 

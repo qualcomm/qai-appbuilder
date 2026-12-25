@@ -273,7 +273,7 @@ ctx.register_chat_tool("demo_kit_count", handler, schema=SCHEMA)
 | 成员 | 说明 |
 |---|---|
 | `ctx.name`、`ctx.extension_root` | 扩展名、扩展目录（只读使用） |
-| `ctx.data_root` | 应用数据根目录。自己的文件写到 `ctx.data_root / "ext_data" / ctx.name` |
+| `ctx.data_root` | 应用数据根目录。自己的文件写到 `ctx.data_dir`（兼容 MB 的写法见下方示例） |
 | `ctx.logger` | 日志 |
 | `ctx.secret_store()` | 密钥库：`get` / `set` / `delete` / `list_keys` / `exists`。`get` 缺键会抛错，先 `exists` |
 | `ctx.proxy_url()`、`ctx.ssl_verify` | 代理和 TLS 设置。代理地址可能带密码，不要写日志 |
@@ -321,6 +321,7 @@ def wire_into_chat(ctx, services):
 | `api.i18n.merge / t / locale` | 多语言。`merge` 只能在 `activate` 里调用 |
 | `api.http.json(path, init)` | `path` 写完整路径；`body` 是 JSON 字符串 |
 | `api.http.upload / postForm` | 上传 `FormData` |
+| `api.http.sse` | 读取事件流，返回中止函数 |
 | `api.composer.submit(text)` | 直接发送 |
 | `api.composer.fillPrompt(text)` | 只填入输入框 |
 | `api.modes.register(spec)` | 注册工具栏 |
@@ -494,7 +495,7 @@ def _read(path: Path) -> list[dict[str, str]]:
 
 
 def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
-    path = ctx.data_root / "ext_data" / ctx.name / "notes.json"
+    path = (getattr(ctx, "data_dir", None) or ctx.data_root / "ext_data" / ctx.name) / "notes.json"
 
     def add(text: str) -> str:
         note_id = uuid.uuid4().hex[:8]
@@ -615,12 +616,12 @@ export function activate(api) {
 | 顶层 `tools` / `settings` | `contributes.tools` / `contributes.settings_schema` |
 | 顶层 `routes` + `ctx.register_route` | `ctx.register_router` 加 FastAPI `APIRouter` |
 | 顶层 `ui` / `prompts` / `mcp_servers` | `x_appbuilder.ui` / `.prompts` / `.mcp_servers` |
-| `ctx.data_dir` | `ctx.data_root / "ext_data" / ctx.name` |
+| `ctx.data_dir` | `ctx.data_dir`（不变） |
 | `ctx.secrets` | `ctx.secret_store()` |
 | `ctx.settings` | `ctx.host_settings()`（仅 AppBuilder） |
 | `web/`、`api.panel` | `frontend/index.js`、`api.overlays` |
 
-**数据位置变了**：旧数据在 `<数据目录>\extensions-data\<扩展名>\`。升级时需要扩展自己复制到新目录，内置的 `qualcomm-case-manager` 里有 `_data_dir` 可以照抄。
+**数据位置变了**：旧数据在 `<数据目录>\extensions-data\<扩展名>\`。AppBuilder 不会自动迁移，需要的话由扩展自行复制到 `ctx.data_dir`。
 
 ---
 
@@ -636,7 +637,7 @@ export function activate(api) {
 - `SKILL.md` 缺 `name`（须等于目录名）或 `description`。
 - `__init__.py` 里一个钩子都没有，或钩子签名不对。
 
-卸载时勾选“同时删除它的数据和已保存的密钥”，会删掉 `ext_data/<扩展名>`、设置和密钥。
+卸载时勾选“同时删除它的数据和已保存的密钥”，会删掉 `extension/data/<扩展名>`、设置和密钥。
 
 | 现象 | 原因和办法 |
 |---|---|

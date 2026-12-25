@@ -198,7 +198,7 @@ proxy URL, request bodies, response bodies and pre-signed download links are nev
 
 ## Data it keeps
 
-`<data dir>/extensions-data/qualcomm-package-manager/ledger.db`: the verdicts of "is this CR in
+`<data dir>/extension/data/qualcomm-package-manager/ledger.db`: the verdicts of "is this CR in
 that build" so a later question can be compared with an earlier answer. It is deleted when you
 remove the extension with *delete data* ticked.
 

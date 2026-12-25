@@ -48,7 +48,7 @@ def test_template_passes_every_install_check(
         assert "tpl" not in source["path"] + (source["text"] or "").lower()
         # the templates' licence header must not end up in the user's extension
         assert "Copyright" not in (source["text"] or "")
-    assert not (tmp_path / "extensions" / "word-counter").exists()
+    assert not (tmp_path / "extension" / "installed" / "word-counter").exists()
 
 
 def test_request_install_stages_and_installs_nothing(store: drafts.Drafts, tmp_path: Path) -> None:
@@ -56,13 +56,13 @@ def test_request_install_stages_and_installs_nothing(store: drafts.Drafts, tmp_p
     result = store.run("request_install", "word-counter")
     assert "\ninstall_request: word-counter@" in result
     assert "token" not in result
-    installed = tmp_path / "extensions"
+    installed = tmp_path / "extension" / "installed"
     assert list(installed.rglob("extension.json")) == []
 
 
 def test_check_reports_a_python_syntax_error(store: drafts.Drafts, tmp_path: Path) -> None:
     store.run("new", "word-counter", template="tool")
-    init = tmp_path / "ext_drafts/word-counter/python/qai_ext_word_counter/__init__.py"
+    init = tmp_path / "extension/drafts/word-counter/python/qai_ext_word_counter/__init__.py"
     init.write_text(init.read_text(encoding="utf-8") + "def broken(:\n", encoding="utf-8")
     with pytest.raises(drafts.DraftError):
         store.run("check", "word-counter")
@@ -85,9 +85,9 @@ def test_status_and_open(store: drafts.Drafts, tmp_path: Path) -> None:
 def test_update_keeps_the_previous_version_and_export_refuses_secrets(
     store: drafts.Drafts, tmp_path: Path
 ) -> None:
-    installed = tmp_path / "extensions" / "word-counter"
+    installed = tmp_path / "extension" / "installed" / "word-counter"
     store.run("new", "word-counter", template="tool")
-    shutil.copytree(tmp_path / "ext_drafts" / "word-counter", installed)
+    shutil.copytree(tmp_path / "extension" / "drafts" / "word-counter", installed)
     store.run("request_install", "word-counter")
     staged = store.stage("word-counter")
     assert staged["replaces"] is True
@@ -102,7 +102,7 @@ def test_required_packages_are_shown_before_install(
     store: drafts.Drafts, tmp_path: Path
 ) -> None:
     store.run("new", "word-counter", template="tool")
-    path = tmp_path / "ext_drafts" / "word-counter" / "extension.json"
+    path = tmp_path / "extension" / "drafts" / "word-counter" / "extension.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest["requires"] = {"python": ["qai-studio-absent>=1"]}
     path.write_text(json.dumps(manifest), encoding="utf-8")
