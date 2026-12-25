@@ -66,8 +66,7 @@ demo-kit/
         "read_only_ok": true
       }
     ]
-  },
-  "x_appbuilder": { "ui": { "icon": "🧮" } }
+  }
 }
 ```
 
@@ -180,7 +179,9 @@ Call `demo_kit_count` with the text, then report the numbers it returns. Do not 
 2. **添加 .zip…**：`extension.json` 放在 zip 根目录，或放在唯一的一层顶层文件夹里。
 3. 把文件夹复制到页面顶部显示的扩展目录，再点 **全部重新加载**。
 
-前两种会先弹确认框。装好后，从输入框的“扩展”菜单进入它。
+前两种会先弹确认框。装好后，从输入框的“扩展”菜单进入它。菜单只显示扩展名称。有前端代码、`x_appbuilder.ui` 或开启了 `sandbox` 的扩展才会列在菜单里。
+
+不想手写时，可以用“扩展”菜单里的 **扩展工坊**：说出需求，由 AI 生成草稿，你在弹出的窗口里查看文件并确认安装。
 
 改了代码后点扩展卡片上的 **重新加载**；前端改动还要刷新页面。
 
@@ -226,7 +227,7 @@ my-ext/
 | `skills_dir`、`skills[]` | 否 | 技能目录和声明，见 §7 |
 | `contributes.tools[]` | 否 | 工具声明 |
 | `contributes.settings_schema` | 否 | 设置项，见 §9 |
-| `x_appbuilder` | 否 | 提示词、菜单、斜杠命令、MCP 等，见 §8 |
+| `x_appbuilder` | 否 | 提示词、动作、斜杠命令、MCP 等，见 §8 |
 
 ### `contributes.tools[]`
 
@@ -374,7 +375,6 @@ skills/demo-kit/SKILL.md
 
 | 键 | 说明 |
 |---|---|
-| `ui.icon` | “扩展”菜单里的图标（emoji） |
 | `prompts[]` | 追加提示词。`when`：`always` 或 `active`（用户选中本扩展时）；`text` 和 `file` 二选一 |
 | `tools.<工具名>.opens_panel` | 工具成功后打开弹窗 `<扩展名>:<id>`，在助手回答结束时打开 |
 | `tools.<工具名>.opens_panel_key` | 工具结果里单独一行 `<key>: <值>`，该值作为参数传给弹窗，同一个值只打开一次 |
@@ -453,7 +453,6 @@ def wire_into_chat(ctx, services):
     ]
   },
   "x_appbuilder": {
-    "ui": { "icon": "📝" },
     "tools": { "note_pad_add": { "opens_panel": "list", "opens_panel_key": "note_id" } }
   }
 }

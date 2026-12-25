@@ -1,0 +1,33 @@
+{
+  "name": "tpl-ext",
+  "version": "1.0.0",
+  "api_version": 2,
+  "description": {
+    "en": "Describe what this extension does."
+  },
+  "display_name": {
+    "en": "Tpl Title"
+  },
+  "python_package": "qai_ext_tpl_ext",
+  "skills_dir": "skills",
+  "skills": [
+    {
+      "dir": "skills/tpl-ext",
+      "editions": [
+        "internal",
+        "external"
+      ]
+    }
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "name": "tpl_ext_count",
+        "group": "read",
+        "result_category": "query",
+        "mutating": false,
+        "read_only_ok": true
+      }
+    ]
+  }
+}

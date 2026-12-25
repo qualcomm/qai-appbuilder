@@ -11,7 +11,7 @@
  * - Buttons an extension's front end registered (`api.composerActions`) are
  *   drawn at the end of the row, whether or not a mode is selected (as on MB).
  * - Selected: the extension's own toolbar (`api.modes`, as on MB), or just a
- *   mode tag "<icon> <label> ✕" when it has none. ✕ leaves the mode. The
+ *   mode tag "<label> ✕" when it has none. ✕ leaves the mode. The
  *   conversation is never switched or cleared.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -19,6 +19,7 @@ import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
 import { useExtensionModes } from "@/composables/useExtensionModes";
+import { EXTENSION_STUDIO, useExtensionStudio } from "@/composables/useExtensionStudio";
 import {
   cancelWaitingOverlay,
   modeToolbarOf,
@@ -45,6 +46,14 @@ const router = useRouter();
 const modes = useExtensionModes();
 
 const open = ref(false);
+const openStudio = useExtensionStudio();
+// The studio is a tool for making extensions: it sits with "Extension settings", below the line.
+const listed = computed(() => modes.entries.value.filter((e) => e.name !== EXTENSION_STUDIO));
+const studio = computed(() => modes.entries.value.find((e) => e.name === EXTENSION_STUDIO));
+function enterStudio(): void {
+  open.value = false;
+  void openStudio(t("extensions.studio.prefill"));
+}
 const root = ref<HTMLElement | null>(null);
 const current = computed(() => modes.selectedFor(props.tabId));
 // The extension's own MB-style toolbar replaces the tag.
@@ -146,10 +155,6 @@ onBeforeUnmount(() => {
         :title="t('extensions.mode.exit')"
         @click="exitMode"
       >
-        <span
-          v-if="current.icon"
-          aria-hidden="true"
-        >{{ current.icon }}</span>
         <span>{{ shown(current) }}</span>
         <span
           class="rit-close"
@@ -187,7 +192,7 @@ onBeforeUnmount(() => {
           data-testid="ext-menu"
         >
           <button
-            v-for="e in modes.entries.value"
+            v-for="e in listed"
             :key="e.name"
             type="button"
             role="menuitem"
@@ -196,19 +201,26 @@ onBeforeUnmount(() => {
             :data-testid="`ext-menu-item-${e.name}`"
             @click="pick(e.name)"
           >
-            <span
-              class="ext-mode__icon"
-              aria-hidden="true"
-            >{{ e.icon || "🧩" }}</span>
             <span>{{ shown(e) }}</span>
           </button>
           <p
-            v-if="modes.entries.value.length === 0"
+            v-if="listed.length === 0"
             class="ext-mode__empty"
           >
             {{ t("extensions.mode.none") }}
           </p>
           <hr class="ext-mode__sep" />
+          <button
+            v-if="studio"
+            type="button"
+            role="menuitem"
+            class="ext-mode__item"
+            :title="studio.description"
+            data-testid="ext-menu-studio"
+            @click="enterStudio"
+          >
+            {{ shown(studio) }}
+          </button>
           <button
             type="button"
             role="menuitem"
@@ -256,8 +268,7 @@ onBeforeUnmount(() => {
   font-size: var(--text-sm); text-align: left; cursor: pointer;
 }
 .ext-mode__item:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
-.ext-mode__item > span:not(.ext-mode__icon) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ext-mode__icon { width: 18px; text-align: center; flex-shrink: 0; }
+.ext-mode__item > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ext-mode__empty { margin: 4px 10px; font-size: var(--text-xs); color: var(--text-secondary); }
 .ext-mode__sep { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
 </style>

@@ -102,6 +102,15 @@ const extensions = {
     installed: "{name} installed",
     settingsSaved: "Settings of {name} saved",
   },
+  studio: {
+    name: "Extension Studio",
+    prefill: "I want an extension that ",
+    editPrefill: "Change the extension {name}: ",
+    restorePrefill: "Restore the previous version of the extension {name}.",
+    edit: "Change with AI",
+    restore: "Previous version",
+    export: "Export",
+  },
   mode: {
     frontendFailed: "Extension UI failed to load",
     close: "Close",

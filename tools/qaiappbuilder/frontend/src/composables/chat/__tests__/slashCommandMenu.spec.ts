@@ -25,7 +25,6 @@ const QPM = {
   name: "pkg-ext",
   label: "Package Manager",
   labels: { en: "Package Manager", "zh-CN": "包管理" },
-  icon: "",
   description: "",
   commands: [
     {

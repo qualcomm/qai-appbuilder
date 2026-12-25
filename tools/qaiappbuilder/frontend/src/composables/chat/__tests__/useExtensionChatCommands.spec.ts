@@ -32,7 +32,6 @@ import {
 const entry = (name: string, label: string, commands: unknown[], extra: object = {}) => ({
   name,
   label,
-  icon: "",
   description: "",
   ...extra,
   commands,

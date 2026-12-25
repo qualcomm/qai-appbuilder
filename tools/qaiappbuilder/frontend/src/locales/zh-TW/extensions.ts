@@ -102,6 +102,15 @@ const extensions = {
     installed: "{name} 已安裝",
     settingsSaved: "{name} 的設定已儲存",
   },
+  studio: {
+    name: "擴充工坊",
+    prefill: "我想做一個擴充功能：",
+    editPrefill: "修改擴充功能 {name}：",
+    restorePrefill: "把擴充功能 {name} 恢復到上一版。",
+    edit: "用 AI 修改",
+    restore: "恢復上一版",
+    export: "匯出",
+  },
   mode: {
     frontendFailed: "擴充介面載入失敗",
     close: "關閉",

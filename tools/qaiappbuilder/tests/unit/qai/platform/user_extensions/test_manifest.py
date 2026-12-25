@@ -62,7 +62,7 @@ def test_full() -> None:
             "prompts": [{"when": "always", "text": "hi"}],
             "tools": {"demo_echo": {"opens_panel": "main"}},
             "settings": {"token": {"reveal": True}},
-            "ui": {"icon": "🔧", "actions": [{"id": "go", "label": {"en": "Go"}, "in_settings": True}]},
+            "ui": {"actions": [{"id": "go", "label": {"en": "Go"}, "in_settings": True}]},
             "dynamic_mcp_servers": True,
         },
     )

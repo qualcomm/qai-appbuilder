@@ -29,7 +29,6 @@ import ComposerExtensionMenu from "../ComposerExtensionMenu.vue";
 const ENTRY = {
   name: "remote-host",
   label: "Remote Host",
-  icon: "🖥",
   description: "d",
 };
 
@@ -114,7 +113,7 @@ describe("ComposerExtensionMenu", () => {
       await flushPromises();
       await w.get('[data-testid="ext-menu-btn"]').trigger("click");
       await flushPromises();
-      // Each item is `<icon><name>`; the name is in the item's last <span>.
+      // The name is in the item's <span>.
       const menu = ["sys-info", "remote-host"].map((n) =>
         w.get(`[data-testid="ext-menu-item-${n}"]`).findAll("span").at(-1)!.text(),
       );

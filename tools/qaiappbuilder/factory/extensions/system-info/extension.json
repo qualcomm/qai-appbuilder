@@ -65,10 +65,7 @@
         "when": "active",
         "file": "prompts/active.md"
       }
-    ],
-    "ui": {
-      "icon": "🖥"
-    }
+    ]
   },
   "frontend": "frontend/index.js"
 }
