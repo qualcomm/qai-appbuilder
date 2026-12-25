@@ -1,3 +1,8 @@
+// ---------------------------------------------------------------------
+// Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: BSD-3-Clause
+// ---------------------------------------------------------------------
+
 // The built-in ssh-toolkit front end, loaded by the real extension loader.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
