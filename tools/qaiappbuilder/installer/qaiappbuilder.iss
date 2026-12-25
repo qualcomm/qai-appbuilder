@@ -672,7 +672,7 @@ begin
   SetupCancelled := True;
   WizardForm.CancelButton.Enabled := False;
   // set "PSModulePath=": a setup started from a PowerShell 7 terminal passes pwsh-7 module folders to this 5.1.
-  Exec(ExpandConstant('{cmd}'), '/c set "PSModulePath=" & powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ''cmd.exe'' -and $_.CommandLine -like ''*_run_setup_env.bat*'' -and $_.CommandLine -notlike ''*Get-CimInstance*'' } | ForEach-Object { taskkill /F /T /PID $_.ProcessId }"',
+  Exec(ExpandConstant('{cmd}'), '/c set "PSModulePath=" & "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ''cmd.exe'' -and $_.CommandLine -like ''*_run_setup_env.bat*'' -and $_.CommandLine -notlike ''*Get-CimInstance*'' } | ForEach-Object { taskkill /F /T /PID $_.ProcessId }"',
        '', SW_HIDE, ewWaitUntilTerminated, Rc);
 end;
 
