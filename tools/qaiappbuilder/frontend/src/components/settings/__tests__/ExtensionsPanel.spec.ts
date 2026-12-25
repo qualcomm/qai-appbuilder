@@ -260,3 +260,47 @@ describe("extensions locale parity", () => {
     expect(keys(zhTwExtensions).sort()).toEqual(keys(enExtensions).sort());
   });
 });
+
+describe("ExtensionsPanel groups", () => {
+  const list = [
+    ext({ name: "core-a", builtin: true }),
+    ext({ name: "core-b", builtin: true, state: "disabled" }),
+    ext({ name: "mine-a" }),
+    ext({ name: "mine-b", state: "failed", error: "boom" }),
+    ext({ name: "mine-c" }),
+  ];
+
+  it("splits built-in and user-added with total and active counts", async () => {
+    m.listExtensions.mockResolvedValue({ directory: "d", extensions: list });
+    const w = mountPanel();
+    await flushPromises();
+    const builtin = w.get('[data-testid="ext-group-builtin"]');
+    const user = w.get('[data-testid="ext-group-user"]');
+    expect(builtin.text()).toContain("2 total, 1 active");
+    expect(user.text()).toContain("3 total, 2 active");
+    expect(builtin.find('[data-testid="ext-card-core-a"]').exists()).toBe(true);
+    expect(builtin.find('[data-testid="ext-card-mine-a"]').exists()).toBe(false);
+    expect(user.find('[data-testid="ext-card-mine-a"]').exists()).toBe(true);
+  });
+
+  it("collapses and expands each group independently", async () => {
+    m.listExtensions.mockResolvedValue({ directory: "d", extensions: list });
+    const w = mountPanel();
+    await flushPromises();
+    await w.get('[data-testid="ext-group-toggle-builtin"]').trigger("click");
+    expect(w.find('[data-testid="ext-card-core-a"]').exists()).toBe(false);
+    expect(w.find('[data-testid="ext-card-mine-a"]').exists()).toBe(true);
+    expect(w.get('[data-testid="ext-group-toggle-builtin"]').text()).toContain("2 total");
+    await w.get('[data-testid="ext-group-toggle-builtin"]').trigger("click");
+    expect(w.find('[data-testid="ext-card-core-a"]').exists()).toBe(true);
+  });
+
+  it("shows an empty hint for a group with no extensions", async () => {
+    m.listExtensions.mockResolvedValue({ directory: "d", extensions: [ext({ name: "core-a", builtin: true })] });
+    const w = mountPanel();
+    await flushPromises();
+    expect(w.get('[data-testid="ext-group-user"]').text()).toContain("0 total, 0 active");
+    expect(w.get('[data-testid="ext-group-user"]').text()).toContain("No user-added extensions yet.");
+  });
+});
+

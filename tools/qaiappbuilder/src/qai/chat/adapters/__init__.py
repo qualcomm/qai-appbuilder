@@ -106,6 +106,10 @@ from qai.chat.adapters.mcp_manage_tool import (
     MCP_MANAGE_TOOL_SCHEMA,
     McpManageToolHandler,
 )
+from qai.chat.adapters.extension_manage_tool import (
+    EXTENSION_MANAGE_TOOL_SCHEMA,
+    ExtensionManageToolHandler,
+)
 from qai.chat.adapters.skill_install_tool import (
     SKILL_INSTALL_TOOL_SCHEMA,
     SkillInstallToolHandler,
@@ -189,6 +193,8 @@ __all__ = [
     "MCP_MANAGE_TOOL_SCHEMA",
     "SKILL_INSTALL_TOOL_SCHEMA",
     "SkillInstallToolHandler",
+    "EXTENSION_MANAGE_TOOL_SCHEMA",
+    "ExtensionManageToolHandler",
     "InMemoryStreamAbortRegistry",
     "InMemorySubAgentAbortRegistry",
     # harness control tools (V2 enhancement): todowrite + blocking question

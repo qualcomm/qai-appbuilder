@@ -99,6 +99,8 @@ from qai.chat.adapters import (
     McpManageToolHandler,
     McpServerRegistry,
     OfflinePromptEnhancer,
+    EXTENSION_MANAGE_TOOL_SCHEMA,
+    ExtensionManageToolHandler,
     SKILL_INSTALL_TOOL_SCHEMA,
     SkillInstallToolHandler,
     OfflineTitleGenerator,
@@ -2651,6 +2653,15 @@ def build_chat_services(container: Container) -> ChatServices:
             builtin_root=container.repo_root / "factory" / "chat_features",
         ).execute,
         schema=SKILL_INSTALL_TOOL_SCHEMA,
+    )
+    # ``extension_manage``: install (two-step stage -> commit; folder / .zip) and list / enable /
+    # disable / remove of user extensions, same as the Extensions page. The manager is wired after chat, so resolve it per call.
+    tools.register(
+        "extension_manage",
+        ExtensionManageToolHandler(
+            manager_provider=lambda: getattr(container, "user_extensions", None),
+        ).execute,
+        schema=EXTENSION_MANAGE_TOOL_SCHEMA,
     )
 
     # Promote-ready turn-end detection (migration 057): adapt App Builder's
