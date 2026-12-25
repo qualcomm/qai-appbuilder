@@ -81,7 +81,7 @@ def _write_ext(
 ) -> Path:
     tool = tool or name.replace("-", "_") + "_tool"
     pkg_name = "qai_ext_" + name.replace("-", "_")
-    ext = root / "extensions" / name
+    ext = root / "extension" / "installed" / name
     (ext / "python" / pkg_name).mkdir(parents=True, exist_ok=True)
     (ext / "extension.json").write_text(
         json.dumps(
@@ -178,7 +178,7 @@ async def _call(tools: RegistryBackedToolInvocation, name: str):
 
 def test_list(env) -> None:
     body = env.client.get("/api/extensions").json()
-    assert body["directory"] == str(env.root / "extensions")
+    assert body["directory"] == str(env.root / "extension" / "installed")
     (ext,) = body["extensions"]
     assert ext["name"] == "demo-ext" and ext["state"] == "loaded", ext
     assert ext["tools"] == ["demo_ext_tool", "demo_ext_tool_fail"]
@@ -217,7 +217,7 @@ def test_config_get_put(env) -> None:
     assert r.status_code == 200, r.text
     assert r.json() == {"values": {"greeting": "yo"}, "secrets_set": {"token": True}}
     assert env.secrets.data == {("ext.demo-ext", "token"): "s"}
-    stored = env.root / "config" / "extensions" / "demo-ext.json"
+    stored = env.root / "extension" / "config" / "demo-ext.json"
     assert json.loads(stored.read_text("utf-8")) == {"greeting": "yo"}
     # read live by the extension
     assert c.get("/api/ext/demo-ext/hello").json()["greeting"] == "yo"
@@ -243,7 +243,7 @@ def test_reload_one_unknown_is_404(env) -> None:
 
 
 def test_reload_failure_is_reported_not_raised(env) -> None:
-    init = env.root / "extensions" / "demo-ext" / "python" / "qai_ext_demo_ext" / "__init__.py"
+    init = env.root / "extension" / "installed" / "demo-ext" / "python" / "qai_ext_demo_ext" / "__init__.py"
     init.write_text("raise RuntimeError('oops')\n", encoding="utf-8")
     r = env.client.post("/api/extensions/demo-ext/reload")
     assert r.status_code == 200 and r.json()["state"] == "failed" and "oops" in r.json()["error"]
@@ -253,7 +253,7 @@ def test_reload_failure_is_reported_not_raised(env) -> None:
 
 async def test_reload_all_adds_and_removes(env) -> None:
     _write_ext(env.root, "new-ext", reply="new")
-    shutil.rmtree(env.root / "extensions" / "demo-ext")
+    shutil.rmtree(env.root / "extension" / "installed" / "demo-ext")
     body = env.client.post("/api/extensions/reload").json()
     assert [e["name"] for e in body["extensions"]] == ["new-ext"]
     assert "demo_ext_tool" not in env.tools.registered_tools
@@ -277,7 +277,7 @@ def test_builtin_names_are_reserved(env) -> None:
 
 
 def test_skill_default_modes_follow_reloads(env) -> None:
-    ext = env.root / "extensions" / "docs-ext"
+    ext = env.root / "extension" / "installed" / "docs-ext"
     (ext / "skills" / "helper").mkdir(parents=True)
     (ext / "skills" / "helper" / "SKILL.md").write_text(
         "---\nname: helper\ndescription: d\n---\n", encoding="utf-8"
@@ -309,7 +309,7 @@ def test_skill_default_modes_follow_reloads(env) -> None:
 
 
 def test_ui_file_served_only_from_frontend(env) -> None:
-    ext = env.root / "extensions" / "ui-ext"
+    ext = env.root / "extension" / "installed" / "ui-ext"
     (ext / "frontend").mkdir(parents=True)
     (ext / "frontend" / "index.js").write_text(
         "export function activate(api) {}\n", encoding="utf-8"
@@ -365,4 +365,4 @@ def test_install_zip_flow(env) -> None:
     assert r.status_code == 200 and r.json()["state"] == "loaded", r.text
     r = env.client.delete("/api/extensions/zip-ext", params={"purge_data": True})
     assert r.status_code in (200, 204)
-    assert not (env.root / "extensions" / "zip-ext").exists()
+    assert not (env.root / "extension" / "installed" / "zip-ext").exists()

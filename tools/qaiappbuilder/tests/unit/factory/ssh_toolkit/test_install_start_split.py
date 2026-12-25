@@ -23,18 +23,14 @@ from __future__ import annotations
 
 import pytest
 
-from qai.remote_deploy.application.use_cases import (
+from qai_ext_ssh_toolkit.deploy import (
     InstallRemoteUseCase,
     StartRemoteUseCase,
     StopInstanceUseCase,
 )
-from qai.remote_deploy.domain import (
-    AuthMethod,
-    DeploymentState,
-    RemoteHost,
-    RemoteInstance,
-)
-from qai.remote_deploy.domain.errors import (
+from qai_ext_ssh_toolkit.instances import DeploymentState, RemoteInstance
+from qai_ext_ssh_toolkit.ssh import AuthMethod, RemoteHost
+from qai_ext_ssh_toolkit.errors import (
     RemoteCommandFailedError,
     RemoteHostValidationError,
     RemoteInstanceNotFoundError,
@@ -42,6 +38,8 @@ from qai.remote_deploy.domain.errors import (
 )
 
 pytestmark = pytest.mark.unit
+
+from conftest import FakeReleases  # noqa: E402
 
 _KWARGS = dict(
     instance_id="i-1",
@@ -76,7 +74,9 @@ async def test_install_ends_installed_and_starts_nothing(
     fake_executor, repository
 ) -> None:
     executor = fake_executor()
-    install = InstallRemoteUseCase(executor=executor, repository=repository)
+    install = InstallRemoteUseCase(
+        executor=executor, repository=repository, releases=FakeReleases()
+    )
 
     await _drain(install.stream(**_KWARGS))
 
@@ -92,7 +92,9 @@ async def test_install_validates_port_before_downloading(
 ) -> None:
     """Failing before a 45 MB download beats failing after it."""
     executor = fake_executor()
-    install = InstallRemoteUseCase(executor=executor, repository=repository)
+    install = InstallRemoteUseCase(
+        executor=executor, repository=repository, releases=FakeReleases()
+    )
 
     with pytest.raises(RemoteHostValidationError):
         await _drain(install.stream(**_KWARGS, remote_port=9999))
@@ -104,34 +106,32 @@ async def test_install_failure_does_not_reach_installed(
     fake_executor, repository
 ) -> None:
     executor = fake_executor({"setup.sh": 1})
-    install = InstallRemoteUseCase(executor=executor, repository=repository)
+    install = InstallRemoteUseCase(
+        executor=executor, repository=repository, releases=FakeReleases()
+    )
 
     with pytest.raises(RemoteCommandFailedError):
         await _drain(install.stream(**_KWARGS))
 
     instance = await repository.get("i-1")
     assert instance is not None
-    assert instance.state is DeploymentState.FAILED
+    assert instance.state is DeploymentState.INSTALL_FAILED
 
 
-async def test_install_clears_a_half_installed_directory_before_moving_in(
+async def test_install_never_deletes_an_existing_directory(
     fake_executor, repository
 ) -> None:
-    """A previous interrupted install can leave ``~/qaiappbuilder`` without
-    ``start.sh``. ``mv`` onto an existing directory nests the source inside
-    it instead of replacing it, so the download step must clear the target
-    first.
-    """
+    """A directory that is not an installation is refused, not wiped."""
     executor = fake_executor()
-    install = InstallRemoteUseCase(executor=executor, repository=repository)
+    executor.board_state = "OCCUPIED"
+    releases = FakeReleases()
+    install = InstallRemoteUseCase(executor=executor, repository=repository, releases=releases)
 
-    await _drain(install.stream(**_KWARGS))
+    with pytest.raises(RemoteHostValidationError):
+        await _drain(install.stream(**_KWARGS, remote_install_dir="/home/u/data"))
 
-    download_cmd = executor.command_matching("curl -fsSL")
-    assert "rm -rf ~/qaiappbuilder" in download_cmd
-    assert download_cmd.index("rm -rf ~/qaiappbuilder") < download_cmd.index(
-        'mv "$_TMP"'
-    )
+    assert releases.downloaded == [] and executor.uploads == []
+    assert not executor.ran("rm -rf") and not executor.ran("setup.sh")
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +142,9 @@ async def test_install_clears_a_half_installed_directory_before_moving_in(
 async def test_start_reuses_the_installed_record(fake_executor, repository) -> None:
     """Start must update the install's record, not create a second one."""
     executor = fake_executor()
-    install = InstallRemoteUseCase(executor=executor, repository=repository)
+    install = InstallRemoteUseCase(
+        executor=executor, repository=repository, releases=FakeReleases()
+    )
     start = StartRemoteUseCase(executor=executor, repository=repository)
 
     await _drain(install.stream(**_KWARGS))
@@ -260,24 +262,27 @@ async def test_stop_kills_by_pid_when_known(fake_executor, repository) -> None:
     result = await stop.execute(instance_id="i-1", remote=_remote())
 
     assert result.stopped
-    assert executor.ran("kill 4242")
+    assert executor.ran("qai_all")
     instance = await repository.get("i-1")
     assert instance is not None
     assert instance.state is DeploymentState.STOPPED
     assert instance.remote_pid == 0
 
 
-async def test_stop_falls_back_to_port_scoped_pkill(
+async def test_stop_covers_every_installation_on_the_host(
     fake_executor, repository
 ) -> None:
-    """The fallback must never be a broad ``pkill -f start.sh``."""
+    """``start.sh`` execs Python, so a name pattern on it would find nothing."""
     executor = fake_executor()
     await _running_instance(repository, pid=0)
     stop = StopInstanceUseCase(executor=executor, repository=repository)
 
     await stop.execute(instance_id="i-1", remote=_remote())
 
-    assert executor.ran("pkill -f 'start.sh --port 28688'")
+    command = executor.command_matching("STILL_ALIVE")
+    # not only the recorded directory and port: whatever AppBuilder runs there
+    assert "qaiappbuilder" not in command and "--port 28688" not in command
+    assert "/api/system/health" in command and "pkill" not in command
 
 
 async def test_stop_without_credentials_only_marks_the_record(
@@ -325,3 +330,34 @@ async def test_stop_reports_failure_when_process_survives_kill(
     assert instance.state is DeploymentState.RUNNING
     assert instance.remote_pid == 4242
     assert "Could not confirm" in instance.error_message
+
+
+@pytest.mark.parametrize("leftover", ["TIME-WAIT 0 0 10.0.0.1:28688 10.0.0.2:5000", ""])
+async def test_start_waits_for_connections_of_a_stopped_service(repository, leftover) -> None:
+    commands: list[str] = []
+
+    class Executor:
+        async def run_command(self, remote, command, *, timeout=0):
+            commands.append(command)
+            if "seq 1 75" in command:
+                return 0, "FREE", ""
+            if command.startswith("ss -Htan"):
+                return 0, leftover, ""
+            if "echo READY" in command:
+                return 0, "READY", ""
+            return 0, "", ""
+
+    lines = [
+        line
+        async for line in StartRemoteUseCase(executor=Executor(), repository=repository).stream(
+            instance_id="i-w", host="h", ssh_port=22, username="u", auth_method="password",
+            auth_ref="pw", key_path="", remote_port=28688,
+            remote_install_dir="~/qaiappbuilder",
+        )
+    ]
+
+    waited = [i for i, c in enumerate(commands) if "seq 1 75" in c]
+    assert bool(waited) is bool(leftover)
+    if waited:
+        assert waited[0] < next(i for i, c in enumerate(commands) if "setsid" in c)
+    assert any(line.startswith("[done]") for line in lines)

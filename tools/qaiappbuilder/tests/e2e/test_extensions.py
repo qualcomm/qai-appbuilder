@@ -94,7 +94,7 @@ def wire_into_chat(ctx, services):
 
 def _write(data_dir: Path, name: str, *, reply: str, tool: str) -> Path:
     return _write_ext(
-        data_dir / "extensions" / name,
+        data_dir / "extension" / "installed" / name,
         _manifest(name, code=True, contributes=_tools(tool)),
         _TOOL_CODE.format(reply=reply, tool=tool),
     )
@@ -138,7 +138,7 @@ def _result(turn: Turn) -> dict:
 def test_the_extension_is_loaded_at_start(be: tuple) -> None:
     ob, cl = be
     body = cl.get("/api/extensions").json()
-    assert body["directory"] == str(ob.data_dir / "extensions")
+    assert body["directory"] == str(ob.data_dir / "extension" / "installed")
     (ext,) = [e for e in body["extensions"] if not e.get("builtin")]
     # Built-ins are listed (flagged) whatever their state: they are not all migrated to the MB format yet.
     builtin = next(e for e in body["extensions"] if e["name"] == "qualcomm-skill-manager")
@@ -183,7 +183,7 @@ def test_a_new_extension_appears_after_reloading_all(be: tuple, llm: StandInLLM)
 def test_an_extension_skill_appears_after_reload(be: tuple) -> None:
     ob, cl = be
     # Default skills dir: any skills/<id>/SKILL.md is discovered without a manifest entry.
-    skill = ob.data_dir / "extensions" / "late-ext" / "skills" / "late-helper"
+    skill = ob.data_dir / "extension" / "installed" / "late-ext" / "skills" / "late-helper"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
         "---\nname: late-helper\ndescription: e2e skill\n---\n# late-helper\n", encoding="utf-8"
@@ -203,7 +203,7 @@ def test_an_extension_skill_appears_after_reload(be: tuple) -> None:
 
 def test_a_broken_reload_is_reported_and_the_tool_goes_away(be: tuple, llm: StandInLLM) -> None:
     ob, cl = be
-    init = ob.data_dir / "extensions" / "e2e-ext" / "python" / _pkg("e2e-ext") / "__init__.py"
+    init = ob.data_dir / "extension" / "installed" / "e2e-ext" / "python" / _pkg("e2e-ext") / "__init__.py"
     init.write_text("raise RuntimeError('broken on purpose')\n", encoding="utf-8")
     status = cl.post("/api/extensions/e2e-ext/reload").json()
     assert status["state"] == "failed" and "broken on purpose" in status["error"]
@@ -220,7 +220,7 @@ def test_unknown_extension_is_404(be: tuple) -> None:
 
 def test_a_v1_manifest_is_refused_with_a_hint(be: tuple) -> None:
     ob, cl = be
-    ext = ob.data_dir / "extensions" / "old-ext"
+    ext = ob.data_dir / "extension" / "installed" / "old-ext"
     ext.mkdir(parents=True)
     (ext / "extension.json").write_text(
         json.dumps({"manifest_version": 1, "name": "old-ext", "version": "1.0.0", "description": "v1", "entry": "main.py"}),
@@ -250,7 +250,7 @@ def _messages(llm: StandInLLM) -> list[dict]:
 def test_prompt_fragments_reach_the_model(be: tuple, llm: StandInLLM) -> None:
     """'always' ends the system prompt; 'active' rides as a context message only when selected."""
     ob, cl = be
-    ext = ob.data_dir / "extensions" / "prompt-ext"
+    ext = ob.data_dir / "extension" / "installed" / "prompt-ext"
     ext.mkdir(parents=True)
     (ext / "active.md").write_text("ACTIVE-MARKER: answer like a pirate", encoding="utf-8")
     _write_ext(
@@ -319,7 +319,7 @@ def test_an_extension_mcp_server_is_usable_read_only_and_never_persisted(
 ) -> None:
     ob, cl = be
     assert cl.patch("/api/chat/mcp/enabled", json={"enabled": True}).status_code == 200
-    ext = ob.data_dir / "extensions" / "mcp-ext"
+    ext = ob.data_dir / "extension" / "installed" / "mcp-ext"
     ext.mkdir(parents=True)
     (ext / "server.py").write_text(_MINI_MCP.read_text("utf-8"), encoding="utf-8")
     _write_ext(
@@ -481,7 +481,7 @@ def test_install_from_a_folder_and_bad_uploads(be: tuple, tmp_path: Path) -> Non
 def test_ui_menu_and_action_route(be: tuple) -> None:
     ob, cl = be
     _write_ext(
-        ob.data_dir / "extensions" / "ui-ext",
+        ob.data_dir / "extension" / "installed" / "ui-ext",
         _manifest(
             "ui-ext",
             code=True,
@@ -536,7 +536,7 @@ def test_ui_menu_and_action_route(be: tuple) -> None:
 def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
     ob, cl = be
     _write_ext(
-        ob.data_dir / "extensions" / "route-ext",
+        ob.data_dir / "extension" / "installed" / "route-ext",
         _manifest("route-ext", code=True),
         """
         import json
@@ -577,7 +577,7 @@ def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
 
         def build_services(ctx):
             ctx.register_router(_router, prefix="/api/ext/route-ext")
-            return _Store(ctx.data_root / "ext_data" / ctx.name / "items.json")
+            return _Store(ctx.data_dir / "items.json")
         """,
     )
     status = cl.post("/api/extensions/route-ext/reload").json()
@@ -587,7 +587,7 @@ def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
     assert r.status_code == 201, r.text
     assert cl.get("/api/ext/route-ext/items/a").json() == {"id": "a", "v": 1}
     assert cl.get("/api/ext/route-ext/items/zz").status_code == 404
-    assert (ob.data_dir / "ext_data" / "route-ext" / "items.json").is_file()
+    assert (ob.data_dir / "extension" / "data" / "route-ext" / "items.json").is_file()
 
     # Same protections as every /api route: a POST without the CSRF token is refused.
     with httpx.Client(base_url=ob.base_url, timeout=10.0) as bare:
@@ -605,7 +605,7 @@ def test_extension_http_routes_are_served_and_csrf_protected(be: tuple) -> None:
 
 def test_extension_frontend_files_are_served_and_confined(be: tuple) -> None:
     ob, cl = be
-    ext = ob.data_dir / "extensions" / "web-ext"
+    ext = ob.data_dir / "extension" / "installed" / "web-ext"
     (ext / "frontend").mkdir(parents=True)
     (ext / "frontend" / "index.js").write_text(
         "import { label } from './util.js';\nexport function activate(api) { return label; }\n", encoding="utf-8"

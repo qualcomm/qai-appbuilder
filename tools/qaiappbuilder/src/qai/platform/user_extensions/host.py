@@ -59,7 +59,8 @@ from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import Any, Final, Literal, Protocol, TypeVar
 
-from .config_values import CONFIG_DIRNAME, ConfigValuesLike, JsonConfigValues, resolved_values
+from .config_values import ConfigValuesLike, JsonConfigValues, resolved_values
+from .layout import CONFIG_DIRNAME, DATA_DIRNAME
 from .manifest import (
     MCP_TRANSPORTS,
     PROMPT_MAX_CHARS,
@@ -72,7 +73,6 @@ from .package_check import PYTHON_DIRNAME, PackageError, check_package
 
 __all__ = [
     "CONFIG_FILENAME",
-    "DATA_DIRNAME",
     "HOST_NAME",
     "ActionCall",
     "ActionResult",
@@ -104,8 +104,6 @@ logger = logging.getLogger("qai.platform.user_extensions")
 HOST_NAME: Final[str] = "x_appbuilder"
 #: ``<ext>/config.toml``: the extension's own read-only defaults (MB ``ctx.config``).
 CONFIG_FILENAME: Final[str] = "config.toml"
-#: ``<data>/ext_data/<name>/``: the per-extension data directory convention (design doc D6).
-DATA_DIRNAME: Final[str] = "ext_data"
 _MCP_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _MCP_NAME_MAX: Final[int] = 64
 _MCP_TIMEOUT_MAX: Final[float] = 600.0
@@ -522,9 +520,15 @@ class ExtensionContext:
 
     @property
     def data_root(self) -> Path:
-        """The application's ``data/`` root (NOT per extension). Convention: keep your files
-        in ``data_root / "ext_data" / ctx.name`` (create it yourself)."""
+        """The application's ``data/`` root (NOT per extension); keep files in ``data_dir``."""
         return self._data_root
+
+    @property
+    def data_dir(self) -> Path:
+        """This extension's own data directory (create it yourself). appbuilder only: code
+        shared with MB uses ``getattr(ctx, "data_dir", None) or
+        ctx.data_root / "ext_data" / ctx.name``."""
+        return self._data_root.joinpath(*DATA_DIRNAME, self.name)
 
     @property
     def host_name(self) -> str:
@@ -907,7 +911,7 @@ class UserExtensionHost:
         return ScopedSecrets(self._secret_store, name)
 
     def data_dir_of(self, name: str) -> Path:
-        return self._data_root / DATA_DIRNAME / name
+        return self._data_root.joinpath(*DATA_DIRNAME, name)
 
     # -- sandbox ----------------------------------------------------------------------
 
@@ -1013,6 +1017,8 @@ class UserExtensionHost:
         _remove_tree(ext_dir)
         if purge_data:
             _remove_tree(self.data_dir_of(name))
+            # Code shared with MB may spell out its convention instead of using ``data_dir``.
+            _remove_tree(self._data_root / "ext_data" / name)
             try:
                 self._config_values.forget(name)
             except (OSError, ValueError):

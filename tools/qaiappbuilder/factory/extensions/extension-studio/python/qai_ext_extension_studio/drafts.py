@@ -39,9 +39,9 @@ class DraftError(ValueError):
 
 class Drafts:
     def __init__(self, data_root: Path, extension_root: Path) -> None:
-        self._root = data_root / "ext_drafts"
-        self._installed = data_root / "extensions"
-        self._state = data_root / "ext_data" / "extension-studio"
+        self._root = data_root / "extension" / "drafts"
+        self._installed = data_root / "extension" / "installed"
+        self._state = data_root / "extension" / "data" / "extension-studio"
         self._backups = self._state / "previous"
         self._studio = extension_root
 

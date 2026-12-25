@@ -70,7 +70,7 @@ def _schema(name: str) -> dict:
 
 @pytest.fixture
 def data_root(tmp_path: Path):
-    ext = tmp_path / "extensions" / "demo-ext"
+    ext = tmp_path / "extension" / "installed" / "demo-ext"
     ext.mkdir(parents=True)
     (ext / "extension.json").write_text(
         json.dumps(
@@ -150,7 +150,7 @@ def test_extension_tool_is_advertised(wired) -> None:
 
 async def test_builtin_name_wins(data_root: Path) -> None:
     """Declaring a built-in tool name fails the extension (MB: contract conflict)."""
-    ext = data_root / "extensions" / "demo-ext"
+    ext = data_root / "extension" / "installed" / "demo-ext"
     doc = json.loads((ext / "extension.json").read_text(encoding="utf-8"))
     doc["contributes"]["tools"].append({"name": "read", "group": "read", "result_category": "read"})
     (ext / "extension.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -244,7 +244,7 @@ def test_no_extensions_dir_is_a_noop(tmp_path: Path) -> None:
 
 async def test_app_services_reach_the_context(data_root: Path) -> None:
     """The secret store and the live proxy / TLS settings come from the container."""
-    (data_root / "extensions" / "demo-ext" / "python" / _PKG / "__init__.py").write_text(
+    (data_root / "extension" / "installed" / "demo-ext" / "python" / _PKG / "__init__.py").write_text(
         textwrap.dedent(
             """
             def wire_into_chat(ctx, services):
@@ -302,7 +302,7 @@ def test_a_policy_failure_fails_that_extension_and_leaves_no_tool(
 
 def test_skill_added_after_load_is_not_discovered(data_root: Path) -> None:
     """Only the skills vetted at load reach the scan (allow-list)."""
-    skills = data_root / "extensions" / "demo-ext" / "skills"
+    skills = data_root / "extension" / "installed" / "demo-ext" / "skills"
     for sid in ("vetted",):
         (skills / sid).mkdir(parents=True)
         (skills / sid / "SKILL.md").write_text(

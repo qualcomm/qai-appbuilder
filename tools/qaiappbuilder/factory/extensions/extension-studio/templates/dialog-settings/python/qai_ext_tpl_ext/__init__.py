@@ -37,7 +37,7 @@ def _read(path: Path) -> list[dict[str, str]]:
 
 
 def wire_into_chat(ctx: Any, services: Any) -> tuple[str, ...]:
-    path = ctx.data_root / "ext_data" / ctx.name / "notes.json"
+    path = (getattr(ctx, "data_dir", None) or ctx.data_root / "ext_data" / ctx.name) / "notes.json"
 
     def add(text: str) -> str:
         note_id = uuid.uuid4().hex[:8]

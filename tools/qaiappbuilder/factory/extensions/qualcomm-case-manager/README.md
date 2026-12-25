@@ -64,7 +64,7 @@ Close a case, change its priority or fields, escalate to the TAM, or notify you 
 * **Check** only reads (project, problem-area combination, contact, case existence).
   Its token is random, valid for 5 minutes, runs once, and a second click is refused.
 * A write is **never retried automatically**. After a timeout or an error the outcome may be unknown:
-  check the case first. Every attempt leaves its own receipt in `<data dir>/ext_data/qualcomm-case-manager/receipts/`
+  check the case first. Every attempt leaves its own receipt in `<data dir>/extension/data/qualcomm-case-manager/receipts/`
   (kept for the record; a failed attempt does not block the next one).
 * A case that was created keeps its number even if the read-back or an attachment fails.
 * The API host is a constant, HTTPS only, redirects are not followed, and the app's proxy and TLS settings apply.

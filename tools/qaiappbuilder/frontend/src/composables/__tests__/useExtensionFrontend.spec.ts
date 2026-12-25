@@ -14,6 +14,8 @@ vi.mock("@/api/http", () => ({
   apiJson: (...a: unknown[]) => apiJson(...a),
   apiUpload: (...a: unknown[]) => apiUpload(...a),
 }));
+const apiSSE = vi.fn();
+vi.mock("@/api/sse", () => ({ apiSSE: (...a: unknown[]) => apiSSE(...a) }));
 const enqueueChatFill = vi.fn();
 const enqueueChatSubmit = vi.fn();
 vi.mock("@/composables/chat/usePendingChatSubmit", () => ({
@@ -144,6 +146,37 @@ describe("the api", () => {
       await expect(api.http.json(path)).rejects.toThrow(TypeError);
     }
     await expect(api.http.json("/api/x", { body: { a: 1 } })).rejects.toThrow(/JSON string/);
+  });
+
+  it("http.sse posts the JSON body, reports failures once and closes", async () => {
+    const api = await apiOf();
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    apiSSE.mockImplementationOnce(async (_p: string, h: { onError: (e: unknown) => void }) => {
+      h.onError(new Error("frame"));
+      throw new Error("frame");
+    });
+    api.http.sse("/api/ext/demo-ext/s", { onError, onClose }, { method: "post", body: '{"a":1}' });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(apiSSE.mock.calls[0]![2]).toMatchObject({ method: "POST", body: { a: 1 } });
+
+    apiSSE.mockRejectedValueOnce(new Error("offline"));
+    api.http.sse("/api/ext/demo-ext/s", { onError, onClose });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+  });
+
+  it("http.sse stays silent after abort and rejects bad arguments", async () => {
+    const api = await apiOf();
+    const onClose = vi.fn();
+    apiSSE.mockResolvedValueOnce(undefined);
+    const abort = api.http.sse("/api/ext/demo-ext/s", { onClose });
+    abort();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(() => api.http.sse("//host/x", {})).toThrow(TypeError);
+    expect(() => api.http.sse("/api/x", {}, { method: "PUT" })).toThrow(TypeError);
+    expect(() => api.http.sse("/api/x", {}, { body: { a: 1 } })).toThrow(/JSON string/);
   });
 
   it("http.upload and postForm post FormData", async () => {

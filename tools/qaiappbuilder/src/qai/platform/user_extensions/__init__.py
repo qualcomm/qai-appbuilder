@@ -20,7 +20,6 @@ from .config_values import (
 )
 from .host import (
     CONFIG_FILENAME,
-    DATA_DIRNAME,
     HOST_NAME,
     ActionCall,
     ActionResult,
@@ -46,6 +45,11 @@ from .host import (
     run_action,
 )
 from .installer import ExtensionInstaller, InstallError, StagedExtension
+from .layout import (
+    DATA_DIRNAME,
+    INSTALLED_DIRNAME,
+    STATE_PATH,
+)
 from .manifest import (
     API_VERSION,
     DEFAULT_SKILLS_DIR,
@@ -67,12 +71,13 @@ from .manifest import (
 )
 from .package_check import PackageError, check_frontend_graph, check_package, check_python_package
 from .settings import SettingsValidationError, settings_view, update_settings
-from .state import STATE_FILENAME, ExtensionStateStore
+from .state import ExtensionStateStore
 
 __all__ = [
     "API_VERSION",
     "CONFIG_FILENAME",
     "DATA_DIRNAME",
+    "INSTALLED_DIRNAME",
     "DEFAULT_SKILLS_DIR",
     "FRONTEND_ENTRY",
     "HOST_NAME",
@@ -80,7 +85,7 @@ __all__ = [
     "PROMPT_MAX_CHARS",
     "PROMPT_WHEN",
     "RESERVED_COMMAND_NAMES",
-    "STATE_FILENAME",
+    "STATE_PATH",
     "ActionCall",
     "ActionResult",
     "BuiltinExtensionError",

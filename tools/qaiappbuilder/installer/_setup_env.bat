@@ -337,7 +337,7 @@ REM fine" said nothing about those (they then failed at the first lazy import). 
 REM finishes in seconds. If the old environment already imports, a failure here (e.g. Repair while offline) only
 REM warns instead of failing the whole setup.
 set "_DEPS_OK=0"
-"%VPY%" -c "import fastapi, uvicorn, structlog, paramiko" >nul 2>&1
+"%VPY%" -c "import fastapi, uvicorn, structlog" >nul 2>&1
 if not errorlevel 1 set "_DEPS_OK=1"
 set "_IDX=%UV_DEFAULT_INDEX%"
 if not defined _IDX set "_IDX=pypi.org"
@@ -403,7 +403,7 @@ echo -- Step 7/7: verify -------------------------------------------------------
 set "_BAD=0"
 "%VPY%" -c "import sys; print('[OK]   python', sys.version.split()[0], sys.maxsize.bit_length()+1, 'bit')" || set "_BAD=1"
 "%VPY%" -c "import qai; print('[OK]   qai from', qai.__file__)" || set "_BAD=1"
-"%VPY%" -c "import fastapi, uvicorn, structlog, sqlalchemy, paramiko; print('[OK]   server deps import')" || set "_BAD=1"
+"%VPY%" -c "import fastapi, uvicorn, structlog, sqlalchemy; print('[OK]   server deps import')" || set "_BAD=1"
 "%VPY%" -c "import apps.cli.serve; print('[OK]   apps.cli.serve import')" || set "_BAD=1"
 call :check_qab
 call :tick "7  verify (imports)"

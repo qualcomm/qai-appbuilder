@@ -14,7 +14,7 @@ Layout: code in ``<data>/extensions/<name>/`` (and built-in
 ``<repo>/factory/extensions/<name>/``); ``settings_schema`` values in
 ``<data>/config/extensions/<name>.json`` + secrets ``ext.<name>`` (MB's
 storage); the on/off switch in ``<data>/config/extensions.json``; extension
-data by convention in ``<data>/ext_data/<name>/``.
+data in ``ctx.data_dir`` (``<data>/extension/data/<name>/``).
 
 Lifecycle (design doc §4.1): ``wire_user_extensions_into_chat`` (end of
 ``Container.build`` phase 2, after every built-in tool) imports each extension
@@ -47,7 +47,8 @@ from qai.platform.skills import (
     set_contributed_default_modes,
 )
 from qai.platform.user_extensions import (
-    STATE_FILENAME,
+    INSTALLED_DIRNAME,
+    STATE_PATH,
     BuiltinExtensionError,
     ExtensionInstaller,
     ExtensionStateStore,
@@ -65,7 +66,6 @@ from ._global_proxy import build_global_proxy_provider, build_ssl_verify_provide
 
 __all__ = [
     "BUILTIN_EXTENSIONS_DIR",
-    "EXTENSIONS_DIRNAME",
     "RESERVED_TOOL_NAMES",
     "RegistryToolSink",
     "UserExtensionManager",
@@ -82,7 +82,6 @@ __all__ = [
 _LOG = get_logger("apps.api.user_extensions")
 _T = TypeVar("_T")
 
-EXTENSIONS_DIRNAME = "extensions"
 BUILTIN_EXTENSIONS_DIR = Path("factory") / "extensions"
 SKILL_SOURCE_PREFIX = "extension:"
 MCP_SOURCE_PREFIX = "extension:"
@@ -166,7 +165,7 @@ def build_user_extension_host(
         return frozenset(s.skill_id for s in SkillDiscovery(dirs).scan())
 
     return UserExtensionHost(
-        data_root / EXTENSIONS_DIRNAME,
+        data_root.joinpath(*INSTALLED_DIRNAME),
         RegistryToolSink(tools),
         data_root=data_root,
         builtin_root=builtin_root,
@@ -384,7 +383,7 @@ def wire_user_extensions_into_chat(*, chat: Any, container: Any) -> UserExtensio
         return None
     try:
         data_root = container.data_paths.root
-        state = ExtensionStateStore(data_root / "config" / STATE_FILENAME)
+        state = ExtensionStateStore(data_root.joinpath(*STATE_PATH))
         host = build_user_extension_host(
             tools=tools,
             data_root=data_root,

@@ -15,7 +15,8 @@
  *   api.i18n                     { locale (ref), merge(messages), t(key, named) };
  *                                keys live under `ext.<snake_name>.`
  *   api.http                     { json(path, init), upload(path, form, onProgress),
- *                                  postForm(path, form, init) }; `path` is a full `/api/...`
+ *                                  postForm(path, form, init), sse(path, handler, init) };
+ *                                `path` is a full `/api/...`
  *   api.composer                 { fillPrompt(text), submit(text) }
  *   api.overlays                 { register({id, component, when, onAppMounted}), open(id, props) };
  *                                the component gets `open`, `shell` + props, emits `close`
@@ -40,7 +41,9 @@
 import * as Vue from "vue";
 import { computed, markRaw, reactive, readonly, type Component } from "vue";
 
+import { ApiError, parseApiError } from "@/api/errors";
 import { apiJson, apiUpload, type ApiMethod, type ApiRequestOptions } from "@/api/http";
+import { apiSSE, type SseHandler } from "@/api/sse";
 import { enqueueChatFill, enqueueChatSubmit } from "@/composables/chat/usePendingChatSubmit";
 import {
   __resetExtensionRegistryForTests,
@@ -115,6 +118,9 @@ interface HttpInit {
   signal?: AbortSignal;
 }
 
+/** As MB's `HttpSseHandler`: `onClose` runs when the stream is over, unless the caller aborted. */
+type HttpSseHandler = SseHandler & { readonly onClose?: () => void };
+
 function requestOptions(init: HttpInit): ApiRequestOptions {
   return {
     ...(init.headers ? { headers: init.headers } : {}),
@@ -151,6 +157,49 @@ const HTTP = Object.freeze({
   },
   async postForm(path: string, form: FormData, init: HttpInit = {}): Promise<unknown> {
     return apiUpload(appPath(path), form, requestOptions(init));
+  },
+  /**
+   * QAI event stream (`progress` / `done` / `error` frames), same contract as MB's `http.sse`:
+   * returns the abort function and reports every failure through `handler.onError`. A stream
+   * that sends nothing for 120 s is dropped, so a quiet server must send `: ping` comments.
+   */
+  sse(path: string, handler: HttpSseHandler, init: HttpInit = {}): () => void {
+    const url = appPath(path);
+    const method = (init.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "POST") {
+      throw new TypeError(`http.sse: method must be GET or POST (got ${method})`);
+    }
+    const { body } = init;
+    if (body !== undefined && body !== null && typeof body !== "string") {
+      throw new TypeError("http.sse: body must be a JSON string");
+    }
+    const controller = new AbortController();
+    if (init.signal?.aborted) controller.abort();
+    else init.signal?.addEventListener("abort", () => controller.abort(), { once: true });
+
+    // An `error` frame reaches onError AND rejects; report it once.
+    let reported = false;
+    const wrapped: SseHandler = {
+      ...handler,
+      onError: (err) => {
+        reported = true;
+        handler.onError?.(err);
+      },
+    };
+    void apiSSE(url, wrapped, {
+      ...requestOptions(init),
+      method,
+      signal: controller.signal,
+      ...(body ? { body: JSON.parse(body) as unknown } : {}),
+    })
+      .catch(async (cause: unknown) => {
+        if (reported || controller.signal.aborted) return;
+        handler.onError?.(cause instanceof ApiError ? cause : await parseApiError(cause));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) handler.onClose?.();
+      });
+    return () => controller.abort();
   },
 });
 

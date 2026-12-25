@@ -34,7 +34,6 @@ from typing import Any, Final, Protocol
 from .manifest import ExtensionManifest, SettingDeclaration
 
 __all__ = [
-    "CONFIG_DIRNAME",
     "ConfigSecretsLike",
     "ConfigValidationError",
     "ConfigValuesLike",
@@ -45,7 +44,6 @@ __all__ = [
 ]
 
 #: ``<data>/config/extensions``: MB's location (``JsonConfigValues``).
-CONFIG_DIRNAME: Final[tuple[str, str]] = ("config", "extensions")
 _OWNER_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
 
 

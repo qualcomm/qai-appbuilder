@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -686,21 +685,8 @@ def _settings(ctx: Any) -> dict[str, Any]:
 
 
 def _data_dir(ctx: Any) -> Path:
-    """``<data>/ext_data/<name>``; what an older version kept elsewhere is copied over once."""
-    new = ctx.data_root / "ext_data" / ctx.name
-    old = ctx.data_root / "extensions-data" / ctx.name
-    marker = new / ".copied-from-extensions-data"
-    if old.is_dir() and not marker.exists():
-        try:
-            for source in old.rglob("*"):
-                target = new / source.relative_to(old)
-                if source.is_file() and not target.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
-            marker.touch()
-        except OSError:
-            log.warning("the data of the previous version could not be copied")
-    return new
+    # MB has no ``ctx.data_dir``.
+    return getattr(ctx, "data_dir", None) or ctx.data_root / "ext_data" / ctx.name
 
 
 def _tool(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:

@@ -81,7 +81,7 @@
 | `min` / `max` | 否 | `number` 的上下限 |
 | `options` | `select` 必填 | `[{value, label}]`，`label` 为多语言文本，`value` 不重复 |
 
-字符串值最长 4000 字符。非密钥值存在 `<数据目录>/config/extensions/<name>.json`；`secret` 存密钥库的 `ext.<name>` 空间。
+字符串值最长 4000 字符。非密钥值存在 `<数据目录>/extension/config/<name>.json`；`secret` 存密钥库的 `ext.<name>` 空间。
 
 接口：`GET` / `PUT /api/extensions/{name}/config`。`GET` 返回 `{values, secrets_set}`（密钥只返回是否已设置），`PUT` 请求体为 `{"values": {…}}`。
 
@@ -145,7 +145,8 @@
 | 成员 | 阶段 | 含义 |
 |---|---|---|
 | `name`、`extension_root` | 任意 | 扩展名、扩展目录（只读使用） |
-| `data_root` | 任意 | 应用数据根目录；自己的文件放 `data_root / "ext_data" / name` |
+| `data_root` | 任意 | 应用数据根目录；自己的文件放 `data_dir` |
+| `data_dir` | 任意 | 本扩展的数据目录 `<数据目录>/extension/data/<name>`（自行创建）。仅 AppBuilder；要兼容 MB 写 `getattr(ctx, "data_dir", None) or ctx.data_root / "ext_data" / ctx.name` |
 | `logger` | 任意 | 日志器 `qai.ext.<name>` |
 | `config`、`load_config(model, section=None)` | 任意 | `config.toml`，只读。仅内置扩展可带该文件，见“安装限制” |
 | `secret_store()` | 任意 | `get` / `set` / `delete` / `list_keys` / `exists`。`get` 缺键抛错。键不能含 `/`、`\`、`..`。不支持 `namespace` 参数 |
@@ -199,6 +200,7 @@ def wire_into_chat(ctx, services):
 | `http.json(path, init)` | `path` 是完整应用路径，`body` 是 JSON 字符串；自动带登录和 CSRF |
 | `http.upload(path, FormData, onProgress)` | 上传；进度只在完成时回调一次 |
 | `http.postForm(path, FormData, init)` | 表单上传 |
+| `http.sse(path, handler, init)` | 读事件流（`GET` / `POST`），返回中止函数。`handler`：`onProgress(data)`、`onDone(data)`、`onError(err)`、`onEvent(event, data)`、`onClose()`。120 秒收不到数据会断开，后端应定时发 `: ping` |
 | `composer.fillPrompt(text)` / `submit(text)` | 填入输入框 / 直接发送 |
 | `overlays.register({id, component, when, onAppMounted, dismissible})` | 弹窗 |
 | `overlays.open(id, props)` | 打开弹窗 |
