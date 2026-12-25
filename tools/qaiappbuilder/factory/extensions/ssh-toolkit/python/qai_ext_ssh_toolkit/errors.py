@@ -27,6 +27,7 @@ __all__ = [
     "RemoteCommandFailedError",
     "RemotePortInUseError",
     "RemoteInstanceNotFoundError",
+    "RemoteServerExistsError",
     "RemoteHostValidationError",
     "ReleaseError",
 ]
@@ -114,6 +115,18 @@ class RemotePortInUseError(ConflictError):
                 "Stop the existing service or choose a different port."
             ),
             {"host": host, "port": port},
+        )
+
+
+class RemoteServerExistsError(ConflictError):
+    """The machine is already on another saved server card."""
+
+    default_code = "remote_deploy.server_exists"
+
+    def __init__(self, host: str, name: str) -> None:
+        super().__init__(
+            self.default_code,
+            f"{host} is already added as {name!r}.",
         )
 
 

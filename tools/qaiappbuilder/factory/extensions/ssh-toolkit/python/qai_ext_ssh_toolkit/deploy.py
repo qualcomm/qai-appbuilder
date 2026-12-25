@@ -657,15 +657,10 @@ class StopInstanceUseCase:
         if instance is None:
             raise RemoteInstanceNotFoundError(instance_id)
 
-        was_live = instance.state in (
-            DeploymentState.RUNNING,
-            DeploymentState.STARTING,
-            DeploymentState.UNKNOWN,
-        )
         stopped = True
-        if was_live and remote is not None:
+        if remote is not None:
             _code, stdout, _stderr = await self.executor.run_command(
-                remote, stop_command(instance.install_dir, instance.port), timeout=30
+                remote, stop_command(instance.port), timeout=40
             )
             stopped = "DEAD" in stdout
 

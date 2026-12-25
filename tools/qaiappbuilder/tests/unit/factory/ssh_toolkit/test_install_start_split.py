@@ -262,14 +262,14 @@ async def test_stop_kills_by_pid_when_known(fake_executor, repository) -> None:
     result = await stop.execute(instance_id="i-1", remote=_remote())
 
     assert result.stopped
-    assert executor.ran("--port 28688")
+    assert executor.ran("qai_all")
     instance = await repository.get("i-1")
     assert instance is not None
     assert instance.state is DeploymentState.STOPPED
     assert instance.remote_pid == 0
 
 
-async def test_stop_looks_for_the_process_of_this_directory_and_port(
+async def test_stop_covers_every_installation_on_the_host(
     fake_executor, repository
 ) -> None:
     """``start.sh`` execs Python, so a name pattern on it would find nothing."""
@@ -280,7 +280,8 @@ async def test_stop_looks_for_the_process_of_this_directory_and_port(
     await stop.execute(instance_id="i-1", remote=_remote())
 
     command = executor.command_matching("STILL_ALIVE")
-    assert "cd ~/qaiappbuilder && pwd -P" in command and ".*--port 28688\\b" in command
+    # not only the recorded directory and port: whatever AppBuilder runs there
+    assert "qaiappbuilder" not in command and "--port 28688" not in command
     assert "/api/system/health" in command and "pkill" not in command
 
 

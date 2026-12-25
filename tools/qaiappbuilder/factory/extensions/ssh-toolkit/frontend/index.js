@@ -15,11 +15,9 @@ const MESSAGES = {
     deploy: "Deploy",
     title: "SSH Toolkit: deploy QAI Appbuilder to a remote host",
     close: "Close",
-    instances: "Instances",
     open: "Open",
     stop: "Stop",
     refresh: "Refresh",
-    delete: "Delete",
     blocked: "The browser blocked the new tab.",
     openNow: "Open now",
     newServer: "New server",
@@ -50,7 +48,6 @@ const MESSAGES = {
     install: "Install",
     found: "Already installed here",
     unknownVersion: "unknown version",
-    isRunning: "running; it will be stopped",
     keepVersion: "Keep it, rerun setup",
     reinstallKeep: "Reinstall, keep data",
     reinstallClean: "Delete everything and reinstall",
@@ -68,13 +65,20 @@ const MESSAGES = {
     portBusy: "This port is already taken on this computer. Install and start still work, but opening will fail.",
     state_connecting: "connecting",
     state_installing: "installing",
-    state_installed: "installed",
+    state_installed: "stopped",
     state_starting: "starting",
     state_running: "running",
     state_stopped: "stopped",
-    state_failed: "failed",
+    state_failed: "stopped",
     state_install_failed: "install failed",
     state_unknown: "unknown",
+    state_not_installed: "not installed",
+    state_check: "checking ...",
+    state_stopping: "stopping ...",
+    reinstall: "Reinstall",
+    duplicate: "This server is already added.",
+    serviceRunning: "QAI Appbuilder is already running on this server. Stop it before installing.",
+    stopFailed: "The service could not be stopped. It may belong to another user; log in to the server and stop these processes:",
     busyRemove: "Wait for the running task to finish before removing this server.",
     runningRemove: "This server has a running instance.",
     stopService: "Stop the service",
@@ -90,10 +94,8 @@ const MESSAGES = {
     deploy: "服务器部署",
     title: "SSH 工具箱：将 QAI Appbuilder 部署到远端设备",
     close: "关闭",
-    instances: "实例",
     open: "打开",
     stop: "停止",
-    delete: "删除",
     refresh: "刷新",
     blocked: "浏览器拦截了新标签页。",
     openNow: "立即打开",
@@ -125,7 +127,6 @@ const MESSAGES = {
     install: "安装",
     found: "该目录已安装",
     unknownVersion: "未知版本",
-    isRunning: "正在运行，重装时会先停止",
     keepVersion: "保留现版本，只重跑 setup",
     reinstallKeep: "重装并保留数据",
     reinstallClean: "全部删除后重装",
@@ -143,13 +144,20 @@ const MESSAGES = {
     portBusy: "本机的这个端口已被占用。安装和启动不受影响，但“打开”会失败。",
     state_connecting: "连接中",
     state_installing: "安装中",
-    state_installed: "已安装",
+    state_installed: "已停止",
     state_starting: "启动中",
     state_running: "运行中",
     state_stopped: "已停止",
-    state_failed: "启动失败",
+    state_failed: "已停止",
     state_install_failed: "安装失败",
     state_unknown: "未知",
+    state_not_installed: "未安装",
+    state_check: "检查中 ...",
+    state_stopping: "停止中 ...",
+    reinstall: "重新安装",
+    duplicate: "该服务器已经添加过。",
+    serviceRunning: "当前服务器上 AppBuilder 已在运行，请先停止服务再安装。",
+    stopFailed: "停止失败。进程可能属于其他用户，请登录服务器手动停止：",
     busyRemove: "有任务正在进行，请结束后再删除服务器。",
     runningRemove: "该服务器有实例正在运行。",
     stopService: "停止服务",
@@ -165,10 +173,8 @@ const MESSAGES = {
     deploy: "伺服器部署",
     title: "SSH 工具箱：將 QAI Appbuilder 部署至遠端裝置",
     close: "關閉",
-    instances: "執行個體",
     open: "開啟",
     stop: "停止",
-    delete: "刪除",
     refresh: "重新整理",
     blocked: "瀏覽器封鎖了新分頁。",
     openNow: "立即開啟",
@@ -200,7 +206,6 @@ const MESSAGES = {
     install: "安裝",
     found: "該目錄已安裝",
     unknownVersion: "未知版本",
-    isRunning: "執行中，重裝時會先停止",
     keepVersion: "保留現版本，只重跑 setup",
     reinstallKeep: "重裝並保留資料",
     reinstallClean: "全部刪除後重裝",
@@ -218,13 +223,20 @@ const MESSAGES = {
     portBusy: "本機的這個連接埠已被占用。安裝和啟動不受影響，但「開啟」會失敗。",
     state_connecting: "連線中",
     state_installing: "安裝中",
-    state_installed: "已安裝",
+    state_installed: "已停止",
     state_starting: "啟動中",
     state_running: "執行中",
     state_stopped: "已停止",
-    state_failed: "啟動失敗",
+    state_failed: "已停止",
     state_install_failed: "安裝失敗",
     state_unknown: "未知",
+    state_not_installed: "未安裝",
+    state_check: "檢查中 ...",
+    state_stopping: "停止中 ...",
+    reinstall: "重新安裝",
+    duplicate: "該伺服器已經新增過。",
+    serviceRunning: "目前伺服器上 AppBuilder 已在執行，請先停止服務再安裝。",
+    stopFailed: "停止失敗。處理程序可能屬於其他使用者，請登入伺服器手動停止：",
     busyRemove: "有工作正在進行，請結束後再刪除伺服器。",
     runningRemove: "該伺服器有執行個體正在執行。",
     stopService: "停止服務",
@@ -245,7 +257,11 @@ const CSS = [
   ".sshk-chip button{display:inline-flex;padding:2px;background:none;border:none;cursor:pointer;color:var(--accent)}",
   ".sshk-banner{padding:var(--space-2);border:1px solid var(--accent);border-radius:var(--radius-sm);font-size:var(--text-xs)}",
   ".sshk-found{flex-direction:column;align-items:flex-start}",
-  ".sshk-insts{display:flex;flex-wrap:wrap;gap:var(--space-2);padding:var(--space-2) var(--space-3)}.sshk-card>.sshk-found{margin:var(--space-2) var(--space-3)}",
+  // the app's dialog buttons have no side padding, so a narrow one wraps its label
+  ".sshk-btns .rename-dialog-btn{white-space:nowrap;padding-left:var(--space-3);padding-right:var(--space-3)}.sshk-found .rename-dialog-btn{min-width:96px}",
+  ".sshk-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);font-size:var(--text-xs)}.sshk-status>span{margin-right:auto}.sshk-status .rename-dialog-btn{flex:none}",
+  ".sshk-status button.sshk-icon{display:inline-flex;padding:4px;background:none;border:none;cursor:pointer;color:var(--accent)}",
+  ".sshk-under{display:flex;flex-direction:column;gap:var(--space-2);padding:0 var(--space-3)}.sshk-card>.sshk-found{margin:var(--space-2) var(--space-3)}",
   ".sshk-card{border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;flex-shrink:0}",
   ".sshk-cardhead{padding:var(--space-2) var(--space-3);background:var(--bg-tertiary)}",
   ".sshk-title{flex:1;text-align:left;background:none;border:none;cursor:pointer;color:var(--text-primary)}",
@@ -298,7 +314,7 @@ function fromRecord(record) {
 const BUSY = ["connecting", "installing", "starting"];
 
 function freshRun() {
-  return { log: [], percent: 0, error: "", phase: "", show: false, seen: false, testing: false, ok: false, connectError: "", found: null };
+  return { log: [], percent: 0, error: "", phase: "", show: false, seen: false, testing: false, ok: false, connectError: "", actionError: "", stopping: false, found: null };
 }
 
 // State shared by the toolbar button and the window: closing only hides the window,
@@ -442,7 +458,8 @@ function makePanel(api, state) {
           Object.assign(server, { hasPassword: record.has_password, stored: true, saved: true });
           return true;
         } catch (error) {
-          runOf(server.id).connectError = error.message;
+          runOf(server.id).actionError =
+            error.code === "remote_deploy.server_exists" ? t("duplicate") + " " + error.message : error.message;
           return false;
         }
       }
@@ -487,7 +504,7 @@ function makePanel(api, state) {
       // Install asks first when the directory already holds an installation.
       async function install(server) {
         const run = runOf(server.id);
-        Object.assign(run, { found: null, connectError: "", phase: "check" });
+        Object.assign(run, { found: null, actionError: "", show: false, phase: "check" });
         if (!(await save(server))) {
           run.phase = "";
           return;
@@ -497,18 +514,21 @@ function makePanel(api, state) {
             remote_install_dir: server.installDir.trim() || DEFAULT_DIR,
           }));
           run.phase = "";
-          if (found.state === "installed") run.found = found;
+          if (found.processes && found.processes.length) {
+            await checkStatus(server); // shows it as running, with the stop button
+            run.actionError = t("serviceRunning") + " " + describe(found.processes);
+          } else if (found.state === "installed") run.found = found;
           else stream(server, "install");
         } catch (error) {
           run.phase = "";
-          run.connectError = error.message;
+          run.actionError = error.message;
         }
       }
 
       // phase is "install" or "start"; reinstall is "", "keep_data" or "clean"
       async function stream(server, phase, reinstall) {
         const run = runOf(server.id);
-        Object.assign(run, { log: [], percent: 0, error: "", connectError: "", phase: phase, show: true, seen: false, found: null });
+        Object.assign(run, { log: [], percent: 0, error: "", actionError: "", phase: phase, show: true, seen: false, found: null });
         // the instance this creates belongs to the saved server
         if (!(await save(server))) {
           run.phase = "";
@@ -559,55 +579,61 @@ function makePanel(api, state) {
 
       // Sends what the server card holds; the backend adds a remembered password,
       // and without any password SSH tries this computer's keys.
-      async function call(instance, path, method) {
-        const server = serverOf(instance);
-        const usable = server && server.username && (server.authMethod !== "private_key" || server.keyPath);
+      async function call(server, path, method) {
+        const usable = server.username && (server.authMethod !== "private_key" || server.keyPath);
+        const run = runOf(server.id);
         try {
-          return await json(path, method, usable ? credentials(server) : undefined);
+          return await json("/instances/" + server.id + path, method, usable ? credentials(server) : undefined);
         } catch (error) {
-          if (server && !server.authRef && !server.hasPassword && server.authMethod === "password") {
-            server.expanded = true;
-            panelError.value = error.message + " " + t("needPassword");
-          } else if (!panelError.value) {
-            panelError.value = error.message;
-          }
+          const needsPassword = !server.authRef && !server.hasPassword && server.authMethod === "password";
+          if (needsPassword) server.expanded = true;
+          run.actionError = error.message + (needsPassword ? " " + t("needPassword") : "");
           return null;
         }
       }
 
+      const describe = (processes) =>
+        processes.map((p) => "PID " + p.pid + (p.port ? " :" + p.port : "") + (p.directory ? " " + p.directory : "")).join("; ");
+
       // Starts the service again if it stopped, then opens the tunnel.
-      async function openInstance(instance) {
-        panelError.value = "";
-        const info = await call(instance, "/instances/" + instance.instance_id + "/tunnel/start", "POST");
+      async function openInstance(server) {
+        runOf(server.id).actionError = "";
+        const info = await call(server, "/tunnel/start", "POST");
         if (info) openUrl(info.local_url);
         void refresh();
       }
 
-      // Asks the remote host whether it is really running.
-      async function checkInstance(instance) {
-        panelError.value = "";
-        await call(instance, "/instances/" + instance.instance_id + "/refresh", "POST");
-        void refresh();
+      // Asks the remote host what is really there.
+      async function checkStatus(server) {
+        runOf(server.id).actionError = "";
+        if (!server.saved && !(await save(server))) return;
+        await call(server, "/refresh", "POST");
+        await refresh();
       }
 
-      async function stopInstance(instance) {
-        panelError.value = "";
-        await call(instance, "/instances/" + instance.instance_id, "DELETE");
-        void refresh();
-      }
-
-      async function removeInstance(instance) {
-        panelError.value = "";
-        if (instance.state === "unknown" && !window.confirm(t("confirmUnknown"))) return;
-        try {
-          await json("/instances/" + instance.instance_id + "/record", "DELETE");
-        } catch (error) {
-          panelError.value = error.message;
+      async function stopInstance(server) {
+        const run = runOf(server.id);
+        Object.assign(run, { actionError: "", show: false, stopping: true });
+        const result = await call(server, "", "DELETE");
+        if (result) {
+          await call(server, "/refresh", "POST");
+          if (!result.stopped) run.actionError = t("stopFailed") + " " + describe(result.processes || []);
         }
-        void refresh();
+        await refresh();
+        run.stopping = false;
       }
 
-      const instancesOf = (server) => instances.value.filter((item) => item.server_id === server.id);
+      const instanceOf = (server) => instances.value.find((item) => item.server_id === server.id);
+
+      function stateOf(server) {
+        const run = runOf(server.id);
+        if (run.stopping) return "stopping";
+        if (run.phase === "install") return "installing";
+        if (run.phase === "start") return "starting";
+        if (run.phase !== "") return run.phase;
+        const instance = instanceOf(server);
+        return instance ? instance.state : "unknown";
+      }
 
       function dropCard(server) {
         servers.value = servers.value.filter((item) => item.id !== server.id);
@@ -616,12 +642,12 @@ function makePanel(api, state) {
       }
 
       async function deleteServer(server) {
-        panelError.value = "";
+        removing.value = "";
         if (server.stored) {
           try {
             await json("/servers/" + server.id, "DELETE");
           } catch (error) {
-            panelError.value = error.message;
+            runOf(server.id).actionError = error.message;
             return;
           }
         }
@@ -630,31 +656,20 @@ function makePanel(api, state) {
       }
 
       async function removeServer(server) {
-        panelError.value = "";
+        const run = runOf(server.id);
+        run.actionError = "";
         await refresh();
-        const owned = instancesOf(server);
-        if (runOf(server.id).phase !== "" || owned.some((item) => BUSY.indexOf(item.state) >= 0)) {
-          panelError.value = t("busyRemove");
+        const state = stateOf(server);
+        if (run.stopping || run.phase !== "" || BUSY.indexOf(state) >= 0) {
+          run.actionError = t("busyRemove");
           return;
         }
-        if (owned.some((item) => item.state === "running")) {
+        if (state === "running") {
           removing.value = server.id;
           return;
         }
-        const unknown = owned.some((item) => item.state === "unknown");
-        if (owned.length && !window.confirm(t(unknown ? "confirmUnknown" : "confirmServer"))) return;
+        if (server.stored && !window.confirm(t(state === "unknown" ? "confirmUnknown" : "confirmServer"))) return;
         await deleteServer(server);
-      }
-
-      // Stops what is running and shows the outcome; deleting is a second click.
-      async function stopAll(server) {
-        removing.value = "";
-        panelError.value = "";
-        for (const item of instancesOf(server).filter((one) => one.state === "running")) {
-          await call(item, "/instances/" + item.instance_id, "DELETE");
-          await call(item, "/instances/" + item.instance_id + "/refresh", "POST");
-        }
-        await refresh();
       }
 
       function field(label, control) {
@@ -714,13 +729,12 @@ function makePanel(api, state) {
       // Taken by something other than this server's own tunnel.
       function portTaken(server) {
         const port = ports.value[Number(server.remotePort)];
-        return Boolean(port && port.in_use && !instancesOf(server).some((item) => item.instance_id === port.by_instance));
+        return Boolean(port && port.in_use && port.by_instance !== server.id);
       }
 
       function body(server) {
         const run = runOf(server.id);
         const incomplete = !server.host || !server.username;
-        const busy = run.phase !== "";
         const keyAuth = server.authMethod === "private_key";
         const releaseOptions = [["", releases.value.length ? t("latest") : t("releasesLoading")]].concat(
           releases.value.map((item) => [item.tag, item.tag]),
@@ -791,13 +805,18 @@ function makePanel(api, state) {
           h("div", { class: "sshk-btns" }, [
             button(run.testing ? t("testing") : t("test"), "cancel", incomplete || run.testing, () => testConnect(server), "ssh-connect"),
             button(server.saved ? t("saved") : t("save"), "cancel", incomplete, () => save(server), "ssh-save"),
-            button(run.phase === "install" ? t("installing") : t("install"), "confirm", incomplete || busy, () => install(server), "ssh-install"),
-            button(run.phase === "start" ? t("starting") : t("start"), "confirm", incomplete || busy, () => stream(server, "start"), "ssh-start"),
           ]),
-          run.found
+          run.ok ? h("p", { class: "sshk-ok" }, t("connected")) : null,
+          run.connectError ? h("p", { class: "sshk-err" }, run.connectError) : null,
+        ]);
+      }
+
+      // Asked before anything is done to an existing installation.
+      function foundChoice(server) {
+        const run = runOf(server.id);
+        return run.found
             ? h("div", { class: "sshk-banner sshk-found", "data-testid": "ssh-found" }, [
-                h("span", t("found") + " " + (run.found.version ? "v" + run.found.version : t("unknownVersion")) +
-                  (run.found.running ? " (" + t("isRunning") + ")" : "")),
+                h("span", t("found") + " " + (run.found.version ? "v" + run.found.version : t("unknownVersion"))),
                 h("div", { class: "sshk-btns" }, [
                   button(t("reinstallKeep"), "confirm", false, () => stream(server, "install", "keep_data"), "ssh-reinstall-keep"),
                   button(t("keepVersion"), "cancel", false, () => stream(server, "install"), "ssh-keep-version"),
@@ -809,23 +828,54 @@ function makePanel(api, state) {
                   }, "ssh-found-cancel"),
                 ]),
               ])
-            : null,
-          run.ok ? h("p", { class: "sshk-ok" }, t("connected")) : null,
-          run.connectError ? h("p", { class: "sshk-err" }, run.connectError) : null,
+            : null;
+      }
+
+      function iconButton(label, paths, testid, onClick) {
+        return h("button", { type: "button", class: "sshk-icon", title: label, "aria-label": label, "data-testid": testid, onClick: onClick }, [
+          h("svg", { viewBox: "0 0 24 24", width: 14, height: 14, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", innerHTML: paths }),
+        ]);
+      }
+
+      // The state of the server's installation and everything that can be done with it.
+      function statusLine(server) {
+        const state = stateOf(server);
+        const instance = instanceOf(server);
+        const incomplete = !server.host || !server.username;
+        const running = state === "running";
+        const startable = ["installed", "stopped", "failed"].indexOf(state) >= 0;
+        const idle = BUSY.indexOf(state) < 0 && state !== "check" && state !== "stopping";
+        const id = "ssh-instance-";
+        return h("div", { class: "sshk-status", "data-testid": "ssh-status" }, [
+          h("span", { class: running ? "sshk-ok" : "" }, "● " + t("state_" + state) + (running ? " :" + instance.port : "")),
+          running ? iconButton(t("open"), '<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>', id + "open", () => openInstance(server)) : null,
+          running ? iconButton(t("stop"), '<rect x="6" y="6" width="12" height="12" rx="1"/>', id + "stop", () => stopInstance(server)) : null,
+          startable ? iconButton(t("start"), '<path d="M7 5l12 7-12 7z"/>', "ssh-start", () => stream(server, "start")) : null,
+          idle && !running ? button(t(startable ? "reinstall" : "install"), startable ? "cancel" : "confirm", incomplete, () => install(server), "ssh-install") : null,
+          idle && !incomplete ? iconButton(t("refresh"), '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>', id + "refresh", () => checkStatus(server)) : null,
+        ]);
+      }
+
+      // Progress, log and errors of what was last done, shown also on a closed card.
+      function outcome(server) {
+        const run = runOf(server.id);
+        const instance = instanceOf(server);
+        const failed = !run.show && instance ? instance.error_message : "";
+        const error = run.actionError || run.error || failed;
+        if (!run.show && !error) return null;
+        return h("div", { class: "sshk-under" }, [
+          run.show ? h("div", { class: "sshk-bar" }, [h("div", { class: "sshk-fill", style: { width: run.percent + "%" } })]) : null,
           run.show
-            ? h("div", [
-                h("div", { class: "sshk-bar" }, [h("div", { class: "sshk-fill", style: { width: run.percent + "%" } })]),
-                h("pre", {
-                  class: "sshk-log",
-                  "data-testid": "ssh-log",
-                  // keep the newest line in view
-                  onVnodeUpdated: (vnode) => {
-                    vnode.el.scrollTop = vnode.el.scrollHeight;
-                  },
-                }, run.log.join("\n")),
-                run.error ? h("p", { class: "sshk-err" }, run.error) : null,
-              ])
+            ? h("pre", {
+                class: "sshk-log",
+                "data-testid": "ssh-log",
+                // keep the newest line in view
+                onVnodeUpdated: (vnode) => {
+                  vnode.el.scrollTop = vnode.el.scrollHeight;
+                },
+              }, run.log.join("\n"))
             : null,
+          error ? h("p", { class: "sshk-err", "data-testid": "ssh-action-error" }, error) : null,
         ]);
       }
 
@@ -847,14 +897,16 @@ function makePanel(api, state) {
               onClick: () => removeServer(server),
             }, "✕"),
           ]),
-          instancesOf(server).length
-            ? h("div", { class: "sshk-insts", "aria-label": t("instances") }, instancesOf(server).map(chip))
-            : null,
+          statusLine(server),
+          foundChoice(server),
           removing.value === server.id
             ? h("div", { class: "sshk-banner sshk-found", "data-testid": "ssh-removing" }, [
                 h("span", t("runningRemove") + " " + t("deleteNote")),
                 h("div", { class: "sshk-btns" }, [
-                  button(t("stopService"), "confirm", false, () => stopAll(server), "ssh-remove-stop"),
+                  button(t("stopService"), "confirm", false, () => {
+                    removing.value = "";
+                    void stopInstance(server);
+                  }, "ssh-remove-stop"),
                   button(t("deleteNow"), "cancel", false, () => deleteServer(server), "ssh-remove-now"),
                   button(t("cancel"), "cancel", false, () => {
                     removing.value = "";
@@ -862,38 +914,8 @@ function makePanel(api, state) {
                 ]),
               ])
             : null,
+          outcome(server),
           server.expanded ? body(server) : null,
-        ]);
-      }
-
-      const serverOf = (instance) => servers.value.find((server) => server.id === instance.server_id);
-
-      // The name given on the server card; the host address when there is none.
-      function nameOf(instance) {
-        const server = serverOf(instance);
-        return (server && server.name) || instance.host;
-      }
-
-      function iconButton(label, paths, testid, onClick) {
-        return h("button", { type: "button", title: label, "aria-label": label, "data-testid": testid, onClick: onClick }, [
-          h("svg", { viewBox: "0 0 24 24", width: 14, height: 14, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", innerHTML: paths }),
-        ]);
-      }
-
-      // What can be done depends on the state; a busy instance offers nothing.
-      function chip(instance) {
-        const state = instance.state;
-        const id = "ssh-instance-";
-        const running = state === "running";
-        const busy = BUSY.indexOf(state) >= 0;
-        const startable = ["installed", "stopped", "failed"].indexOf(state) >= 0;
-        return h("div", { class: "sshk-chip", key: instance.instance_id }, [
-          h("span", { title: instance.error_message || instance.host }, nameOf(instance) + ":" + instance.port + " (" + t("state_" + state) + ")"),
-          running ? iconButton(t("open"), '<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>', id + "open", () => openInstance(instance)) : null,
-          running ? iconButton(t("stop"), '<rect x="6" y="6" width="12" height="12" rx="1"/>', id + "stop", () => stopInstance(instance)) : null,
-          startable ? iconButton(t("start"), '<path d="M7 5l12 7-12 7z"/>', id + "start", () => openInstance(instance)) : null,
-          busy ? null : iconButton(t("refresh"), '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>', id + "refresh", () => checkInstance(instance)),
-          busy || running ? null : iconButton(t("delete"), '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>', id + "delete", () => removeInstance(instance)),
         ]);
       }
 

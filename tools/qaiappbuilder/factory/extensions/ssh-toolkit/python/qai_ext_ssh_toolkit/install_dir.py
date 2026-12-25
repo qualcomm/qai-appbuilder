@@ -62,25 +62,55 @@ def health_command(port: int) -> str:
     )
 
 
-def stop_command(install_dir: str, port: int) -> str:
-    """Stop the service of ``install_dir`` on ``port``; prints DEAD or STILL_ALIVE.
+# Every AppBuilder process on the host, whatever its directory and port: one
+# ``PROC <pid> <port> <working directory>`` line each. The directory is empty for
+# another user's process.
+_ALL = r"""qai_all() {
+  for p in /proc/[0-9]*; do
+    _c=$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")
+    printf '%s\n' "$_c" | grep -Eq '^[^ ]*python[0-9.]* (.* )?-m apps\.(api|cli\.serve)( |$)' || continue
+    _port=$(printf '%s\n' "$_c" | sed -n 's/.*--port[ =]\([0-9][0-9]*\).*/\1/p')
+    echo "PROC ${p#/proc/} ${_port:-0} $(readlink "$p/cwd" 2>/dev/null)"
+  done
+}
+"""
 
-    Processes are found by working directory and port: ``start.sh`` replaces
-    itself with Python, so its name is on no command line. The health check
-    catches anything still answering.
-    """
+
+@dataclass(frozen=True, slots=True)
+class Process:
+    pid: int
+    port: int  # 0: not on its command line
+    directory: str  # "": not readable (another user's)
+
+
+def find_command() -> str:
+    return _ALL + "qai_all\n"
+
+
+def parse_processes(out: str) -> list[Process]:
+    found = []
+    for line in out.splitlines():
+        parts = line.strip().split(" ", 3)
+        if len(parts) >= 3 and parts[0] == "PROC" and parts[1].isdigit() and parts[2].isdigit():
+            found.append(Process(int(parts[1]), int(parts[2]), parts[3] if len(parts) > 3 else ""))
+    return found
+
+
+def stop_command(port: int) -> str:
+    """Stop every AppBuilder on the host; prints DEAD, or what is left and STILL_ALIVE."""
     return (
-        _pids(install_dir, port)
-        + "_P=$(qai_pids)\n"
+        _ALL
+        + "_P=$(qai_all | awk '{print $2}')\n"
         "if [ -n \"$_P\" ]; then\n"
         "  kill $_P 2>/dev/null\n"
-        "  for _i in 1 2 3 4 5 6 7 8; do [ -z \"$(qai_pids)\" ] && break; sleep 1; done\n"
-        "  _P=$(qai_pids)\n"
+        "  for _i in $(seq 1 10); do [ -z \"$(qai_all)\" ] && break; sleep 1; done\n"
+        "  _P=$(qai_all | awk '{print $2}')\n"
         "  if [ -n \"$_P\" ]; then kill -9 $_P 2>/dev/null; sleep 1; fi\n"
         "fi\n"
-        "if [ -n \"$(qai_pids)\" ] "
+        "_L=$(qai_all)\n"
+        "if [ -n \"$_L\" ] "
         f"|| curl -sf http://localhost:{port}/api/system/health > /dev/null 2>&1; "
-        "then echo STILL_ALIVE; else echo DEAD; fi\n"
+        "then echo \"$_L\"; echo STILL_ALIVE; else echo DEAD; fi\n"
     )
 
 

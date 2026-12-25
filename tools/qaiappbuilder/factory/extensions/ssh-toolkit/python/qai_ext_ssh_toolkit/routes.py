@@ -7,7 +7,7 @@
 
 GET    /servers                          Saved servers (never their passwords).
 PUT    /servers/{id}                     Save one, and its password if asked to.
-DELETE /servers/{id}                     Forget it and its instances; remote hosts are not touched.
+DELETE /servers/{id}                     Forget it; the remote host is not touched.
 GET    /local-ports/{port}               Whether this computer's port is taken.
 POST   /connect                          Test SSH connectivity.
 POST   /installation                     What is in the install directory.
@@ -17,8 +17,11 @@ POST   /instances/{id}/tunnel/start      Start the service if needed, then tunne
 POST   /instances/{id}/tunnel/stop
 POST   /instances/{id}/refresh           Ask the remote host what is really there.
 GET    /instances
-DELETE /instances/{id}                   Stop the remote service.
+DELETE /instances/{id}                   Stop every AppBuilder on that host.
 DELETE /instances/{id}/record            Forget a stopped instance.
+
+A saved server has exactly one instance, with the server's id. Install and start are
+refused while an AppBuilder runs anywhere on the host.
 
 Field names and frames follow ModelBuilder's ``/api/remote-deploy``; ``server_id`` is an
 addition that ties a request to a saved server (and its remembered password). A quiet
@@ -47,11 +50,23 @@ from .deploy import (
     StartRemoteUseCase,
     StopInstanceUseCase,
 )
-from .errors import RemoteCommandFailedError, RemoteInstanceNotFoundError, RemotePortInUseError
-from .install_dir import health_command, parse_probe, probe_command
+from .errors import (
+    RemoteCommandFailedError,
+    RemoteInstanceNotFoundError,
+    RemotePortInUseError,
+    RemoteServerExistsError,
+)
+from .install_dir import (
+    Process,
+    find_command,
+    health_command,
+    parse_probe,
+    parse_processes,
+    probe_command,
+)
 from .instances import BUSY_STATES, DeploymentState, InstanceRepository, RemoteInstance
 from .releases import ReleaseSource
-from .servers import ServerRecord, ServerRepository
+from .servers import ServerRecord, ServerRepository, resolve_address
 from .ssh import AuthMethod, RemoteHost, SshClient
 
 HEARTBEAT_SECONDS = 15.0
@@ -69,7 +84,7 @@ class Services:
         data_dir = getattr(ctx, "data_dir", None) or ctx.data_root / "ext_data" / ctx.name
         return cls(
             ssh=SshClient(),
-            repository=InstanceRepository(data_dir / "instances.json"),
+            repository=InstanceRepository(),
             releases=ReleaseSource(
                 data_dir / "releases",
                 ssl_verify=lambda: ctx.ssl_verify,
@@ -184,6 +199,7 @@ def _info(instance: RemoteInstance) -> dict[str, Any]:
         "port": instance.port,
         "username": instance.username,
         "state": instance.state.value,
+        "install_dir": instance.install_dir,
         "remote_url": instance.remote_url,
         "error_message": instance.error_message,
         "local_port": instance.local_port,
@@ -224,21 +240,69 @@ def build_router(services: Services) -> APIRouter:
         )
 
     async def prepare(req: DeployRequest) -> tuple[str, dict[str, Any]]:
-        """One server + application port maps to one instance record."""
-        existing = next(
-            (
-                i
-                for i in await repository.list_all()
-                if i.server_id == req.server_id and i.host == req.host and i.port == req.remote_port
-            ),
-            None,
-        )
-        instance_id = existing.instance_id if existing else str(uuid.uuid4())
+        """A saved server's instance has its id; without one, host and port identify it."""
+        instance_id = req.server_id
+        if not instance_id:
+            existing = next(
+                (
+                    i
+                    for i in await repository.list_all()
+                    if i.host == req.host and i.port == req.remote_port
+                ),
+                None,
+            )
+            instance_id = existing.instance_id if existing else str(uuid.uuid4())
         repository.claim(instance_id, req.server_id)
         hosts[instance_id] = remote_of(req)
         kwargs = req.model_dump(exclude={"server_id"})
         kwargs["auth_ref"] = hosts[instance_id].auth_ref
         return instance_id, {"instance_id": instance_id, **kwargs}
+
+    def blank(record: ServerRecord) -> RemoteInstance:
+        return RemoteInstance(
+            instance_id=record.id,
+            server_id=record.id,
+            host=record.host,
+            port=record.remote_port,
+            username=record.username,
+            install_dir=record.install_dir,
+            enable_sso=record.enable_sso,
+            state=DeploymentState.UNKNOWN,
+        )
+
+    async def processes(remote: RemoteHost) -> list[Process]:
+        _code, out, _err = await ssh.run_command(remote, find_command(), timeout=30)
+        return parse_processes(out)
+
+    async def adopt(instance: RemoteInstance, found: list[Process]) -> None:
+        """What actually runs there wins over what the card says."""
+        instance.state = DeploymentState.RUNNING
+        instance.error_message = ""
+        instance.port = next((p.port for p in found if p.port), instance.port)
+        instance.install_dir = next((p.directory for p in found if p.directory), instance.install_dir)
+        await repository.save(instance)
+
+    async def refuse_if_running(instance_id: str, req: DeployRequest) -> bytes | None:
+        """One AppBuilder per host: nothing is installed or started next to another."""
+        found = await processes(hosts[instance_id])
+        if not found:
+            return None
+        instance = await repository.get(instance_id) or RemoteInstance(
+            instance_id=instance_id,
+            server_id=req.server_id,
+            host=req.host,
+            port=req.remote_port,
+            username=req.username,
+            install_dir=req.remote_install_dir,
+            enable_sso=req.enable_sso,
+            state=DeploymentState.UNKNOWN,
+        )
+        await adopt(instance, found)
+        return _failed_frame(
+            "remote_deploy.service_running",
+            f"QAI Appbuilder is already running on {req.host} (port {instance.port}, "
+            f"{instance.install_dir}). Stop it first.",
+        )
 
     async def settle(instance_id: str) -> None:
         """A run that ended without a verdict (lost connection, closed page) is not busy."""
@@ -256,8 +320,9 @@ def build_router(services: Services) -> APIRouter:
     async def open_tunnel(instance: RemoteInstance) -> None:
         # The local port MUST equal the remote one: the remote service derives
         # its SSO redirect_uri from the port it bound.
-        if instance.local_port <= 0:
-            instance.local_port = instance.port
+        if instance.tunnel_state == "running" and instance.local_port != instance.port:
+            await ssh.stop_tunnel(instance.instance_id)
+        instance.local_port = instance.port
         await ssh.start_tunnel(
             instance.instance_id,
             hosts[instance.instance_id],
@@ -306,21 +371,36 @@ def build_router(services: Services) -> APIRouter:
         req: ServerRequest, server_id: str = Path(pattern="^[A-Za-z0-9_-]{1,64}$")
     ) -> dict[str, Any]:
         record = ServerRecord(id=server_id, **req.model_dump(exclude={"password"}))
+        record.address = await asyncio.to_thread(resolve_address, record.host)
+        other = servers.duplicate_of(record)
+        if other is not None:
+            raise RemoteServerExistsError(record.host, other.name or other.host)
+        old = servers.get(server_id)
+        where = ("host", "ssh_port", "username", "install_dir")
+        instance = await repository.get(server_id)
+        if (
+            old is not None
+            and instance is not None
+            and instance.state not in BUSY_STATES
+            and any(getattr(old, k) != getattr(record, k) for k in where)
+        ):  # what was known is about somewhere else
+            await ssh.stop_tunnel(server_id)
+            await repository.delete(server_id)
+            hosts.pop(server_id, None)
         servers.save(record, req.password)
         return server_info(record)
 
     @router.delete("/servers/{server_id}")
     async def delete_server(server_id: str) -> dict[str, Any]:
         """Local records only: what runs on the remote host keeps running."""
-        owned = [i for i in await repository.list_all() if i.server_id == server_id]
-        if any(i.state in BUSY_STATES for i in owned):
+        instance = await repository.get(server_id)
+        if instance is not None and instance.state in BUSY_STATES:
             raise HTTPException(409, "Wait for the running task before removing the server.")
-        for instance in owned:
-            await ssh.stop_tunnel(instance.instance_id)
-            await repository.delete(instance.instance_id)
-            hosts.pop(instance.instance_id, None)
+        await ssh.stop_tunnel(server_id)
+        await repository.delete(server_id)
+        hosts.pop(server_id, None)
         servers.delete(server_id)
-        return {"removed": True, "instances": len(owned)}
+        return {"removed": True}
 
     @router.get("/local-ports/{port}")
     async def local_port(port: int = Path(ge=1, le=65535)) -> dict[str, Any]:
@@ -349,7 +429,12 @@ def build_router(services: Services) -> APIRouter:
             remote_of(req), probe_command(install_dir), timeout=30
         )
         found = parse_probe(out)
-        return {"state": found.state.lower(), "version": found.version, "running": found.running}
+        return {
+            "state": found.state.lower(),
+            "version": found.version,
+            "running": found.running,
+            "processes": [asdict(p) for p in await processes(remote_of(req))],
+        }
 
     @router.get("/releases")
     async def releases() -> dict[str, Any]:
@@ -363,11 +448,13 @@ def build_router(services: Services) -> APIRouter:
     @router.post("/install")
     async def install(req: DeployRequest) -> StreamingResponse:
         instance_id, kwargs = await prepare(req)
-        if req.reinstall:  # the running service is stopped, so is its tunnel
-            await ssh.stop_tunnel(instance_id)
 
         async def frames() -> AsyncIterator[bytes]:
             steps = ["connecting", "download", "upload", "install", "setup", "done"]
+            refusal = await refuse_if_running(instance_id, req)
+            if refusal is not None:
+                yield refusal
+                return
             async for frame in _progress(install_case.stream(**kwargs), steps):
                 yield frame
             instance = await repository.get(instance_id)
@@ -387,6 +474,10 @@ def build_router(services: Services) -> APIRouter:
 
         async def frames() -> AsyncIterator[bytes]:
             steps = ["checking port", "starting", "waiting", "done"]
+            refusal = await refuse_if_running(instance_id, req)
+            if refusal is not None:
+                yield refusal
+                return
             async for frame in _progress(start_case.stream(**kwargs), steps):
                 yield frame
             yield await running_frame(instance_id)
@@ -399,6 +490,10 @@ def build_router(services: Services) -> APIRouter:
 
         async def frames() -> AsyncIterator[bytes]:
             steps = ["connecting", "download", "upload", "setup", "starting", "waiting", "done"]
+            refusal = await refuse_if_running(instance_id, req)
+            if refusal is not None:
+                yield refusal
+                return
             async for frame in _progress(deploy_case.stream(**kwargs), steps):
                 yield frame
             yield await running_frame(instance_id)
@@ -407,8 +502,13 @@ def build_router(services: Services) -> APIRouter:
 
     async def known(instance_id: str) -> RemoteInstance:
         instance = await repository.get(instance_id)
-        if instance is None:
+        if instance is not None:
+            return instance
+        record = servers.get(instance_id)
+        if record is None:
             raise RemoteInstanceNotFoundError(instance_id)
+        instance = blank(record)
+        await repository.save(instance)
         return instance
 
     def remember(instance: RemoteInstance, req: ConnectRequest | None) -> None:
@@ -445,26 +545,31 @@ def build_router(services: Services) -> APIRouter:
             raise RemoteCommandFailedError(
                 instance.host, "tunnel", 1, "SSH credentials are no longer available; start it again."
             )
-        # Bring the service up first (a no-op when it already answers).
-        try:
-            async for _line in start_case.stream(
-                instance_id=instance_id,
-                host=remote.host,
-                ssh_port=remote.port,
-                username=remote.username,
-                auth_method=remote.auth_method.value,
-                auth_ref=remote.auth_ref,
-                key_path=remote.key_path,
-                remote_port=instance.port,
-                enable_sso=instance.enable_sso,
-                remote_install_dir=instance.install_dir,
-            ):
-                pass
-        finally:
-            await settle(instance_id)
-        instance = await known(instance_id)
-        if not instance.is_running:
-            raise RemoteCommandFailedError(instance.host, "start.sh", 1, instance.error_message)
+        found = await processes(remote)
+        if found:
+            await adopt(instance, found)
+        else:  # bring the service up first (a no-op when it already answers)
+            try:
+                async for _line in start_case.stream(
+                    instance_id=instance_id,
+                    host=remote.host,
+                    ssh_port=remote.port,
+                    username=remote.username,
+                    auth_method=remote.auth_method.value,
+                    auth_ref=remote.auth_ref,
+                    key_path=remote.key_path,
+                    remote_port=instance.port,
+                    enable_sso=instance.enable_sso,
+                    remote_install_dir=instance.install_dir,
+                ):
+                    pass
+            finally:
+                await settle(instance_id)
+            instance = await known(instance_id)
+            if not instance.is_running:
+                raise RemoteCommandFailedError(
+                    instance.host, "start.sh", 1, instance.error_message
+                )
         await open_tunnel(instance)
         return _info(instance)
 
@@ -481,8 +586,15 @@ def build_router(services: Services) -> APIRouter:
             )
         if instance.state in BUSY_STATES:  # the run in progress owns the record
             return _info(instance)
+        found = await processes(remote)
+        record = servers.get(instance.server_id)
+        if found:
+            await adopt(instance, found)
+            return _info(instance)
+        if record is not None:  # nothing runs: back to what the card says
+            instance.port, instance.install_dir = record.remote_port, record.install_dir
         _code, out, _err = await ssh.run_command(remote, health_command(instance.port), timeout=30)
-        if "HEALTHY" in out:
+        if "HEALTHY" in out:  # answering, though no process of ours is visible
             instance.state = DeploymentState.RUNNING
             instance.error_message = ""
         else:
@@ -490,9 +602,14 @@ def build_router(services: Services) -> APIRouter:
                 remote, probe_command(instance.install_dir), timeout=30
             )
             if parse_probe(out).state != "INSTALLED":
-                instance.state = DeploymentState.INSTALL_FAILED
-                instance.error_message = f"No installation found in {instance.install_dir}."
-            elif instance.state not in (DeploymentState.INSTALLED, DeploymentState.INSTALL_FAILED):
+                if instance.state is not DeploymentState.INSTALL_FAILED:
+                    instance.state = DeploymentState.NOT_INSTALLED
+                    instance.error_message = ""
+            elif instance.state not in (
+                DeploymentState.INSTALLED,
+                DeploymentState.INSTALL_FAILED,
+                DeploymentState.FAILED,
+            ):
                 instance.state = DeploymentState.STOPPED
                 instance.error_message = ""
             instance.remote_pid = 0
@@ -512,7 +629,9 @@ def build_router(services: Services) -> APIRouter:
     @router.get("/instances")
     async def list_instances() -> dict[str, Any]:
         result = await ListInstancesUseCase(repository=repository).execute()
-        return {"instances": [_info(i) for i in result.instances]}
+        known_ids = {i.instance_id for i in result.instances}
+        unseen = [blank(r) for r in servers.list_all() if r.id not in known_ids]
+        return {"instances": [_info(i) for i in [*result.instances, *unseen]]}
 
     @router.delete("/instances/{instance_id}")
     async def stop_instance(
@@ -522,8 +641,7 @@ def build_router(services: Services) -> APIRouter:
         remember(instance, req)
         # Without credentials the remote service cannot be stopped: say so instead
         # of marking it stopped.
-        live = instance.state in (DeploymentState.RUNNING, DeploymentState.UNKNOWN)
-        if live and instance_id not in hosts:
+        if instance_id not in hosts:
             raise RemoteCommandFailedError(
                 instance.host, "stop", 1, "SSH credentials are needed to stop the service."
             )
@@ -531,22 +649,15 @@ def build_router(services: Services) -> APIRouter:
         instance.tunnel_state = "stopped"
         await repository.save(instance)
         result = await StopInstanceUseCase(**deps).execute(
-            instance_id=instance_id, remote=hosts.get(instance_id)
+            instance_id=instance_id, remote=hosts[instance_id]
         )
-        # Keep the credentials when the stop could not be confirmed, for a retry.
-        if result.stopped:
-            hosts.pop(instance_id, None)
-        return {"instance_id": result.instance_id, "stopped": result.stopped}
-
-    @router.delete("/instances/{instance_id}/record")
-    async def remove_instance(instance_id: str) -> dict[str, Any]:
-        """Drop the record only; nothing on the remote host is touched."""
-        instance = await known(instance_id)
-        if instance.is_running or instance.state in BUSY_STATES:
-            raise HTTPException(409, "Stop the instance before removing it.")
-        await ssh.stop_tunnel(instance_id)
-        await repository.delete(instance_id)
-        hosts.pop(instance_id, None)
-        return {"instance_id": instance_id, "removed": True}
+        left: list[Process] = []
+        if not result.stopped:
+            left = await processes(hosts[instance_id])
+        return {
+            "instance_id": result.instance_id,
+            "stopped": result.stopped,
+            "processes": [asdict(p) for p in left],
+        }
 
     return router

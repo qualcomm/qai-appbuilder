@@ -137,19 +137,17 @@ def test_the_extension_serves_its_routes_in_the_real_host(tmp_path: Path, monkey
         assert "event: error" in stream.text and "remote_deploy.ssh_connect_failed" in stream.text
         assert "event: done" not in stream.text
         assert client.post(base + "/install", json={**body, "release_tag": "v3;x"}).status_code == 422
-        (failed,) = client.get(base + "/instances").json()["instances"]
-        record = f"{base}/instances/{failed['instance_id']}/record"
+        # nothing was looked at on the host, so there is nothing to record
+        assert client.get(base + "/instances").json() == {"instances": []}
+        assert client.put(base + "/servers/s", json={"host": "h", "username": "u"}).status_code == 200
+        one = base + "/instances/s"
 
-        # stopping forgets the credentials; opening again takes them from the request
         async def dead(self, remote, command, *, timeout=0):
             return 0, "DEAD", ""
 
         monkeypatch.setattr(ssh.SshClient, "run_command", dead)
-        one = f"{base}/instances/{failed['instance_id']}"
         assert client.delete(one).json()["stopped"] is True
         errors = sys.modules["qai_ext_ssh_toolkit.errors"]
-        with pytest.raises(errors.RemoteCommandFailedError, match="credentials"):
-            client.post(one + "/tunnel/start")
 
         async def unreachable(self, remote, command, *, timeout=0):
             assert remote.auth_ref == "pw"  # taken from the request
@@ -160,18 +158,19 @@ def test_the_extension_serves_its_routes_in_the_real_host(tmp_path: Path, monkey
             client.post(one + "/tunnel/start", json=body)
 
         # refresh records what the remote host answers
-        answers = {"health": "HEALTHY", "probe": "INSTALLED"}
+        answers = {"health": "HEALTHY", "probe": "INSTALLED", "find": ""}
 
         async def answer(self, remote, command, *, timeout=0):
-            return 0, answers["probe" if "echo INSTALLED" in command else "health"], ""
+            key = "probe" if "echo INSTALLED" in command else "find" if "qai_all" in command else "health"
+            return 0, answers[key], ""
 
         monkeypatch.setattr(ssh.SshClient, "run_command", answer)
         assert client.post(one + "/refresh", json=body).json()["state"] == "running"
         answers["health"] = ""
         assert client.post(one + "/refresh", json=body).json()["state"] == "stopped"
         answers["probe"] = "EMPTY"
-        assert client.post(one + "/refresh", json=body).json()["state"] == "install_failed"
-        assert client.delete(record).json()["removed"] is True
+        assert client.post(one + "/refresh", json=body).json()["state"] == "not_installed"
+        assert client.delete(base + "/servers/s").status_code == 200
         assert client.get(base + "/instances").json() == {"instances": []}
     finally:
         host.unload_all()
@@ -194,28 +193,6 @@ async def test_a_rate_limited_api_falls_back_to_saved_then_built_in(tmp_path: Pa
     online.status = 200
     await online.list()
     assert [r.tag for r in await Api(tmp_path).list()] == ["v3.9.0"]
-
-
-async def test_a_restart_keeps_the_instances_but_not_their_state(tmp_path: Path) -> None:
-    from qai_ext_ssh_toolkit.instances import DeploymentState, InstanceRepository, RemoteInstance
-
-    path = tmp_path / "instances.json"
-    first = InstanceRepository(path)
-    first.claim("a", "srv")
-    await first.save(RemoteInstance("a", "h", 28688, "u", DeploymentState.RUNNING, local_port=28688, tunnel_state="running"))
-    await first.save(RemoteInstance("b", "h", 8989, "u", DeploymentState.INSTALLING))
-    await first.save(RemoteInstance("c", "i", 8989, "u", DeploymentState.STOPPED))
-    await first.delete("c")
-
-    again = {i.instance_id: i for i in await InstanceRepository(path).list_all()}
-    assert sorted(again) == ["a", "b"]
-    assert {i.state for i in again.values()} == {DeploymentState.UNKNOWN}
-    assert again["a"].server_id == "srv" and again["a"].tunnel_state == "stopped"
-    saved = path.read_text(encoding="utf-8")
-    assert "auth" not in saved and "running" not in saved and "installing" not in saved
-
-    path.write_text("not json", encoding="utf-8")
-    assert await InstanceRepository(path).list_all() == []
 
 
 class Secrets:
@@ -256,7 +233,45 @@ def test_a_password_is_remembered_only_on_request_and_only_for_its_login(tmp_pat
     assert secrets.data == {} and repo.list_all() == []
 
 
-def test_saved_servers_supply_the_password_and_own_their_instances(tmp_path: Path) -> None:
+class FakeHost:
+    """An SSH client for one host: what runs on it and what is installed."""
+
+    def __init__(self) -> None:
+        self.passwords: list[str] = []
+        self.processes = ""
+        self.installed = True
+        self.stoppable = True
+        self.commands: list[str] = []
+
+    async def test_connection(self, remote):
+        self.passwords.append(remote.auth_ref)
+        return True
+
+    async def run_command(self, remote, command, *, timeout=0):
+        self.passwords.append(remote.auth_ref)
+        self.commands.append(command)
+        if "STILL_ALIVE" in command:
+            if not self.stoppable:
+                return 0, "STILL_ALIVE", ""
+            self.processes = ""
+            return 0, "DEAD", ""
+        if "qai_all" in command:
+            return 0, self.processes, ""
+        if "echo INSTALLED" in command:
+            return 0, "INSTALLED" if self.installed else "EMPTY", ""
+        return 0, "", ""
+
+    async def stop_tunnel(self, instance_id):
+        pass
+
+    async def start_tunnel(self, instance_id, remote, *, local_port, remote_port):
+        return local_port
+
+    def _bind_loopback_listeners(self, port):
+        return []
+
+
+def _client(tmp_path: Path, host: FakeHost):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -264,54 +279,84 @@ def test_saved_servers_supply_the_password_and_own_their_instances(tmp_path: Pat
     from qai_ext_ssh_toolkit.routes import Services, build_router
     from qai_ext_ssh_toolkit.servers import ServerRepository
 
-    seen: list[str] = []
-
-    class Ssh:
-        async def test_connection(self, remote):
-            seen.append(remote.auth_ref)
-            return True
-
-        async def run_command(self, remote, command, *, timeout=0):
-            seen.append(remote.auth_ref)
-            return 0, "HEALTHY", ""
-
-        async def stop_tunnel(self, instance_id):
-            pass
-
-        def _bind_loopback_listeners(self, port):
-            return []
-
-    (tmp_path / "instances.json").write_text(
-        '[{"instance_id": "i", "server_id": "s", "host": "h", "port": 28688, "username": "u"}]',
-        encoding="utf-8",
-    )
     services = Services(
-        ssh=Ssh(),
-        repository=InstanceRepository(tmp_path / "instances.json"),
+        ssh=host,
+        repository=InstanceRepository(),
         releases=None,
         servers=ServerRepository(tmp_path / "servers.json", Secrets()),
     )
     app = FastAPI()
     app.include_router(build_router(services))
-    client = TestClient(app)
+    return TestClient(app, raise_server_exceptions=False)
 
-    saved = client.put("/servers/s", json={"host": "h", "username": "u", "password": "pw"}).json()
-    assert saved["has_password"] is True and "pw" not in str(saved)
-    body = {"server_id": "s", "host": "h", "username": "u"}
+
+def test_a_saved_server_has_one_instance_whose_state_comes_from_the_host(tmp_path: Path) -> None:
+    host = FakeHost()
+    client = _client(tmp_path, host)
+    saved = client.put("/servers/s", json={"host": "127.0.0.1", "username": "u", "password": "pw"}).json()
+    assert saved["has_password"] is True and "pw" not in str(saved) and saved["address"] == "127.0.0.1"
+    body = {"server_id": "s", "host": "127.0.0.1", "username": "u"}
     client.post("/connect", json=body)
     client.post("/connect", json={**body, "host": "elsewhere"})
-    assert seen == ["pw", ""]
+    assert host.passwords == ["pw", ""]  # never sent to another host
 
     (instance,) = client.get("/instances").json()["instances"]
-    assert instance["state"] == "unknown" and instance["server_id"] == "s"
-    # no body: the saved server is enough
-    assert client.post("/instances/i/refresh").json()["state"] == "running"
-    assert seen[-1] == "pw"
-    assert client.get("/local-ports/28688").json() == {"in_use": False, "by_instance": ""}
+    assert (instance["instance_id"], instance["state"]) == ("s", "unknown")
+    assert client.post("/instances/s/refresh").json()["state"] == "stopped"
 
-    assert client.delete("/servers/s").json() == {"removed": True, "instances": 1}
+    # something started from another directory and port is found, and shown as it is
+    host.processes = "PROC 42 8989 /home/u/other"
+    running = client.post("/instances/s/refresh").json()
+    assert (running["state"], running["port"], running["install_dir"]) == ("running", 8989, "/home/u/other")
+
+    # nothing is installed or started next to it
+    for route in ("/install", "/start", "/deploy"):
+        stream = client.post(route, json=body).text
+        assert "remote_deploy.service_running" in stream and "/home/u/other" in stream
+    # opening reaches what runs instead of starting a second one
+    host.commands.clear()
+    assert client.post("/instances/s/tunnel/start").json()["local_port"] == 8989
+    assert not any("setsid" in c for c in host.commands)
+
+    host.stoppable = False
+    failed = client.delete("/instances/s").json()
+    assert failed["stopped"] is False and failed["processes"][0]["pid"] == 42
+    host.stoppable = True
+    assert client.delete("/instances/s").json()["stopped"] is True
+    after = client.post("/instances/s/refresh").json()
+    assert (after["state"], after["port"], after["install_dir"]) == ("stopped", 28688, "~/qaiappbuilder")
+
+    assert client.delete("/servers/s").json() == {"removed": True}
     assert client.get("/instances").json() == {"instances": []}
-    assert client.get("/servers").json() == {"servers": []}
+
+
+def test_a_machine_is_added_only_once(tmp_path: Path, monkeypatch) -> None:
+    from qai_ext_ssh_toolkit import routes
+
+    addresses = {"board": "10.0.0.5", "10.0.0.5": "10.0.0.5", "other": "10.0.0.6", "gone": ""}
+    monkeypatch.setattr(routes, "resolve_address", lambda host: addresses[host.lower()])
+    client = _client(tmp_path, FakeHost())
+
+    def put(server_id: str, host: str):
+        return client.put(f"/servers/{server_id}", json={"host": host, "username": "u"})
+
+    assert put("a", "10.0.0.5").status_code == 200
+    assert put("a", "10.0.0.5").status_code == 200  # saving itself again
+    assert put("b", "board").status_code != 200  # the same address under its name
+    assert put("c", "other").status_code == 200
+    assert put("d", "gone").status_code == 200
+    assert put("e", "GONE").status_code != 200  # unresolvable: compared as typed
+    assert sorted(s["id"] for s in client.get("/servers").json()["servers"]) == ["a", "c", "d"]
+
+
+def test_processes_are_read_from_the_find_script_output() -> None:
+    from qai_ext_ssh_toolkit.install_dir import parse_processes
+
+    out = "PROC 7 28688 /home/a b/qai\nPROC 8 0 \nnoise\nPROC x 1 /p\n"
+    assert [(p.pid, p.port, p.directory) for p in parse_processes(out)] == [
+        (7, 28688, "/home/a b/qai"),
+        (8, 0, ""),
+    ]
 
 
 async def test_upload_reports_progress_and_raises_a_failed_transfer(monkeypatch) -> None:

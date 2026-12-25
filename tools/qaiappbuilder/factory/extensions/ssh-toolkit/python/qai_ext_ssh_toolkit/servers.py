@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
 _LOG = logging.getLogger(__name__)
 
-__all__ = ["ServerRecord", "ServerRepository"]
+__all__ = ["ServerRecord", "ServerRepository", "resolve_address"]
 
 
 @dataclass(slots=True)
@@ -36,6 +37,18 @@ class ServerRecord:
     release_tag: str = ""
     install_dir: str = "~/qaiappbuilder"
     remember_password: bool = True
+    # IP the host name resolved to when last saved; only used to find duplicates
+    address: str = ""
+
+
+def resolve_address(host: str) -> str:
+    """The IP ``host`` stands for, IPv4 first; ``""`` when it does not resolve."""
+    try:
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return ""
+    found.sort(key=lambda item: item[0] != socket.AF_INET)
+    return found[0][4][0] if found else ""
 
 
 class ServerRepository:
@@ -69,6 +82,18 @@ class ServerRepository:
 
     def list_all(self) -> list[ServerRecord]:
         return list(self._items.values())
+
+    def duplicate_of(self, record: ServerRecord) -> ServerRecord | None:
+        """Another saved server on the same machine."""
+        host = record.host.strip().lower()
+        for other in self._items.values():
+            if other.id == record.id or not host:
+                continue
+            if other.host.strip().lower() == host:
+                return other
+            if record.address and record.address == other.address:
+                return other
+        return None
 
     def save(self, record: ServerRecord, password: str = "") -> None:
         """An empty ``password`` keeps the stored one, unless the login changed."""

@@ -9,9 +9,11 @@ const card = (id: string, host: string, port: number) => ({
   remote_port: port, enable_sso: true, release_tag: "", install_dir: "~/qaiappbuilder",
   remember_password: true, has_password: false,
 });
-const instance = (id: string, server: string, host: string, port: number, state: string) =>
-  ({ instance_id: id, server_id: server, host, port, state, error_message: "" });
+const instance = (id: string, host: string, port: number, state: string) =>
+  ({ instance_id: id, server_id: id, host, port, state, error_message: "" });
 let listed: any[] = [];
+let found: any[] = [];
+let stopResult: any = { stopped: true, processes: [] };
 let records: any[] = [];
 const apiJson = vi.fn(async (m: string, path: string, b?: any) => {
   if (path.endsWith("/releases")) return { releases: [{ tag: "v3.2.1" }, { tag: "v3.2.0" }] };
@@ -19,7 +21,8 @@ const apiJson = vi.fn(async (m: string, path: string, b?: any) => {
   if (path.endsWith("/servers")) return { servers: records };
   if (path.includes("/servers/")) return m === "PUT" ? { has_password: Boolean(b.remember_password && b.password) } : {};
   if (path.includes("/local-ports/")) return { in_use: path.endsWith("/8989"), by_instance: "" };
-  if (path.endsWith("/installation")) return { state: installState, version: "3.2.0", running: true };
+  if (path.endsWith("/installation")) return { state: installState, version: "3.2.0", running: false, processes: found };
+  if (m === "DELETE" && path.includes("/instances/")) return stopResult;
   if (path.endsWith("/connect")) return { success: true, message: "" };
   return { local_url: "http://localhost:28688/chat" };
 });
@@ -27,6 +30,8 @@ const called = (method: string, path: string) =>
   apiJson.mock.calls.filter((c) => c[0] === method && c[1] === "/api/ext/ssh-toolkit" + path);
 vi.mock("@/api/http", () => ({ apiJson: (m: string, p: string, b?: unknown) => apiJson(m, p, b), apiUpload: vi.fn() }));
 const apiSSE = vi.fn(async (_p: string, h: any, _o?: unknown) => {
+  const id = (_o as any).body.server_id;
+  listed = [{ instance_id: id, server_id: id, host: "10.0.0.1", port: 28688, state: _p.endsWith("/start") ? "running" : "installed", error_message: "" }];
   h.onProgress({ line: "[upload] 50%", percent: 40 });
   h.onDone({ local_url: "http://localhost:28688/chat" });
 });
@@ -115,6 +120,12 @@ describe("ssh-toolkit panel", () => {
     expect(closes()).toBe(count + 1);
 
     // an existing installation is reported with its version and nothing runs until chosen
+    // running: no install button until the service is stopped
+    expect(w.find('[data-testid="ssh-install"]').exists()).toBe(false);
+    listed = [{ ...listed[0], state: "stopped" }];
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
     installState = "installed";
     const before = apiSSE.mock.calls.length;
     await w.get('[data-testid="ssh-install"]').trigger("click");
@@ -130,58 +141,76 @@ describe("ssh-toolkit panel", () => {
     expect(w.find('[data-testid="ssh-found"]').exists()).toBe(false);
   });
 
-  it("offers the buttons of each state and asks before removing a running server", async () => {
-    records = [card("s1", "b", 28688), card("s2", "c", 8989)];
+  it("shows each server's state and offers one set of buttons for it", async () => {
+    records = [card("run", "b", 28688), card("stop", "c", 8989), card("new", "d", 28688), card("bad", "e", 28688), card("busy", "f", 28688)];
     listed = [
-      instance("run", "s1", "b", 28688, "running"),
-      instance("stop", "s2", "c", 8989, "stopped"),
-      instance("new", "s2", "c", 8990, "unknown"),
-      instance("bad", "s2", "c", 8991, "install_failed"),
-      instance("busy", "s2", "c", 8992, "installing"),
+      instance("run", "b", 28688, "running"),
+      instance("stop", "c", 8989, "stopped"),
+      instance("new", "d", 28688, "unknown"),
+      instance("bad", "e", 28688, "install_failed"),
+      instance("busy", "f", 28688, "installing"),
     ];
     const Panel = visibleOverlays(null)[0]!.component as any;
     const w = mount(Panel, { props: { open: true, shell: "classic" } });
     await flushPromises();
-    const chips = w.findAll(".sshk-chip");
-    const buttons = chips.map((chip) => chip.findAll("button").map((b) => b.attributes("data-testid")!.replace("ssh-instance-", "")));
+    const lines = () => w.findAll('[data-testid="ssh-status"]');
+    const buttons = lines().map((line) => line.findAll("button").map((b) => b.attributes("data-testid")!.replace(/^ssh-(instance-)?/, "")));
     expect(buttons).toEqual([
       ["open", "stop", "refresh"],
-      ["start", "refresh", "delete"],
-      ["refresh", "delete"],
-      ["refresh", "delete"],
+      ["start", "install", "refresh"],
+      ["install", "refresh"],
+      ["install", "refresh"],
       [],
     ]);
-    expect(chips[0]!.find("svg").exists() && chips[0]!.text().includes("b:28688")).toBe(true);
+    expect(lines()[0]!.text()).toContain(":28688");
+    expect(w.findAll('[data-testid="ssh-install"]')).toHaveLength(3); // never two on a card
 
     // the card's login goes with the request
-    await chips[1]!.get('[data-testid="ssh-instance-start"]').trigger("click");
+    const all = listed;
+    await lines()[1]!.get('[data-testid="ssh-start"]').trigger("click");
     await flushPromises();
-    expect(called("POST", "/instances/stop/tunnel/start")[0]![2]).toMatchObject({ host: "c", username: "u", server_id: "s2" });
+    expect((apiSSE.mock.calls.at(-1)![2] as any).body).toMatchObject({ host: "c", server_id: "stop" });
+    listed = all; // the stand-in run replaced the list
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
 
-    // unknown: deleting asks first
+    // installing next to a running AppBuilder is refused
+    found = [{ pid: 7, port: 8989, directory: "/home/u/other" }];
+    const before = apiSSE.mock.calls.length;
+    await lines()[2]!.get('[data-testid="ssh-install"]').trigger("click");
+    await flushPromises();
+    expect(apiSSE.mock.calls.length).toBe(before);
+    expect(w.text()).toContain("PID 7 :8989 /home/u/other");
+    found = [];
+
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    await chips[2]!.get('[data-testid="ssh-instance-delete"]').trigger("click");
-    expect(called("DELETE", "/instances/new/record")).toHaveLength(0);
-
-    const [first, second] = w.findAll('[data-testid="ssh-remove-server"]');
-    await second!.trigger("click"); // one of its instances is being installed
+    confirm.mockClear();
+    const remove = () => w.findAll('[data-testid="ssh-remove-server"]');
+    await remove()[4]!.trigger("click"); // being installed
+    await remove()[2]!.trigger("click"); // unknown: asks, answered no
     await flushPromises();
-    expect(called("DELETE", "/servers/s2")).toHaveLength(0);
+    expect(called("DELETE", "/servers/busy")).toHaveLength(0);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(called("DELETE", "/servers/new")).toHaveLength(0);
 
-    await first!.trigger("click");
+    // a stop that fails says so
+    stopResult = { stopped: false, processes: [{ pid: 9, port: 28688, directory: "" }] };
+    await remove()[0]!.trigger("click");
     await flushPromises();
     await w.get('[data-testid="ssh-remove-stop"]').trigger("click");
     await flushPromises();
     expect(called("DELETE", "/instances/run")).toHaveLength(1);
     expect(called("POST", "/instances/run/refresh")).toHaveLength(1);
-    expect(called("DELETE", "/servers/s1")).toHaveLength(0); // deleting is a second click
+    expect(called("DELETE", "/servers/run")).toHaveLength(0); // deleting is a second click
+    expect(w.text()).toContain("PID 9 :28688");
 
-    await first!.trigger("click");
+    await remove()[0]!.trigger("click");
     await flushPromises();
     await w.get('[data-testid="ssh-remove-now"]').trigger("click");
     await flushPromises();
-    expect(called("DELETE", "/servers/s1")).toHaveLength(1);
-    expect(w.findAll('[data-testid="ssh-remove-server"]')).toHaveLength(1);
+    expect(called("DELETE", "/servers/run")).toHaveLength(1);
+    expect(remove()).toHaveLength(4);
     confirm.mockRestore();
   });
 });
