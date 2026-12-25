@@ -1,0 +1,41 @@
+{
+  "name": "ssh-toolkit",
+  "version": "1.0.0",
+  "api_version": 2,
+  "description": {
+    "en": "Work with remote hosts over SSH. Deploys QAI Appbuilder to a remote Linux device.",
+    "zh-CN": "通过 SSH 管理远程主机。可将 QAI Appbuilder 部署到远端 Linux 设备。",
+    "zh-TW": "透過 SSH 管理遠端主機。可將 QAI Appbuilder 部署至遠端 Linux 裝置。"
+  },
+  "display_name": {
+    "en": "SSH Toolkit",
+    "zh-CN": "SSH 工具箱",
+    "zh-TW": "SSH 工具箱"
+  },
+  "python_package": "qai_ext_ssh_toolkit",
+  "frontend": "frontend/index.js",
+  "requires": {
+    "python": ["paramiko>=5.0,<6.0"]
+  },
+  "contributes": {
+    "modes": [
+      {
+        "id": "ssh-toolkit",
+        "toolbar_key": "ssh_toolkit",
+        "display_name": {
+          "en": "SSH Toolkit",
+          "zh-CN": "SSH 工具箱",
+          "zh-TW": "SSH 工具箱"
+        },
+        "intro_card": false,
+        "toolbar": {
+          "enabled_by_default": true,
+          "order": 82
+        }
+      }
+    ]
+  },
+  "lifecycle": {
+    "shutdown_timeout_s": 12
+  }
+}

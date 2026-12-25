@@ -3,18 +3,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Paramiko-backed SSH executor for ``qai.remote_deploy``.
+"""SSH connection layer: log in, run / stream commands, upload a file, forward a port.
 
-Uses ``paramiko`` (already installed: 5.0.0) to execute commands and
-transfer files over SSH. Credentials are resolved via ``SecretStore`` —
-raw passwords / passphrases are NEVER logged or stored beyond the scope of
-a single connection attempt.
-
-Connection strategy:
-- Each call opens a fresh connection (no persistent pool) to keep the
-  implementation simple and avoid stale-connection edge cases.
-- ``connect_timeout`` defaults to 15 s; command timeout is enforced via
-  ``get_pty=False`` + ``Channel.settimeout``.
+Nothing here knows about deploying; other SSH features build on it. A new
+connection per call (tunnels keep their own). Credentials are used in memory
+only and never logged or stored.
 """
 from __future__ import annotations
 
@@ -25,13 +18,13 @@ import select
 import socket
 import threading
 from collections import deque
+from dataclasses import dataclass
+from enum import Enum
 from typing import AsyncIterator
 
 import paramiko
 
-from qai.remote_deploy.application.ports import SshExecutorPort
-from qai.remote_deploy.domain import AuthMethod, RemoteHost
-from qai.remote_deploy.domain.errors import (
+from .errors import (
     RemoteCommandFailedError,
     RemotePortInUseError,
     RemoteSshConnectError,
@@ -50,7 +43,41 @@ _ERROR_TAIL_LINES = 40
 #: Distinct from an exception instance, which signals failure.
 _STREAM_EOF = object()
 
-__all__ = ["ParamikoSshExecutor"]
+__all__ = ["AuthMethod", "RemoteHost", "SshClient"]
+
+
+class AuthMethod(str, Enum):
+    """Authentication method for SSH connections."""
+
+    PASSWORD = "password"
+    PRIVATE_KEY = "private_key"
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteHost:
+    """Immutable connection parameters for a remote target.
+
+    ``auth_ref`` is the password / key passphrase itself; kept in memory only.
+    ``key_path`` is the filesystem path to the private key file (only
+    meaningful when ``auth_method == AuthMethod.PRIVATE_KEY``).
+    """
+
+    host: str
+    port: int
+    username: str
+    auth_method: AuthMethod
+    auth_ref: str  # password or key passphrase
+    key_path: str = ""  # path to private key file (private_key auth only)
+
+    def __post_init__(self) -> None:
+        if not self.host:
+            raise ValueError("host must not be empty")
+        if not (1 <= self.port <= 65535):
+            raise ValueError(f"port must be 1-65535, got {self.port}")
+        if not self.username:
+            raise ValueError("username must not be empty")
+        if self.auth_method == AuthMethod.PRIVATE_KEY and not self.key_path:
+            raise ValueError("key_path is required for private_key auth")
 
 
 def _bash_payload(command: str, *, merge_stderr: bool) -> str:
@@ -71,24 +98,18 @@ def _bash_payload(command: str, *, merge_stderr: bool) -> str:
     return f"printf '%s' {payload} | base64 -d | bash -s{suffix}"
 
 
-class ParamikoSshExecutor:
-    """Implements :class:`SshExecutorPort` using paramiko.
-
-    ``secret_store`` is the platform ``SecretStore`` instance; it is used
-    to resolve ``host.auth_ref`` to the actual credential at connection time.
-    The resolved value is used in-memory only and is NOT stored as an
-    attribute on this class.
+class SshClient:
+    """One paramiko connection per call; tunnels keep theirs until stopped.
     """
 
-    def __init__(self, secret_store) -> None:  # type: ignore[annotation]
-        self._secret_store = secret_store
+    def __init__(self) -> None:
         self._tunnels: dict[
             str, tuple[list[socket.socket], threading.Event, threading.Thread]
         ] = {}
         self._tunnels_lock = threading.Lock()
 
     # ------------------------------------------------------------------
-    # SshExecutorPort implementation
+    # Commands, files and tunnels
     # ------------------------------------------------------------------
 
     async def test_connection(self, host: RemoteHost) -> bool:
@@ -177,15 +198,39 @@ class ParamikoSshExecutor:
                 raise item
             yield item  # type: ignore[misc]
 
-    async def put_file(
-        self,
-        host: RemoteHost,
-        local_path: str,
-        remote_path: str,
-    ) -> None:
-        await asyncio.get_running_loop().run_in_executor(
-            None, self._put_file_sync, host, local_path, remote_path
+    async def upload(
+        self, host: RemoteHost, local_path: str, remote_path: str
+    ) -> AsyncIterator[int]:
+        """SFTP ``local_path`` to ``remote_path``; yields the percentage sent."""
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[int] = asyncio.Queue()
+        last = -5
+
+        def progress(sent: int, total: int) -> None:
+            nonlocal last
+            percent = int(sent * 100 / total) if total else 100
+            if percent >= last + 5 or (sent == total and percent != last):
+                last = percent
+                loop.call_soon_threadsafe(queue.put_nowait, percent)
+
+        task = loop.run_in_executor(
+            None, self._put_file_sync, host, local_path, remote_path, progress
         )
+        while not task.done() or not queue.empty():
+            try:
+                yield await asyncio.wait_for(queue.get(), 0.5)
+            except asyncio.TimeoutError:
+                pass
+        await task  # re-raise a failed transfer
+        # A transfer that finished at once leaves its last reports still scheduled.
+        await asyncio.sleep(0)
+        while not queue.empty():
+            yield queue.get_nowait()
+
+    async def close(self) -> None:
+        """Stop every tunnel (extension unload / app exit)."""
+        for instance_id in list(self._tunnels):
+            await self.stop_tunnel(instance_id)
 
     async def start_tunnel(
         self,
@@ -383,17 +428,8 @@ class ParamikoSshExecutor:
     # Sync helpers (run inside ThreadPoolExecutor)
     # ------------------------------------------------------------------
 
-    def _resolve_credential(self, auth_ref: str) -> str:
-        """Return the credential string.
-
-        ``auth_ref`` is treated as the plaintext credential (password or
-        key passphrase) sent directly from the frontend.  It is used
-        in-memory only and never logged or persisted.
-        """
-        return auth_ref
-
     def _connect_sync(self, host: RemoteHost) -> paramiko.SSHClient:
-        credential = self._resolve_credential(host.auth_ref)
+        credential = host.auth_ref
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
@@ -458,12 +494,13 @@ class ParamikoSshExecutor:
             client.close()
 
     def _put_file_sync(
-        self, host: RemoteHost, local_path: str, remote_path: str
+        self, host: RemoteHost, local_path: str, remote_path: str, progress=None
     ) -> None:
         client = self._connect_sync(host)
         try:
             sftp = client.open_sftp()
-            sftp.put(local_path, remote_path)
+            sftp.get_channel().settimeout(120)
+            sftp.put(local_path, remote_path, callback=progress)
             sftp.close()
         finally:
             client.close()

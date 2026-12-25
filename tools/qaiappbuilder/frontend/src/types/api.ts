@@ -7871,174 +7871,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/remote-deploy/connect": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Connect
-         * @description Test SSH connectivity to a remote host.
-         */
-        post: operations["connect_api_remote_deploy_connect_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/install": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Install
-         * @description Download the release bundle and run setup.sh on a remote host.
-         *
-         *     Nothing is started — the instance ends in ``installed``. SSE wire
-         *     format matches ``/deploy``; the final frame is
-         *     ``event: done data: {"instance_id": ..., "state": "installed"}``.
-         */
-        post: operations["install_api_remote_deploy_install_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Start
-         * @description Start an already-installed remote service and open its tunnel.
-         */
-        post: operations["start_api_remote_deploy_start_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/deploy": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Deploy
-         * @description Install and start QAI Appbuilder on a remote host (one shot).
-         *
-         *     Returns an SSE stream of log lines followed by a final
-         *     ``event: done`` or ``event: error`` frame.
-         *
-         *     Wire format (QAI-native SSE, api-contract §3):
-         *       event: progress
-         *       data: {"line": "...", "percent": N}
-         *
-         *       event: done
-         *       data: {"instance_id": "...", "remote_url": "..."}
-         */
-        post: operations["deploy_api_remote_deploy_deploy_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/instances/{instance_id}/tunnel/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Start Tunnel */
-        post: operations["start_tunnel_api_remote_deploy_instances__instance_id__tunnel_start_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/instances/{instance_id}/tunnel/stop": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Stop Tunnel */
-        post: operations["stop_tunnel_api_remote_deploy_instances__instance_id__tunnel_stop_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/instances": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Instances
-         * @description Return all known remote instances.
-         */
-        get: operations["list_instances_api_remote_deploy_instances_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/remote-deploy/instances/{instance_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Stop Instance
-         * @description Stop a remote instance and close its local SSH tunnel.
-         */
-        delete: operations["stop_instance_api_remote_deploy_instances__instance_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/extensions": {
         parameters: {
             query?: never;
@@ -9934,43 +9766,6 @@ export interface components {
             /** @default global */
             site: components["schemas"]["AiHubSite"];
         };
-        /** ConnectRequest */
-        ConnectRequest: {
-            /** Host */
-            host: string;
-            /**
-             * Ssh Port
-             * @default 22
-             */
-            ssh_port: number;
-            /** Username */
-            username: string;
-            /**
-             * Auth Method
-             * @default password
-             */
-            auth_method: string;
-            /**
-             * Auth Ref
-             * @description SecretStore key for password or key passphrase
-             */
-            auth_ref: string;
-            /**
-             * Key Path
-             * @description Path to private key (private_key auth only)
-             * @default
-             */
-            key_path: string;
-        };
-        /** ConnectResponse */
-        ConnectResponse: {
-            /** Success */
-            success: boolean;
-            /** Host */
-            host: string;
-            /** Message */
-            message: string;
-        };
         /**
          * ContactSupportResponse
          * @description ``POST /api/system/contact-support`` payload.
@@ -10464,47 +10259,6 @@ export interface components {
         DeleteResponse: {
             /** Status */
             status: string;
-        };
-        /** DeployRequest */
-        DeployRequest: {
-            /** Host */
-            host: string;
-            /**
-             * Ssh Port
-             * @default 22
-             */
-            ssh_port: number;
-            /** Username */
-            username: string;
-            /**
-             * Auth Method
-             * @default password
-             */
-            auth_method: string;
-            /** Auth Ref */
-            auth_ref: string;
-            /**
-             * Key Path
-             * @default
-             */
-            key_path: string;
-            /**
-             * Remote Port
-             * @default 28688
-             */
-            remote_port: number;
-            /**
-             * Enable Sso
-             * @description Start the remote service with the Okta login gate on (QAI_AUTH__ENABLED=true) plus a port-scoped session cookie. Requires remote_port to be an Okta-registered loopback port.
-             * @default true
-             */
-            enable_sso: boolean;
-            /**
-             * Version
-             * @description QAI Appbuilder release to install (the v<version> tag on GitHub). Only used by install / deploy, and only on a board that does not have it installed yet.
-             * @default 3.0.0
-             */
-            version: string;
         };
         /**
          * DepsProgressResponse
@@ -11648,11 +11402,6 @@ export interface components {
             checkpoints: components["schemas"]["CheckpointInfoEnvelope"][];
             /** Checkpointing Enabled */
             checkpointing_enabled: boolean;
-        };
-        /** ListInstancesResponse */
-        ListInstancesResponse: {
-            /** Instances */
-            instances: components["schemas"]["InstanceInfo"][];
         };
         /**
          * LoadModelRequest
@@ -14863,13 +14612,6 @@ export interface components {
             /** Reason */
             reason: string;
         };
-        /** StopInstanceResponse */
-        StopInstanceResponse: {
-            /** Instance Id */
-            instance_id: string;
-            /** Stopped */
-            stopped: boolean;
-        };
         /**
          * StopServiceRequest
          * @description Body for ``POST /api/service/stop`` (v1 sends ``{force}``).
@@ -16398,8 +16140,6 @@ export type ComputerEnabledResponse = components['schemas']['ComputerEnabledResp
 export type ComputerEnabledSaveRequest = components['schemas']['ComputerEnabledSaveRequest'];
 export type ConfigSummaryResponse = components['schemas']['ConfigSummaryResponse'];
 export type ConfigureRequest = components['schemas']['ConfigureRequest'];
-export type ConnectRequest = components['schemas']['ConnectRequest'];
-export type ConnectResponse = components['schemas']['ConnectResponse'];
 export type ContactSupportResponse = components['schemas']['ContactSupportResponse'];
 export type ContextUsageResponse = components['schemas']['ContextUsageResponse'];
 export type ConversationBudgetResponse = components['schemas']['ConversationBudgetResponse'];
@@ -16427,7 +16167,6 @@ export type DecidePermissionBody = components['schemas']['DecidePermissionBody']
 export type DeleteAppModelResponse = components['schemas']['DeleteAppModelResponse'];
 export type DeleteCredentialResponse = components['schemas']['DeleteCredentialResponse'];
 export type DeleteResponse = components['schemas']['DeleteResponse'];
-export type DeployRequest = components['schemas']['DeployRequest'];
 export type DepsProgressResponse = components['schemas']['DepsProgressResponse'];
 export type DepsStatusResponse = components['schemas']['DepsStatusResponse'];
 export type DiscussionConfigBody = components['schemas']['DiscussionConfigBody'];
@@ -16499,7 +16238,6 @@ export type JobDto = components['schemas']['JobDto'];
 export type JobRequest = components['schemas']['JobRequest'];
 export type ListChatToolsResponse = components['schemas']['ListChatToolsResponse'];
 export type ListCheckpointsResponse = components['schemas']['ListCheckpointsResponse'];
-export type ListInstancesResponse = components['schemas']['ListInstancesResponse'];
 export type LoadModelRequest = components['schemas']['LoadModelRequest'];
 export type LoadModelResponse = components['schemas']['LoadModelResponse'];
 export type LoadedModelDto = components['schemas']['LoadedModelDTO'];
@@ -16678,7 +16416,6 @@ export type StartDownloadRequest = components['schemas']['StartDownloadRequest']
 export type StartServiceRequest = components['schemas']['StartServiceRequest'];
 export type StopChatRequest = components['schemas']['StopChatRequest'];
 export type StopChatResponse = components['schemas']['StopChatResponse'];
-export type StopInstanceResponse = components['schemas']['StopInstanceResponse'];
 export type StopServiceRequest = components['schemas']['StopServiceRequest'];
 export type SubAgentDetailResponse = components['schemas']['SubAgentDetailResponse'];
 export type SubAgentInterruptResponse = components['schemas']['SubAgentInterruptResponse'];
@@ -30995,251 +30732,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["_GenerateDescriptionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    connect_api_remote_deploy_connect_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConnectRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConnectResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    install_api_remote_deploy_install_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DeployRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_api_remote_deploy_start_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DeployRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    deploy_api_remote_deploy_deploy_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DeployRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_tunnel_api_remote_deploy_instances__instance_id__tunnel_start_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                instance_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InstanceInfo"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stop_tunnel_api_remote_deploy_instances__instance_id__tunnel_stop_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                instance_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InstanceInfo"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_instances_api_remote_deploy_instances_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ListInstancesResponse"];
-                };
-            };
-        };
-    };
-    stop_instance_api_remote_deploy_instances__instance_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                instance_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StopInstanceResponse"];
                 };
             };
             /** @description Validation Error */

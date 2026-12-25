@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Use cases for ``qai.remote_deploy``.
+"""Use cases for deploying QAI Appbuilder to a remote host.
 
 * :class:`ConnectRemoteUseCase`  — test SSH connectivity.
 * :class:`InstallRemoteUseCase`  — download the release bundle + run setup.sh.
@@ -23,25 +23,29 @@ successful install could not be inspected before the service came up.
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass
 
 from qai.platform.config.ports import fallback_ports
-from qai.remote_deploy.application.ports import (
-    RemoteInstanceRepositoryPort,
-    SshExecutorPort,
-)
-from qai.remote_deploy.domain import (
-    AuthMethod,
-    DeploymentState,
-    RemoteHost,
-    RemoteInstance,
-)
-from qai.remote_deploy.domain.errors import (
+from qai.platform.config.ports import fallback_ports
+
+from .errors import (
+    RemoteCommandFailedError,
     RemoteHostValidationError,
     RemoteInstanceNotFoundError,
     RemotePortInUseError,
     RemoteSshConnectError,
 )
+from .install_dir import (
+    REINSTALL_MODES,
+    install_script,
+    parse_probe,
+    probe_command,
+    stop_command,
+)
+from .instances import DeploymentState, InstanceRepository, RemoteInstance
+from .releases import ReleaseSource
+from .ssh import AuthMethod, RemoteHost, SshClient
 
 __all__ = [
     "ConnectRemoteUseCase",
@@ -59,20 +63,9 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Remote deploy constants
 # ---------------------------------------------------------------------------
-# External (open-source) edition: download a pre-built release zip from GitHub
-# Releases rather than git-cloning the source. The zip ships a ready-to-run
-# bundle (frontend/dist/ already built), so only `setup.sh --no-frontend`
-# (Python venv + deps + data init) is needed — no Node/pnpm required.
-_RELEASE_URL_TEMPLATE = (
-    "https://github.com/qualcomm/qai-appbuilder/releases/download/v{version}/qaiappbuilder.zip"
-)
-#: Release the board gets when the caller does not choose one (the version this flow always used).
-_DEFAULT_VERSION = "3.0.0"
-#: ``major.minor.patch`` of the 3.x line. Strict on purpose: the value is spliced into a shell
-#: command that runs on the board. ``[0-9]`` and ``fullmatch`` (not ``\d`` / ``$``) so neither
-#: other Unicode digits nor a trailing newline get through.
-_VERSION_PATTERN = re.compile(r"3\.[0-9]+\.[0-9]+")
-_REMOTE_INSTALL_DIR = "~/qaiappbuilder"
+_DEFAULT_INSTALL_DIR = "~/qaiappbuilder"
+#: Spliced unquoted into shell commands (so ``~`` expands): plain path characters only.
+_INSTALL_DIR_PATTERN = re.compile(r"(~|)(/[A-Za-z0-9._-]+)+")
 
 #: Default remote application port. 28688 rather than 8989 on purpose: the
 #: local QAI instance that serves this deploy UI already owns 8989, and the
@@ -101,7 +94,7 @@ class ConnectRemoteResult:
 class ConnectRemoteUseCase:
     """Test SSH connectivity to a remote host."""
 
-    executor: SshExecutorPort
+    executor: SshClient
 
     async def execute(
         self,
@@ -137,8 +130,9 @@ class InstallRemoteUseCase:
     :class:`StartRemoteUseCase` for that.
     """
 
-    executor: SshExecutorPort
-    repository: RemoteInstanceRepositoryPort
+    executor: SshClient
+    repository: InstanceRepository
+    releases: ReleaseSource
 
     async def stream(
         self,
@@ -152,14 +146,16 @@ class InstallRemoteUseCase:
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
         enable_sso: bool = True,
-        version: str = _DEFAULT_VERSION,
+        release_tag: str = "",
+        remote_install_dir: str = _DEFAULT_INSTALL_DIR,
+        reinstall: str = "",
     ):
         """Async generator — yields log lines during install."""
         _validate_host_params(host, ssh_port, username)
         # Validated here too, even though only start uses the port: failing
         # before a 45 MB download beats failing after it.
         _validate_remote_port(remote_port, enable_sso=enable_sso)
-        _validate_version(version)
+        install_dir = _validate_install_dir(remote_install_dir)
         remote = _build_remote_host(
             host, ssh_port, username, auth_method, auth_ref, key_path
         )
@@ -176,102 +172,110 @@ class InstallRemoteUseCase:
         instance.username = username
         instance.state = DeploymentState.CONNECTING
         instance.error_message = ""
+        instance.install_dir = install_dir
+        instance.enable_sso = enable_sso
         await self.repository.save(instance)
 
-        # --- Step 1: test connection ---
-        yield f"[ssh] Connecting to {username}@{host}:{ssh_port} …"
         try:
+            # --- Step 1: test connection ---
+            yield f"[ssh] Connecting to {username}@{host}:{ssh_port} …"
             await self.executor.test_connection(remote)
-        except RemoteSshConnectError:
-            instance.state = DeploymentState.FAILED
-            instance.error_message = f"SSH connection to {host} failed."
+
+            # --- Step 2: download here, verify, upload, extract (skip if installed) ---
+            instance.state = DeploymentState.INSTALLING
+            await self.repository.save(instance)
+            async for line in self._put_release(
+                remote, instance, install_dir, release_tag, reinstall
+            ):
+                yield line
+
+            # --- Step 3: setup — Python venv + deps (no frontend build needed,
+            #     the Linux package ships pre-built frontend/dist/) ---
+            yield "[setup] Running setup.sh --no-frontend …"
+            setup_cmd = (
+                f"cd {install_dir} && bash setup.sh --no-frontend 2>&1"
+            )
+            yield f"[cmd] {setup_cmd}"
+            async for line in _stream_step(
+                self.executor,
+                self.repository,
+                remote,
+                instance,
+                setup_cmd,
+                timeout=600,
+                failure_message="setup.sh failed on the remote host.",
+            ):
+                yield line
+        except Exception as exc:
+            instance.state = DeploymentState.INSTALL_FAILED
+            if not instance.error_message:  # a step may already have said why
+                instance.error_message = (
+                    f"SSH connection to {host} failed."
+                    if isinstance(exc, RemoteSshConnectError)
+                    else str(exc)
+                )
             await self.repository.save(instance)
             raise
 
-        # --- Step 2: download and extract release zip (skip if already there) ---
-        instance.state = DeploymentState.INSTALLING
-        await self.repository.save(instance)
-        yield (
-            f"[install] Downloading QAI Appbuilder v{version} release "
-            "(~14 MB, no progress output — this can take a few minutes on a "
-            "slow link) …"
-        )
-        # ``-s`` (not the default progress meter) is required, not cosmetic:
-        # curl redraws progress with ``\r`` and no newline, so the streaming
-        # executor — which splits on ``\n`` — sees ONE unterminated line for
-        # the whole transfer. The UI then shows a frozen log and a stalled
-        # download is indistinguishable from a working one. ``-S`` keeps the
-        # error message that ``-s`` would otherwise suppress.
-        #
-        # Going silent means no channel traffic during the transfer, so the
-        # step timeout below MUST outlive ``--max-time`` or paramiko's
-        # inactivity timeout fires first and reports a misleading SSH error
-        # instead of curl's own diagnosis.
-        release_url = _RELEASE_URL_TEMPLATE.format(version=version)
-        download_cmd = (
-            f"if [ -f {_REMOTE_INSTALL_DIR}/start.sh ]; then "
-            f"  echo 'Already installed — skipping download (the selected version "
-            f"only applies to a fresh install; remove {_REMOTE_INSTALL_DIR} to switch).'; "
-            f"else "
-            f"  _TMP=/tmp/qaiappbuilder_extract_$$ && "
-            f"  mkdir -p \"$_TMP\" && "
-            f"  curl -fsSL --connect-timeout 20 --max-time 600 "
-            f"    '{release_url}' -o /tmp/qaiappbuilder.zip && "
-            f"  unzip -qo /tmp/qaiappbuilder.zip -d \"$_TMP\" && "
-            f"  rm -f /tmp/qaiappbuilder.zip && "
-            # If we got here, {_REMOTE_INSTALL_DIR}/start.sh does not exist (the
-            # ``if`` above would have skipped otherwise) — but the directory
-            # itself might, as a half-finished install left by a previous
-            # interrupted run. `mv` onto an existing directory nests the source
-            # inside it rather than replacing it, so clear it first.
-            f"  rm -rf {_REMOTE_INSTALL_DIR} && "
-            # Handle both flat (start.sh at root) and nested (single subdir) zip layouts
-            f"  if [ -f \"$_TMP/start.sh\" ]; then "
-            f"    mv \"$_TMP\" {_REMOTE_INSTALL_DIR}; "
-            f"  else "
-            f"    _SUB=$(find \"$_TMP\" -maxdepth 1 -mindepth 1 -type d | head -1) && "
-            f"    mv \"$_SUB\" {_REMOTE_INSTALL_DIR} && "
-            f"    rm -rf \"$_TMP\"; "
-            f"  fi && "
-            f"  echo 'Download and extract complete.'; "
-            f"fi"
-        )
-        yield f"[cmd] {download_cmd}"
-        async for line in _stream_step(
-            self.executor,
-            self.repository,
-            remote,
-            instance,
-            download_cmd,
-            timeout=660,
-            failure_message=(
-                "Download / extract of the release bundle failed. The board "
-                "must be able to reach github.com."
-            ),
-        ):
-            yield line
-
-        # --- Step 3: setup — Python venv + deps (no frontend build needed,
-        #     the release zip ships pre-built frontend/dist/) ---
-        yield "[setup] Running setup.sh --no-frontend …"
-        setup_cmd = (
-            f"cd {_REMOTE_INSTALL_DIR} && bash setup.sh --no-frontend 2>&1"
-        )
-        yield f"[cmd] {setup_cmd}"
-        async for line in _stream_step(
-            self.executor,
-            self.repository,
-            remote,
-            instance,
-            setup_cmd,
-            timeout=600,
-            failure_message="setup.sh failed on the remote host.",
-        ):
-            yield line
-
         instance.state = DeploymentState.INSTALLED
         await self.repository.save(instance)
-        yield f"[done] QAI Appbuilder installed at {_REMOTE_INSTALL_DIR} on {host}."
+        yield f"[done] QAI Appbuilder installed at {install_dir} on {host}."
+
+    async def _put_release(
+        self,
+        remote: RemoteHost,
+        instance: RemoteInstance,
+        install_dir: str,
+        tag: str,
+        reinstall: str = "",
+    ):
+        """Get the Linux package of ``tag`` into ``install_dir`` on the board.
+
+        The board needs no access to GitHub. An existing installation is left
+        alone unless ``reinstall`` says otherwise; a non-empty directory
+        without ``start.sh`` is always refused.
+        """
+        if reinstall not in REINSTALL_MODES:
+            raise RemoteHostValidationError(f"Unknown reinstall mode {reinstall!r}.")
+        _code, out, _err = await self.executor.run_command(
+            remote, probe_command(install_dir), timeout=30
+        )
+        found = parse_probe(out)
+        if found.state == "INSTALLED" and not reinstall:
+            yield (
+                f"[install] Version {found.version or 'unknown'} is already installed in "
+                f"{install_dir} -- keeping it."
+            )
+            return
+        if found.state == "OCCUPIED":
+            raise RemoteHostValidationError(
+                f"{install_dir} exists on the remote host and is not an installation. "
+                "Choose an empty or new directory."
+            )
+        if found.state == "EMPTY":
+            reinstall = ""
+        release = await self.releases.resolve(tag)
+        yield f"[download] {release.asset_name} to this computer ..."
+        async for line in self.releases.download(release):
+            yield f"[download] {line}"
+        archive = f"/tmp/qai_ssh_toolkit_{uuid.uuid4().hex}.tar.gz"
+        yield f"[upload] Sending {release.asset_name} to the remote host ..."
+        async for percent in self.executor.upload(
+            remote, str(self.releases.path_of(release)), archive
+        ):
+            yield f"[upload] {percent}%"
+        extract = install_script(install_dir, archive, release.sha256, reinstall)
+        yield "[install] Verifying and extracting on the remote host ..."
+        async for line in _stream_step(
+            self.executor,
+            self.repository,
+            remote,
+            instance,
+            extract,
+            timeout=600,
+            failure_message="Extracting the release package failed.",
+        ):
+            yield line
 
 
 # ---------------------------------------------------------------------------
@@ -282,8 +286,8 @@ class InstallRemoteUseCase:
 class StartRemoteUseCase:
     """Start the installed service and wait until it answers /health."""
 
-    executor: SshExecutorPort
-    repository: RemoteInstanceRepositoryPort
+    executor: SshClient
+    repository: InstanceRepository
 
     async def stream(
         self,
@@ -297,11 +301,14 @@ class StartRemoteUseCase:
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
         enable_sso: bool = True,
-        version: str = _DEFAULT_VERSION,  # install-only; start shares its kwargs
+        release_tag: str = "",  # install-only; start shares its kwargs
+        remote_install_dir: str = _DEFAULT_INSTALL_DIR,
+        reinstall: str = "",
     ):
         """Async generator — yields log lines during start."""
         _validate_host_params(host, ssh_port, username)
         _validate_remote_port(remote_port, enable_sso=enable_sso)
+        install_dir = _validate_install_dir(remote_install_dir)
         remote = _build_remote_host(
             host, ssh_port, username, auth_method, auth_ref, key_path
         )
@@ -317,6 +324,8 @@ class StartRemoteUseCase:
         instance.port = remote_port
         instance.username = username
         instance.error_message = ""
+        instance.install_dir = install_dir
+        instance.enable_sso = enable_sso
         await self.repository.save(instance)
 
         # --- Step 1: is something already on the port? ---
@@ -383,12 +392,6 @@ class StartRemoteUseCase:
         # ``< /dev/null`` and the log redirect keep the detached service off the
         # SSH channel's fds. That is required but not enough on its own — see the
         # session-teardown note below.
-        start_cmd = (
-            f"bash -c 'cd {_REMOTE_INSTALL_DIR} && "
-            f"setsid nohup {env_prefix}bash start.sh --port {remote_port} "
-            f"< /dev/null > /tmp/qai_modelbuilder_{remote_port}.log 2>&1 "
-            f"& echo PID:$!'"
-        )
         # Redirecting all three standard fds away from the SSH channel is
         # necessary but NOT sufficient: some descendant of the detached service
         # keeps an fd inherited from the channel, so sshd never sends EOF and the
@@ -400,11 +403,11 @@ class StartRemoteUseCase:
         # The pid is therefore ALSO written to a file: when the channel hangs its
         # stdout is lost, and without the file ``stop`` would degrade to a
         # port-scoped pkill.
-        pid_file = f"/tmp/qai_modelbuilder_{remote_port}.pid"
+        pid_file = f"/tmp/qai_ssh_toolkit_{remote_port}.pid"
         start_cmd = (
-            f"bash -c 'cd {_REMOTE_INSTALL_DIR} && "
+            f"bash -c 'cd {install_dir} && "
             f"setsid nohup {env_prefix}bash start.sh --port {remote_port} "
-            f"< /dev/null > /tmp/qai_modelbuilder_{remote_port}.log 2>&1 "
+            f"< /dev/null > /tmp/qai_ssh_toolkit_{remote_port}.log 2>&1 "
             f"& _P=$!; echo $_P > {pid_file}; echo PID:$_P'"
         )
         yield f"[cmd] {start_cmd}"
@@ -461,8 +464,8 @@ class StartRemoteUseCase:
             # operator can see what happened on a headless SSH target.
             diag_cmd = (
                 f"echo '--- service log ---'; "
-                f"if [ -f /tmp/qai_modelbuilder_{remote_port}.log ]; then "
-                f"  tail -80 /tmp/qai_modelbuilder_{remote_port}.log; "
+                f"if [ -f /tmp/qai_ssh_toolkit_{remote_port}.log ]; then "
+                f"  tail -80 /tmp/qai_ssh_toolkit_{remote_port}.log; "
                 f"else echo '(no service log file)'; fi; "
                 f"echo '--- process ---'; ps -ef | grep '[s]tart.sh\\|[q]ai' || true; "
                 f"echo '--- listening socket ---'; "
@@ -540,8 +543,9 @@ class DeployRemoteUseCase:
         result = await use_case.execute(host=..., ...)   # final state
     """
 
-    executor: SshExecutorPort
-    repository: RemoteInstanceRepositoryPort
+    executor: SshClient
+    repository: InstanceRepository
+    releases: ReleaseSource
 
     async def execute(
         self,
@@ -555,7 +559,9 @@ class DeployRemoteUseCase:
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
         enable_sso: bool = True,
-        version: str = _DEFAULT_VERSION,
+        release_tag: str = "",
+        remote_install_dir: str = _DEFAULT_INSTALL_DIR,
+        reinstall: str = "",
     ) -> DeployRemoteResult:
         """Run the full deploy pipeline and return the final state."""
         async for _line in self.stream(
@@ -568,7 +574,9 @@ class DeployRemoteUseCase:
             key_path=key_path,
             remote_port=remote_port,
             enable_sso=enable_sso,
-            version=version,
+            release_tag=release_tag,
+            remote_install_dir=remote_install_dir,
+            reinstall=reinstall,
         ):
             pass  # drain the generator (side-effects update the instance)
         instance = await self.repository.get(instance_id)
@@ -583,7 +591,7 @@ class DeployRemoteUseCase:
     async def stream(self, **kwargs):
         """Async generator — yields log lines for install followed by start."""
         install = InstallRemoteUseCase(
-            executor=self.executor, repository=self.repository
+            executor=self.executor, repository=self.repository, releases=self.releases
         )
         start = StartRemoteUseCase(
             executor=self.executor, repository=self.repository
@@ -609,7 +617,7 @@ class ListInstancesResult:
 class ListInstancesUseCase:
     """Return all known remote instances."""
 
-    repository: RemoteInstanceRepositoryPort
+    repository: InstanceRepository
 
     async def execute(self) -> ListInstancesResult:
         instances = await self.repository.list_all()
@@ -639,8 +647,8 @@ class StopInstanceUseCase:
     STOPPED locally and the remote process keeps running.
     """
 
-    executor: SshExecutorPort
-    repository: RemoteInstanceRepositoryPort
+    executor: SshClient
+    repository: InstanceRepository
 
     async def execute(
         self, *, instance_id: str, remote: RemoteHost | None = None
@@ -652,36 +660,12 @@ class StopInstanceUseCase:
         was_live = instance.state in (
             DeploymentState.RUNNING,
             DeploymentState.STARTING,
+            DeploymentState.UNKNOWN,
         )
         stopped = True
         if was_live and remote is not None:
-            # Prefer the PID captured at start. The fallback is scoped to this
-            # service's own port so it can never take down an unrelated
-            # process — a bare ``pkill -f start.sh`` would.
-            #
-            # Neither branch trusts the kill/pkill exit status — both routinely
-            # exit 0 while the process lingers (slow shutdown, ignored SIGTERM).
-            # So each polls for up to 5s, escalates to -9, and only reports
-            # ``DEAD`` once a final check confirms the process is actually gone.
-            # Without this, a failed stop looked identical to a successful one.
-            if instance.remote_pid > 0:
-                pid = instance.remote_pid
-                command = (
-                    f"kill {pid} 2>/dev/null; "
-                    f"for i in 1 2 3 4 5; do kill -0 {pid} 2>/dev/null || break; sleep 1; done; "
-                    f"kill -0 {pid} 2>/dev/null && kill -9 {pid} 2>/dev/null; sleep 1; "
-                    f"kill -0 {pid} 2>/dev/null && echo STILL_ALIVE || echo DEAD"
-                )
-            else:
-                port = instance.port
-                command = (
-                    f"pkill -f 'start.sh --port {port}' 2>/dev/null; sleep 1; "
-                    f"pkill -9 -f 'start.sh --port {port}' 2>/dev/null; sleep 1; "
-                    f"ps -ef | grep '[s]tart.sh --port {port}' >/dev/null 2>&1 "
-                    f"&& echo STILL_ALIVE || echo DEAD"
-                )
             _code, stdout, _stderr = await self.executor.run_command(
-                remote, command, timeout=20
+                remote, stop_command(instance.install_dir, instance.port), timeout=30
             )
             stopped = "DEAD" in stdout
 
@@ -702,8 +686,8 @@ class StopInstanceUseCase:
 # ---------------------------------------------------------------------------
 
 async def _stream_step(
-    executor: SshExecutorPort,
-    repository: RemoteInstanceRepositoryPort,
+    executor: SshClient,
+    repository: InstanceRepository,
     remote: RemoteHost,
     instance: RemoteInstance,
     command: str,
@@ -744,13 +728,20 @@ def _validate_host_params(host: str, ssh_port: int, username: str) -> None:
         raise RemoteHostValidationError("username must not be empty.")
 
 
-def _validate_version(version: str) -> None:
-    """Only ``3.<minor>.<patch>`` may reach the shell command that downloads the release."""
-    if not isinstance(version, str) or _VERSION_PATTERN.fullmatch(version) is None:
+def _validate_install_dir(path: str) -> str:
+    """A plain ``~/...`` or absolute path at least two levels deep, without ``..``."""
+    text = (path or "").rstrip("/")
+    parts = [p for p in text.split("/") if p]
+    if (
+        _INSTALL_DIR_PATTERN.fullmatch(text) is None
+        or any(p in (".", "..") for p in parts)
+        or len(parts) < 2
+    ):
         raise RemoteHostValidationError(
-            f"version must look like 3.<minor>.<patch>, got {version!r}.",
-            {"version": version},
+            f"remote_install_dir must be a plain path such as ~/qaiappbuilder, got {path!r}.",
+            {"remote_install_dir": path},
         )
+    return text
 
 
 def _validate_remote_port(remote_port: int, *, enable_sso: bool) -> None:

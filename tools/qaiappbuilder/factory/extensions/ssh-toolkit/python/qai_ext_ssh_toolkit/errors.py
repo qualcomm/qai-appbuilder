@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Domain errors for the ``remote_deploy`` bounded context.
+"""Errors of the SSH toolkit.
 
 All errors inherit from one of the platform error roots so the unified
 ``apps/api`` error handler (``error_handlers.py`` ``_STATUS_MAP``) maps them
@@ -28,6 +28,7 @@ __all__ = [
     "RemotePortInUseError",
     "RemoteInstanceNotFoundError",
     "RemoteHostValidationError",
+    "ReleaseError",
 ]
 
 
@@ -148,3 +149,12 @@ class RemoteHostValidationError(ValidationError):
             message,
             field_errors or {},
         )
+
+
+class ReleaseError(ExternalServiceError):
+    """The release list or the package could not be fetched or verified."""
+
+    default_code = "remote_deploy.release_failed"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(self.default_code, message, service="github")

@@ -16,10 +16,18 @@ from typing import AsyncIterator
 
 import pytest
 
-from qai.remote_deploy.adapters import InMemoryRemoteInstanceRepository
-from qai.remote_deploy.application.use_cases import DeployRemoteUseCase
-from qai.remote_deploy.domain import RemoteHost, RemoteInstance
-from qai.remote_deploy.domain.errors import RemoteCommandFailedError
+import sys
+from pathlib import Path
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[4] / "factory" / "extensions" / "ssh-toolkit" / "python")
+)
+
+from qai_ext_ssh_toolkit.deploy import DeployRemoteUseCase  # noqa: E402
+from qai_ext_ssh_toolkit.errors import RemoteCommandFailedError  # noqa: E402
+from qai_ext_ssh_toolkit.instances import InstanceRepository, RemoteInstance  # noqa: E402
+from qai_ext_ssh_toolkit.releases import Release  # noqa: E402
+from qai_ext_ssh_toolkit.ssh import RemoteHost  # noqa: E402
 
 #: Minimal kwargs accepted by ``DeployRemoteUseCase.stream``.
 _BASE_KWARGS = dict(
@@ -33,7 +41,7 @@ _BASE_KWARGS = dict(
 
 
 class FakeSshExecutor:
-    """Scriptable ``SshExecutorPort`` double.
+    """Scriptable ``SshClient`` double.
 
     ``stream_failures`` maps a substring of a streamed command to the exit code
     it should fail with; commands not listed stream two lines and succeed.
@@ -44,6 +52,8 @@ class FakeSshExecutor:
     def __init__(self, stream_failures: dict[str, int] | None = None) -> None:
         self.stream_failures = stream_failures or {}
         self.commands: list[str] = []
+        self.uploads: list[tuple[str, str]] = []
+        self.board_state = "EMPTY"
         self.tunnels: dict[str, tuple[int, int]] = {}
 
     def command_matching(self, needle: str) -> str:
@@ -64,17 +74,19 @@ class FakeSshExecutor:
         self, host: RemoteHost, command: str, *, timeout: int = 300
     ) -> tuple[int, str, str]:
         self.commands.append(command)
+        if "echo INSTALLED" in command:
+            return 0, self.board_state, ""
         if "ss -tlnp" in command:
             return 0, "", ""  # port free
         if "setsid nohup" in command:
             return 0, "PID:4242", ""
-        if "curl -sf" in command:
-            return 0, "READY", ""
         if "STILL_ALIVE" in command:
             # Stop's kill/pkill-and-verify probe — default to "the process
             # died", i.e. the happy path. Tests exercising the "still alive
             # after kill" path override this via a dedicated executor.
             return 0, "DEAD", ""
+        if "curl -sf" in command:
+            return 0, "READY", ""
         return 0, "", ""
 
     async def stream_command(
@@ -89,10 +101,11 @@ class FakeSshExecutor:
                     host.host, command, exit_code, "remote said: boom"
                 )
 
-    async def put_file(
+    async def upload(
         self, host: RemoteHost, local_path: str, remote_path: str
-    ) -> None:
-        return None
+    ) -> AsyncIterator[int]:
+        self.uploads.append((local_path, remote_path))
+        yield 100
 
     async def start_tunnel(
         self,
@@ -169,11 +182,30 @@ class HangingLaunchExecutor(FakeSshExecutor):
             return 0, "", ""  # port free
         if "setsid nohup" in command:
             raise TimeoutError("timed out reading from the SSH channel")
-        if "cat /tmp/qai_modelbuilder" in command:
+        if "cat /tmp/qai_ssh_toolkit" in command:
             return 0, "4242\n", ""
         if "curl -sf" in command:
             return 0, "READY", ""
         return 0, "", ""
+
+
+class FakeReleases:
+    """``ReleaseSource`` double: two releases, nothing is really downloaded."""
+
+    def __init__(self) -> None:
+        self.downloaded: list[str] = []
+
+    async def resolve(self, tag: str) -> Release:
+        tag = tag or "v3.2.1"
+        name = f"QAIAppBuilder-{tag[1:]}-linux.tar.gz"
+        return Release(tag, "", name, "https://example.invalid/" + name, 10, "a" * 64)
+
+    async def download(self, release: Release) -> AsyncIterator[str]:
+        self.downloaded.append(release.tag)
+        yield "Downloaded and sha256 verified."
+
+    def path_of(self, release: Release) -> Path:
+        return Path("cache") / release.asset_name
 
 
 class DeployHarness:
@@ -181,9 +213,9 @@ class DeployHarness:
 
     def __init__(self, stream_failures: dict[str, int] | None = None) -> None:
         self.executor = FakeSshExecutor(stream_failures)
-        self.repository = InMemoryRemoteInstanceRepository()
+        self.repository = InstanceRepository()
         self.use_case = DeployRemoteUseCase(
-            executor=self.executor, repository=self.repository
+            executor=self.executor, repository=self.repository, releases=FakeReleases()
         )
 
     async def drain(self, **overrides) -> list[str]:
@@ -236,4 +268,9 @@ def still_alive_executor():
 @pytest.fixture
 def repository():
     """A fresh in-memory instance repository."""
-    return InMemoryRemoteInstanceRepository()
+    return InstanceRepository()
+
+
+@pytest.fixture
+def releases() -> FakeReleases:
+    return FakeReleases()

@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import pytest
 
-from qai.remote_deploy.domain import DeploymentState
-from qai.remote_deploy.domain.errors import RemoteCommandFailedError
+from qai_ext_ssh_toolkit.instances import DeploymentState
+from qai_ext_ssh_toolkit.errors import RemoteCommandFailedError
 
 pytestmark = pytest.mark.unit
 
@@ -39,24 +39,21 @@ async def test_setup_failure_aborts_before_start(harness) -> None:
 
     assert excinfo.value.exit_code == 1
     instance = await h.instance()
-    assert instance.state is DeploymentState.FAILED
+    assert instance.state is DeploymentState.INSTALL_FAILED
     assert instance.error_message == "setup.sh failed on the remote host."
     assert not h.executor.ran("setsid nohup")
 
 
 async def test_download_failure_aborts_before_setup(harness) -> None:
     """A failed release download must stop before ``setup.sh`` is attempted."""
-    h = harness({"qaiappbuilder.zip": 2})
+    h = harness({"tar -xzf": 2})
 
     with pytest.raises(RemoteCommandFailedError):
         await h.drain()
 
     instance = await h.instance()
-    assert instance.state is DeploymentState.FAILED
-    assert instance.error_message == (
-        "Download / extract of the release bundle failed. The board must be "
-        "able to reach github.com."
-    )
+    assert instance.state is DeploymentState.INSTALL_FAILED
+    assert instance.error_message == "Extracting the release package failed."
     assert not h.executor.ran("setup.sh")
 
 

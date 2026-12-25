@@ -53,8 +53,8 @@ export interface SseHandler {
   readonly onState?: (data: unknown) => void;
   /** Called once when the server sends `event: error`. Stream then closes. */
   readonly onError?: (err: ApiError) => void;
-  /** Called once when the server sends `event: done`. */
-  readonly onDone?: () => void;
+  /** Called once when the server sends `event: done`, with the frame's data. */
+  readonly onDone?: (data?: unknown) => void;
 }
 
 /** Options for `apiSSE`. */
@@ -356,7 +356,7 @@ export async function apiSSE(
         const event = parsed.event;
 
         if (event === "done") {
-          handler.onDone?.();
+          handler.onDone?.(data);
           terminated = true;
           break;
         }

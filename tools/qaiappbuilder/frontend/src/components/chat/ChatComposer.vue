@@ -90,7 +90,6 @@ import ModeFrameAppBuilder from "./toolbar-modes/ModeFrameAppBuilder.vue";
 import ModeFrameCoding from "./toolbar-modes/ModeFrameCoding.vue";
 import ModeFrameTranslate from "./toolbar-modes/ModeFrameTranslate.vue";
 import ModeFramePpt from "./toolbar-modes/ModeFramePpt.vue";
-import ModeFrameSsh from "./toolbar-modes/ModeFrameSsh.vue";
 import ModeFrameAiHubDevice from "./toolbar-modes/ModeFrameAiHubDevice.vue";
 import ComposerModeButtons from "./composer/ComposerModeButtons.vue";
 import ComposerExtensionMenu from "./composer/ComposerExtensionMenu.vue";
@@ -147,8 +146,6 @@ const {
 // submit, and pill composables can all reference them.
 const claudeCode = useClaudeCode();
 const openCode = useOpenCode();
-// SSH panel visibility (permanent button — not a toolbar mode)
-const showSshPanel = ref(false);
 
 
 const text = ref("");
@@ -2033,7 +2030,6 @@ const {
               :effective-mode="effectiveMode"
               @attach="openFilePicker"
               @pick-mode="setToolModeFromKey"
-              @ssh="showSshPanel = true"
             />
           </ComposerExtensionMenu>
 
@@ -2083,8 +2079,6 @@ const {
             @exit="exitMode"
           />
 
-          <!-- SSH panel: permanent, rendered outside the mode chain -->
-          <ModeFrameSsh :visible="showSshPanel" @close="showSshPanel = false" />
 
           <div class="rit-right">
             <button

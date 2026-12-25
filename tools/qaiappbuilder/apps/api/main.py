@@ -81,7 +81,6 @@ from interfaces.http.routes.events import build_router as build_events_router
 from interfaces.http.routes.events import build_ws_router as build_events_ws_router
 from interfaces.http.routes.gallery_submit import build_router as build_gallery_submit_router
 from interfaces.http.routes.search_engines import build_router as build_search_engines_router
-from interfaces.http.routes.remote_deploy import build_router as build_remote_deploy_router
 from interfaces.http.routes.qairt_switch import build_router as build_qairt_switch_router
 from interfaces.http.routes.builder_env import build_router as build_builder_env_router
 from interfaces.http.routes.extensions import build_router as build_extensions_router
@@ -350,7 +349,6 @@ def create_app(
     # edition-dual-form-design.md §7), and a comment is the easiest place for
     # one to survive a refactor unnoticed.
     app.include_router(build_gallery_submit_router(container=container))
-    app.include_router(build_remote_deploy_router(container=container))
     app.include_router(build_extensions_router(container=container))
     # User extensions' front-end files (/api/ext/<name>/_ui/...) + the /api/ext 404.
     app.include_router(build_extension_routes_router(container=container))

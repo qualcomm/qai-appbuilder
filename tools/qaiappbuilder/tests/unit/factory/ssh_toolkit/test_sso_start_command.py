@@ -30,7 +30,7 @@ from __future__ import annotations
 import pytest
 
 from qai.platform.config.ports import fallback_ports
-from qai.remote_deploy.domain.errors import RemoteHostValidationError
+from qai_ext_ssh_toolkit.errors import RemoteHostValidationError
 
 pytestmark = pytest.mark.unit
 
@@ -113,7 +113,7 @@ async def test_start_detaches_all_three_fds(harness, enable_sso: bool) -> None:
     assert "2>&1" in start
     # stdin must be closed before stdout is pointed at the log file, so the
     # redirect applies to the detached service rather than to `echo PID:$!`.
-    assert start.index("< /dev/null") < start.index("qai_modelbuilder")
+    assert start.index("< /dev/null") < start.index("qai_ssh_toolkit")
 
 
 # ---------------------------------------------------------------------------
