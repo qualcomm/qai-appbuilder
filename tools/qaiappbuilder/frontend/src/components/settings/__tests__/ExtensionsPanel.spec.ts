@@ -26,6 +26,12 @@ vi.mock("@/api/extensions", () => ({
 const toast = { success: vi.fn(), error: vi.fn() };
 vi.mock("@/composables/useToast", () => ({ useToast: () => toast }));
 
+const openStudioMock = vi.fn();
+vi.mock("@/composables/useExtensionStudio", () => ({
+  EXTENSION_STUDIO: "extension-studio",
+  useExtensionStudio: () => openStudioMock,
+}));
+
 import * as api from "@/api/extensions";
 import enExtensions from "@/locales/en/extensions";
 import zhCnExtensions from "@/locales/zh-CN/extensions";
@@ -303,4 +309,25 @@ describe("ExtensionsPanel groups", () => {
     expect(w.get('[data-testid="ext-group-user"]').text()).toContain("No user-added extensions yet.");
   });
 });
+describe("ExtensionsPanel studio link", () => {
+  it("offers the guide and, when the studio is loaded, a link that opens it", async () => {
+    m.listExtensions.mockResolvedValue({
+      directory: "d",
+      extensions: [ext({ name: "extension-studio", builtin: true })],
+    });
+    const w = mountPanel();
+    await flushPromises();
+    expect(w.find('[data-testid="ext-guide-link"]').exists()).toBe(true);
+    await w.get('[data-testid="ext-studio-link"]').trigger("click");
+    expect(openStudioMock).toHaveBeenCalledWith(enExtensions.studio.prefill);
+  });
+
+  it("hides the studio link when the studio is not loaded", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    expect(w.find('[data-testid="ext-guide-link"]').exists()).toBe(true);
+    expect(w.find('[data-testid="ext-studio-link"]').exists()).toBe(false);
+  });
+});
+
 

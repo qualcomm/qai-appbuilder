@@ -18,6 +18,7 @@ const extensions = {
   subtitle: "Extensions add new features to the app. Install, enable and manage them here.",
   guidePrefix: "Want to build your own? See the",
   guideLink: "Extension Development Guide",
+  guideOr: ", or use",
   guideSave: "Save to…",
   guideSaved: "Guide saved.",
   empty: {
