@@ -46,6 +46,8 @@ def test_template_passes_every_install_check(
     assert summary["warnings"] == []
     for source in summary["sources"]:
         assert "tpl" not in source["path"] + (source["text"] or "").lower()
+        # the templates' licence header must not end up in the user's extension
+        assert "Copyright" not in (source["text"] or "")
     assert not (tmp_path / "extensions" / "word-counter").exists()
 
 

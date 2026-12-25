@@ -23,6 +23,8 @@ _NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 _MAX_NAME = 40
 #: Files bigger than this are listed in the install window without their text.
 _MAX_SHOWN = 64 * 1024
+#: The licence header of the template files: it is ours, not the user's extension's.
+_HEADER = re.compile(r"\A(?:(?:#|//) .*\n)*?(?:#|//) SPDX-License-Identifier.*\n(?:#|//) -+\n\n?")
 _IGNORE = shutil.ignore_patterns("__pycache__", ".git")
 _SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
@@ -183,7 +185,7 @@ class Drafts:
                 continue
             target = folder / fill(path.relative_to(source).as_posix())
             target.parent.mkdir(parents=True, exist_ok=True)
-            content = fill(path.read_text(encoding="utf-8"))
+            content = fill(_HEADER.sub("", path.read_text(encoding="utf-8")))
             target.write_text(content, encoding="utf-8", newline="\n")
         return self._describe(folder)
 

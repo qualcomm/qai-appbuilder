@@ -1,3 +1,8 @@
+// ---------------------------------------------------------------------
+// Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: BSD-3-Clause
+// ---------------------------------------------------------------------
+
 // Extension Studio: the install window and the toolbar with example requests.
 const EN = {
   "ext.extension_studio.mode": "Extension Studio",
