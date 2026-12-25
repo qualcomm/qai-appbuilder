@@ -6,7 +6,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 let installState = "empty";
 const card = (id: string, host: string, port: number) => ({
   id, name: "", host, ssh_port: 22, username: "u", auth_method: "password", key_path: "",
-  remote_port: port, enable_sso: true, release_tag: "", install_dir: "~/qaiappbuilder",
+  remote_port: port, release_tag: "", install_dir: "~/qaiappbuilder",
   remember_password: true, has_password: false,
 });
 const instance = (id: string, host: string, port: number, state: string) =>
@@ -69,11 +69,21 @@ describe("ssh-toolkit panel", () => {
     await w.get('[data-testid="ssh-authRef"]').setValue("secret");
     await w.get('[data-testid="ssh-releaseTag"]').setValue("v3.2.0");
     await w.get('[data-testid="ssh-connect"]').trigger("click");
-    await w.get('[data-testid="ssh-save"]').trigger("click");
-    await w.get('[data-testid="ssh-install"]').trigger("click");
+    const install = () => w.get('[data-testid="ssh-install"]');
+    const save = async () => {
+      await w.get('[data-testid="ssh-save"]').trigger("click");
+      await flushPromises();
+    };
+    expect(install().attributes("disabled")).toBeDefined();
+    await save();
+    expect(install().attributes("disabled")).toBeUndefined();
+    await install().trigger("click");
     await flushPromises();
     expect(apiSSE.mock.calls[0]![0]).toBe("/api/ext/ssh-toolkit/install");
     expect((apiSSE.mock.calls[0]![2] as any).body).toMatchObject({ host: "10.0.0.1", auth_ref: "secret", release_tag: "v3.2.0", remote_port: 28688, remote_install_dir: "~/qaiappbuilder" });
+    // a run that worked folds its log away; it can be opened
+    expect(w.find('[data-testid="ssh-log"]').exists()).toBe(false);
+    await w.get('[data-testid="ssh-log-toggle"]').trigger("click");
     expect(w.get('[data-testid="ssh-log"]').text()).toContain("[upload] 50%");
     // the card is saved on the backend, which keeps the password (on by default)
     const saved = apiJson.mock.calls.filter((c) => c[0] === "PUT").at(-1)!;
@@ -82,14 +92,22 @@ describe("ssh-toolkit panel", () => {
     await w.get('[data-testid="ssh-remember"]').setValue(false);
     await flushPromises();
     expect(apiJson.mock.calls.filter((c) => c[0] === "PUT").at(-1)![2]).toMatchObject({ remember_password: false });
+    expect(w.text()).not.toContain("ext.ssh_toolkit.portHint"); // behind its icon
+    await w.get('[data-testid="ssh-port-help"]').trigger("click");
+    expect(w.text()).toContain("ext.ssh_toolkit.portHint");
+    await w.get('[data-testid="ssh-port-help"]').trigger("click");
     expect(w.find('[data-testid="ssh-port-busy"]').exists()).toBe(false);
     await w.get('[data-testid="ssh-remotePort"]').setValue("8989");
     expect(w.find('[data-testid="ssh-port-busy"]').exists()).toBe(true);
     await w.get('[data-testid="ssh-remotePort"]').setValue("28688");
+    expect(w.find('[data-testid="ssh-start"]').exists()).toBe(false); // edited, not saved
+    await save();
     await w.get('[data-testid="ssh-start"]').trigger("click");
     await flushPromises();
     expect(opened).toHaveBeenCalledWith("http://localhost:28688/chat", "_blank");
     expect(w.find('[data-testid="ssh-open-blocked"]').exists()).toBe(true);
+    await w.get('[data-testid="ssh-blocked-cancel"]').trigger("click");
+    expect(w.find('[data-testid="ssh-open-blocked"]').exists()).toBe(false);
 
     // a run that ended while the window was hidden is flagged on the toolbar button;
     // looking at it and closing clears the flag, the log stays
@@ -106,7 +124,10 @@ describe("ssh-toolkit panel", () => {
     expect(deploy.text()).not.toContain("✓");
     expect(deploy.attributes("style") ?? "").not.toContain("dashed");
     await w.setProps({ open: true });
+    await w.get('[data-testid="ssh-log-toggle"]').trigger("click");
     expect(w.get('[data-testid="ssh-log"]').text()).toContain("[upload] 50%");
+    await w.get('[data-testid="ssh-log-close"]').trigger("click");
+    expect(w.find('[data-testid="ssh-log-toggle"]').exists()).toBe(false);
 
     // a click elsewhere closes it; clicks inside and on the toolbar button do not
     const closes = () => w.emitted("close")?.length ?? 0;
@@ -153,6 +174,14 @@ describe("ssh-toolkit panel", () => {
     const Panel = visibleOverlays(null)[0]!.component as any;
     const w = mount(Panel, { props: { open: true, shell: "classic" } });
     await flushPromises();
+    // several servers start folded: name and state only
+    expect(w.findAll('[data-testid="ssh-status"]')).toHaveLength(0);
+    expect(w.findAll('[data-testid="ssh-host"]')).toHaveLength(0);
+    const summaries = w.findAll('[data-testid="ssh-summary"]').map((s) => s.text());
+    expect(summaries[0]).toContain("state_running :28688");
+    expect(summaries[1]).toContain("state_stopped");
+    for (const title of w.findAll('[data-testid="ssh-card-toggle"]')) await title.trigger("click");
+    expect(w.findAll('[data-testid="ssh-summary"]')).toHaveLength(0);
     const lines = () => w.findAll('[data-testid="ssh-status"]');
     const buttons = lines().map((line) => line.findAll("button").map((b) => b.attributes("data-testid")!.replace(/^ssh-(instance-)?/, "")));
     expect(buttons).toEqual([
@@ -163,7 +192,29 @@ describe("ssh-toolkit panel", () => {
       [],
     ]);
     expect(lines()[0]!.text()).toContain(":28688");
+
+    // refreshing shows that it is looking, also when nothing turns out to have changed
+    await lines()[0]!.get('[data-testid="ssh-instance-refresh"]').trigger("click");
+    await flushPromises();
+    expect(lines()[0]!.text()).toContain("state_check");
+    expect(lines()[0]!.findAll("button")).toHaveLength(0);
+    await new Promise((done) => setTimeout(done, 600));
+    await flushPromises();
+    expect(lines()[0]!.text()).toContain("state_running");
     expect(w.findAll('[data-testid="ssh-install"]')).toHaveLength(3); // never two on a card
+
+    // only a server with nothing installed is told what the install icon is for
+    expect(w.findAll('[data-testid="ssh-install-hint"]')).toHaveLength(0);
+    const kept = listed;
+    listed = [...kept.slice(0, 2), instance("new", "d", 28688, "not_installed"), ...kept.slice(3)];
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
+    expect(w.findAll('[data-testid="ssh-install-hint"]')).toHaveLength(1);
+    listed = kept;
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
 
     // the card's login goes with the request
     const all = listed;
@@ -201,7 +252,7 @@ describe("ssh-toolkit panel", () => {
     await w.get('[data-testid="ssh-remove-stop"]').trigger("click");
     await flushPromises();
     expect(called("DELETE", "/instances/run")).toHaveLength(1);
-    expect(called("POST", "/instances/run/refresh")).toHaveLength(1);
+    expect(called("POST", "/instances/run/refresh")).toHaveLength(2); // the button, then the stop
     expect(called("DELETE", "/servers/run")).toHaveLength(0); // deleting is a second click
     expect(w.text()).toContain("PID 9 :28688");
 
@@ -212,5 +263,49 @@ describe("ssh-toolkit panel", () => {
     expect(called("DELETE", "/servers/run")).toHaveLength(1);
     expect(remove()).toHaveLength(4);
     confirm.mockRestore();
+  });
+
+  it("does not let a server that was refused as a duplicate be installed", async () => {
+    records = [];
+    listed = [];
+    const Panel = visibleOverlays(null)[0]!.component as any;
+    const w = mount(Panel, { props: { open: true, shell: "classic" } });
+    await flushPromises();
+    await w.get('[data-testid="ssh-host"]').setValue("board");
+    await w.get('[data-testid="ssh-username"]').setValue("u");
+    apiJson.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("board is already added as 'bench'."), { code: "remote_deploy.server_exists" });
+    });
+    const before = apiSSE.mock.calls.length;
+    await w.get('[data-testid="ssh-save"]').trigger("click");
+    await flushPromises();
+    expect(w.get('[data-testid="ssh-save-error"]').text()).toContain("(bench)");
+    const install = w.get('[data-testid="ssh-install"]');
+    expect(install.attributes("disabled")).toBeDefined();
+    await install.trigger("click");
+    await flushPromises();
+    expect(apiSSE.mock.calls.length).toBe(before);
+    expect(w.find('[data-testid="ssh-found"]').exists()).toBe(false);
+    expect(called("POST", "/connect").filter((c) => (c[2] as any).host === "board")).toHaveLength(0);
+  });
+
+  it("saves a server that cannot be reached, and says so", async () => {
+    records = [];
+    listed = [];
+    const Panel = visibleOverlays(null)[0]!.component as any;
+    const w = mount(Panel, { props: { open: true, shell: "classic" } });
+    await flushPromises();
+    await w.get('[data-testid="ssh-host"]').setValue("off");
+    await w.get('[data-testid="ssh-username"]').setValue("u");
+    const usual = apiJson.getMockImplementation()!;
+    apiJson.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (path.endsWith("/connect")) throw new Error("timed out");
+      return usual(m, path, body);
+    });
+    await w.get('[data-testid="ssh-save"]').trigger("click");
+    await flushPromises();
+    apiJson.mockImplementation(usual);
+    expect(w.text()).toContain("ext.ssh_toolkit.savedOfflinetimed out");
+    expect(w.get('[data-testid="ssh-install"]').attributes("disabled")).toBeUndefined();
   });
 });

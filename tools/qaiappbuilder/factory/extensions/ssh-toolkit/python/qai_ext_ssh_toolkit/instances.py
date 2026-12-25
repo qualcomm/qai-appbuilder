@@ -23,7 +23,7 @@ class DeploymentState(str, Enum):
     ``INSTALLED`` is a resting state: the bundle is unpacked and ``setup.sh``
     succeeded, but nothing is listening yet. It exists so install and start can
     be triggered separately — installing is slow and idempotent, starting is
-    quick and needs the operator to have picked a port / SSO mode.
+    quick and needs the operator to have picked a port.
     """
 
     CONNECTING = "connecting"
@@ -61,7 +61,6 @@ class RemoteInstance:
     tunnel_state: str = "stopped"
     # what install / start were asked for, so "open tunnel" can restart the service
     install_dir: str = "~/qaiappbuilder"
-    enable_sso: bool = True
     # the server card it belongs to
     server_id: str = ""
     # log lines captured during install/start (bounded buffer)

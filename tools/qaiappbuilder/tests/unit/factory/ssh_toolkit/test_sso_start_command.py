@@ -73,25 +73,12 @@ async def test_env_prefix_precedes_bash_not_setsid(harness) -> None:
     assert start.index("env -u DISPLAY") < start.index("bash start.sh")
 
 
-async def test_sso_disabled_injects_nothing(harness) -> None:
-    h = harness()
-
-    await h.drain(enable_sso=False)
-
-    start = h.executor.command_matching("setsid nohup")
-    assert "QAI_AUTH__ENABLED" not in start
-    assert "QAI_AUTH__SESSION_COOKIE_NAME" not in start
-    assert "env -u DISPLAY" not in start
-    assert "bash start.sh --port" in start
-
-
 # ---------------------------------------------------------------------------
 # Detachment from the SSH channel
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("enable_sso", [True, False])
-async def test_start_detaches_all_three_fds(harness, enable_sso: bool) -> None:
+async def test_start_detaches_all_three_fds(harness) -> None:
     """The detached service must not inherit the SSH channel's stdin.
 
     If it does, sshd keeps the session open because a live fd remains, so the
@@ -106,7 +93,7 @@ async def test_start_detaches_all_three_fds(harness, enable_sso: bool) -> None:
     """
     h = harness()
 
-    await h.drain(enable_sso=enable_sso)
+    await h.drain()
 
     start = h.executor.command_matching("setsid nohup")
     assert "< /dev/null" in start
@@ -131,7 +118,7 @@ async def test_okta_registered_ports_are_accepted(harness, port: int) -> None:
     assert instance.port == port
 
 
-async def test_unregistered_port_rejected_when_sso_on(harness) -> None:
+async def test_unregistered_port_is_rejected(harness) -> None:
     """An unregistered port would fail at Okta with a redirect_uri mismatch."""
     h = harness()
 
@@ -143,16 +130,6 @@ async def test_unregistered_port_rejected_when_sso_on(harness) -> None:
     assert "redirect_uri" in message
     # Nothing should have been attempted on the remote host.
     assert h.executor.commands == []
-
-
-async def test_unregistered_port_allowed_when_sso_off(harness) -> None:
-    """Without the login gate any port is fine — no redirect_uri is derived."""
-    h = harness()
-
-    await h.drain(remote_port=9999, enable_sso=False)
-
-    instance = await h.instance()
-    assert instance.port == 9999
 
 
 async def test_default_port_is_okta_registered(harness) -> None:

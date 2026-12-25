@@ -33,7 +33,6 @@ class ServerRecord:
     auth_method: str = "password"
     key_path: str = ""
     remote_port: int = 28688
-    enable_sso: bool = True
     release_tag: str = ""
     install_dir: str = "~/qaiappbuilder"
     remember_password: bool = True

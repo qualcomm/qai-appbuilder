@@ -96,6 +96,23 @@ def parse_processes(out: str) -> list[Process]:
     return found
 
 
+def sockets_command(port: int) -> str:
+    """Every TCP socket whose local end is ``port``, whatever its state."""
+    return f"ss -Htan 'sport = :{port}' 2>/dev/null; true"
+
+
+def wait_port_command(port: int) -> str:
+    """Wait for connections left over from a stopped service (TIME_WAIT lasts 60 s).
+
+    The service's own start-up check refuses the port while any of them remain.
+    """
+    return (
+        "for _i in $(seq 1 75); do "
+        f"[ -z \"$(ss -Htan 'sport = :{port}' 2>/dev/null)\" ] && echo FREE && break; "
+        "sleep 1; done"
+    )
+
+
 def stop_command(port: int) -> str:
     """Stop every AppBuilder on the host; prints DEAD, or what is left and STILL_ALIVE."""
     return (

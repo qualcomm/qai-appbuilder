@@ -112,7 +112,6 @@ class ServerRequest(BaseModel):
     auth_method: str = Field(default="password", pattern="^(password|private_key)$")
     key_path: str = ""
     remote_port: int = Field(default=28688, ge=1, le=65535)
-    enable_sso: bool = True
     release_tag: str = ""
     install_dir: str = Field(default="~/qaiappbuilder", max_length=512)
     remember_password: bool = True
@@ -127,7 +126,6 @@ class DeployRequest(InstallationRequest):
     # An Okta-registered loopback port other than the local app's own 8989, so
     # the tunnel can use the same number here as on the remote host.
     remote_port: int = Field(default=28688, ge=1, le=65535)
-    enable_sso: bool = True
     release_tag: str = Field(default="", pattern=r"^(v3\.[0-9]+\.[0-9]+)?$")
     reinstall: str = Field(default="", pattern="^(|keep_data|clean)$")
 
@@ -266,7 +264,6 @@ def build_router(services: Services) -> APIRouter:
             port=record.remote_port,
             username=record.username,
             install_dir=record.install_dir,
-            enable_sso=record.enable_sso,
             state=DeploymentState.UNKNOWN,
         )
 
@@ -294,7 +291,6 @@ def build_router(services: Services) -> APIRouter:
             port=req.remote_port,
             username=req.username,
             install_dir=req.remote_install_dir,
-            enable_sso=req.enable_sso,
             state=DeploymentState.UNKNOWN,
         )
         await adopt(instance, found)
@@ -372,6 +368,9 @@ def build_router(services: Services) -> APIRouter:
     ) -> dict[str, Any]:
         record = ServerRecord(id=server_id, **req.model_dump(exclude={"password"}))
         record.address = await asyncio.to_thread(resolve_address, record.host)
+        for saved in servers.list_all():
+            if not saved.address:  # saved by an older version, or did not resolve then
+                saved.address = await asyncio.to_thread(resolve_address, saved.host)
         other = servers.duplicate_of(record)
         if other is not None:
             raise RemoteServerExistsError(record.host, other.name or other.host)
@@ -559,7 +558,6 @@ def build_router(services: Services) -> APIRouter:
                     auth_ref=remote.auth_ref,
                     key_path=remote.key_path,
                     remote_port=instance.port,
-                    enable_sso=instance.enable_sso,
                     remote_install_dir=instance.install_dir,
                 ):
                     pass

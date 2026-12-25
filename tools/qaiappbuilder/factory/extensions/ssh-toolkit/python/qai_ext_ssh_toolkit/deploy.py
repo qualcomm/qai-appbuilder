@@ -17,7 +17,7 @@ Install and start are separate because they have different costs and different
 failure modes: installing downloads the release bundle and builds a venv (slow —
 minutes, dominated by pip on an aarch64 board — but idempotent and independent of
 the port), while starting is quick and depends on choices the operator makes per
-run (port, SSO). Bundling them meant a failed start forced a re-download, and a
+run (port). Bundling them meant a failed start forced a re-download, and a
 successful install could not be inspected before the service came up.
 """
 from __future__ import annotations
@@ -38,10 +38,13 @@ from .errors import (
 )
 from .install_dir import (
     REINSTALL_MODES,
+    find_command,
     install_script,
     parse_probe,
     probe_command,
+    sockets_command,
     stop_command,
+    wait_port_command,
 )
 from .instances import DeploymentState, InstanceRepository, RemoteInstance
 from .releases import ReleaseSource
@@ -145,7 +148,6 @@ class InstallRemoteUseCase:
         auth_ref: str,
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
-        enable_sso: bool = True,
         release_tag: str = "",
         remote_install_dir: str = _DEFAULT_INSTALL_DIR,
         reinstall: str = "",
@@ -154,7 +156,7 @@ class InstallRemoteUseCase:
         _validate_host_params(host, ssh_port, username)
         # Validated here too, even though only start uses the port: failing
         # before a 45 MB download beats failing after it.
-        _validate_remote_port(remote_port, enable_sso=enable_sso)
+        _validate_remote_port(remote_port)
         install_dir = _validate_install_dir(remote_install_dir)
         remote = _build_remote_host(
             host, ssh_port, username, auth_method, auth_ref, key_path
@@ -173,7 +175,6 @@ class InstallRemoteUseCase:
         instance.state = DeploymentState.CONNECTING
         instance.error_message = ""
         instance.install_dir = install_dir
-        instance.enable_sso = enable_sso
         await self.repository.save(instance)
 
         try:
@@ -300,14 +301,13 @@ class StartRemoteUseCase:
         auth_ref: str,
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
-        enable_sso: bool = True,
         release_tag: str = "",  # install-only; start shares its kwargs
         remote_install_dir: str = _DEFAULT_INSTALL_DIR,
         reinstall: str = "",
     ):
         """Async generator — yields log lines during start."""
         _validate_host_params(host, ssh_port, username)
-        _validate_remote_port(remote_port, enable_sso=enable_sso)
+        _validate_remote_port(remote_port)
         install_dir = _validate_install_dir(remote_install_dir)
         remote = _build_remote_host(
             host, ssh_port, username, auth_method, auth_ref, key_path
@@ -325,7 +325,6 @@ class StartRemoteUseCase:
         instance.username = username
         instance.error_message = ""
         instance.install_dir = install_dir
-        instance.enable_sso = enable_sso
         await self.repository.save(instance)
 
         # --- Step 1: is something already on the port? ---
@@ -363,6 +362,16 @@ class StartRemoteUseCase:
         # --- Step 2: start service ---
         instance.state = DeploymentState.STARTING
         await self.repository.save(instance)
+        _code, leftover, _err = await self.executor.run_command(
+            remote, sockets_command(remote_port), timeout=15
+        )
+        if leftover.strip():
+            yield f"[start] Waiting for old connections on port {remote_port} to close (up to 75 s) …"
+            _code, waited, _err = await self.executor.run_command(
+                remote, wait_port_command(remote_port), timeout=100
+            )
+            if "FREE" not in waited:
+                yield f"[start] Port {remote_port} still has connections; starting anyway."
         yield f"[start] Starting QAI Appbuilder on port {remote_port} …"
 
         # setsid + nohup: fully detach from the SSH session so the process
@@ -370,10 +379,10 @@ class StartRemoteUseCase:
         # some Linux distros where SIGHUP is still delivered on session exit).
         # Wrapped in bash -c to avoid /bin/sh redirect ambiguity.
         #
-        # The env prefix supplies the three things the loopback OIDC flow needs
-        # on a board, none of which hold by default there:
-        #   * QAI_AUTH__ENABLED — ``_default_auth_enabled()`` returns False on
-        #     headless Linux (no DISPLAY), i.e. exactly our target.
+        # Signing in is always required. The env prefix supplies what the loopback
+        # OIDC flow needs on a board:
+        #   * QAI_AUTH__ENABLED — the gate defaults off on headless Linux (no
+        #     DISPLAY); said here so it does not depend on the release's files.
         #   * DISPLAY / WAYLAND_DISPLAY unset — otherwise ``start.sh`` spawns a
         #     browser ON THE BOARD that nobody is looking at.
         #   * QAI_AUTH__SESSION_COOKIE_NAME — cookies are scoped by host and
@@ -382,13 +391,11 @@ class StartRemoteUseCase:
         #     instance's cookie and log the operator out of it, and vice versa.
         # The CSRF cookie name is deliberately NOT changed: the SPA hardcodes it
         # (frontend/src/api/csrf.ts) and double-submit tolerates a shared token.
-        env_prefix = ""
-        if enable_sso:
-            env_prefix = (
-                "env -u DISPLAY -u WAYLAND_DISPLAY "
-                "QAI_AUTH__ENABLED=true "
-                f"QAI_AUTH__SESSION_COOKIE_NAME=qai_session_{remote_port} "
-            )
+        env_prefix = (
+            "env -u DISPLAY -u WAYLAND_DISPLAY "
+            "QAI_AUTH__ENABLED=true "
+            f"QAI_AUTH__SESSION_COOKIE_NAME=qai_session_{remote_port} "
+        )
         # ``< /dev/null`` and the log redirect keep the detached service off the
         # SSH channel's fds. That is required but not enough on its own — see the
         # session-teardown note below.
@@ -467,10 +474,10 @@ class StartRemoteUseCase:
                 f"if [ -f /tmp/qai_ssh_toolkit_{remote_port}.log ]; then "
                 f"  tail -80 /tmp/qai_ssh_toolkit_{remote_port}.log; "
                 f"else echo '(no service log file)'; fi; "
-                f"echo '--- process ---'; ps -ef | grep '[s]tart.sh\\|[q]ai' || true; "
-                f"echo '--- listening socket ---'; "
-                f"(ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || true) | "
-                f"grep ':{remote_port}' || true"
+                f"echo '--- sockets on port {remote_port} ---'; "
+                f"{sockets_command(remote_port)}; "
+                f"echo '--- AppBuilder processes ---'\n"
+                + find_command()
             )
             diag_code, diag_out, diag_err = await self.executor.run_command(
                 remote, diag_cmd, timeout=20,
@@ -558,7 +565,6 @@ class DeployRemoteUseCase:
         auth_ref: str,
         key_path: str = "",
         remote_port: int = _DEFAULT_REMOTE_PORT,
-        enable_sso: bool = True,
         release_tag: str = "",
         remote_install_dir: str = _DEFAULT_INSTALL_DIR,
         reinstall: str = "",
@@ -573,7 +579,6 @@ class DeployRemoteUseCase:
             auth_ref=auth_ref,
             key_path=key_path,
             remote_port=remote_port,
-            enable_sso=enable_sso,
             release_tag=release_tag,
             remote_install_dir=remote_install_dir,
             reinstall=reinstall,
@@ -739,27 +744,23 @@ def _validate_install_dir(path: str) -> str:
     return text
 
 
-def _validate_remote_port(remote_port: int, *, enable_sso: bool) -> None:
+def _validate_remote_port(remote_port: int) -> None:
     """Reject application ports Okta will not accept as a redirect_uri.
 
     ``interfaces/http/routes/auth.py`` derives the OIDC ``redirect_uri`` from
     the port the service actually bound (``http://localhost:<port>/callback``)
     and Okta strict-matches the whole URI. A port outside
-    ``factory/config/ports.json`` ``fallbacks`` therefore makes SSO login
+    ``factory/config/ports.json`` ``fallbacks`` therefore makes login
     impossible — the operator would get a redirect_uri-mismatch error from
     Okta with nothing in our logs to explain it.
-
-    Only enforced when SSO is requested: an ungated instance can bind anything.
     """
-    if not enable_sso:
-        return
     allowed = fallback_ports()
     if remote_port not in allowed:
         raise RemoteHostValidationError(
-            f"remote_port must be one of {sorted(allowed)} when SSO is enabled "
+            f"remote_port must be one of {sorted(allowed)} "
             f"(got {remote_port}). Okta only accepts redirect_uris on its "
             f"registered loopback ports, so login would fail with a "
-            f"redirect_uri mismatch. Disable SSO to use an arbitrary port.",
+            f"redirect_uri mismatch.",
             {"remote_port": remote_port, "allowed": sorted(allowed)},
         )
 

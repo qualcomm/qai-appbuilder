@@ -335,18 +335,22 @@ def test_a_machine_is_added_only_once(tmp_path: Path, monkeypatch) -> None:
 
     addresses = {"board": "10.0.0.5", "10.0.0.5": "10.0.0.5", "other": "10.0.0.6", "gone": ""}
     monkeypatch.setattr(routes, "resolve_address", lambda host: addresses[host.lower()])
+    # a card saved before addresses were recorded
+    (tmp_path / "servers.json").write_text('[{"id": "old", "host": "10.0.0.7"}]', encoding="utf-8")
+    addresses.update({"10.0.0.7": "10.0.0.7", "old-name": "10.0.0.7"})
     client = _client(tmp_path, FakeHost())
 
     def put(server_id: str, host: str):
         return client.put(f"/servers/{server_id}", json={"host": host, "username": "u"})
 
+    assert put("f", "old-name").status_code != 200
     assert put("a", "10.0.0.5").status_code == 200
     assert put("a", "10.0.0.5").status_code == 200  # saving itself again
     assert put("b", "board").status_code != 200  # the same address under its name
     assert put("c", "other").status_code == 200
     assert put("d", "gone").status_code == 200
     assert put("e", "GONE").status_code != 200  # unresolvable: compared as typed
-    assert sorted(s["id"] for s in client.get("/servers").json()["servers"]) == ["a", "c", "d"]
+    assert sorted(s["id"] for s in client.get("/servers").json()["servers"]) == ["a", "c", "d", "old"]
 
 
 def test_processes_are_read_from_the_find_script_output() -> None:

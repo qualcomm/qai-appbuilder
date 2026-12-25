@@ -330,3 +330,34 @@ async def test_stop_reports_failure_when_process_survives_kill(
     assert instance.state is DeploymentState.RUNNING
     assert instance.remote_pid == 4242
     assert "Could not confirm" in instance.error_message
+
+
+@pytest.mark.parametrize("leftover", ["TIME-WAIT 0 0 10.0.0.1:28688 10.0.0.2:5000", ""])
+async def test_start_waits_for_connections_of_a_stopped_service(repository, leftover) -> None:
+    commands: list[str] = []
+
+    class Executor:
+        async def run_command(self, remote, command, *, timeout=0):
+            commands.append(command)
+            if "seq 1 75" in command:
+                return 0, "FREE", ""
+            if command.startswith("ss -Htan"):
+                return 0, leftover, ""
+            if "echo READY" in command:
+                return 0, "READY", ""
+            return 0, "", ""
+
+    lines = [
+        line
+        async for line in StartRemoteUseCase(executor=Executor(), repository=repository).stream(
+            instance_id="i-w", host="h", ssh_port=22, username="u", auth_method="password",
+            auth_ref="pw", key_path="", remote_port=28688,
+            remote_install_dir="~/qaiappbuilder",
+        )
+    ]
+
+    waited = [i for i, c in enumerate(commands) if "seq 1 75" in c]
+    assert bool(waited) is bool(leftover)
+    if waited:
+        assert waited[0] < next(i for i, c in enumerate(commands) if "setsid" in c)
+    assert any(line.startswith("[done]") for line in lines)
