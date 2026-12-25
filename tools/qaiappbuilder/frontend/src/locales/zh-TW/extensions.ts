@@ -9,6 +9,11 @@
 const extensions = {
   builtin: "內建",
   builtinHint: "隨應用程式提供：可以停用，無法解除安裝。",
+  group_builtin: "內建",
+  group_user: "使用者新增",
+  groupCount: "共 {total} 個，已啟用 {active} 個",
+  groupEmpty_builtin: "沒有內建擴充。",
+  groupEmpty_user: "尚未新增任何擴充。",
   title: "擴充",
   subtitle: "擴充用來為應用程式增加新功能。你可以在這裡安裝、啟用與管理擴充。",
   guidePrefix: "想自己開發擴充？請參考",

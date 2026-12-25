@@ -9,6 +9,11 @@
 const extensions = {
   builtin: "内置",
   builtinHint: "随应用提供：可以停用，不能卸载。",
+  group_builtin: "内置",
+  group_user: "用户添加",
+  groupCount: "共 {total} 个，已启用 {active} 个",
+  groupEmpty_builtin: "没有内置扩展。",
+  groupEmpty_user: "还没有用户添加的扩展。",
   title: "扩展",
   subtitle: "扩展用来为应用增加新功能。你可以在这里安装、启用和管理扩展。",
   guidePrefix: "想自己开发扩展？请参考",

@@ -9,6 +9,11 @@
 const extensions = {
   builtin: "Built-in",
   builtinHint: "Ships with the app: you can disable it, not uninstall it.",
+  group_builtin: "Built-in",
+  group_user: "User-added",
+  groupCount: "{total} total, {active} active",
+  groupEmpty_builtin: "No built-in extensions.",
+  groupEmpty_user: "No user-added extensions yet.",
   title: "Extensions",
   subtitle: "Extensions add new features to the app. Install, enable and manage them here.",
   guidePrefix: "Want to build your own? See the",

@@ -310,6 +310,21 @@ const groupLabel = (g: string | null): string =>
 
 const empty = computed(() => !loading.value && extensions.value.length === 0);
 
+// Two groups: built-in (ships with the app) and user-added. "Active" = loaded (switched on).
+type GroupKey = "builtin" | "user";
+const groups = computed(() =>
+  (["builtin", "user"] as const).map((key: GroupKey) => {
+    const items = extensions.value.filter((e) => (key === "builtin") === !!e.builtin);
+    return { key, items, active: items.filter((e) => e.state === "loaded").length };
+  }),
+);
+const collapsedGroups = ref<Set<GroupKey>>(new Set());
+function toggleGroup(key: GroupKey): void {
+  const next = new Set(collapsedGroups.value);
+  if (!next.delete(key)) next.add(key);
+  collapsedGroups.value = next;
+}
+
 onMounted(refresh);
 </script>
 
@@ -433,172 +448,209 @@ onMounted(refresh);
       </button>
     </div>
 
-    <ul
+    <div
       v-else
-      class="ext-list"
+      class="ext-groups"
     >
-      <li
-        v-for="ext in extensions"
-        :key="ext.name"
-        class="ext-card"
-        :class="{ 'ext-card--off': ext.state === 'disabled' }"
-        :data-testid="`ext-card-${ext.name}`"
+      <section
+        v-for="g in groups"
+        :key="g.key"
+        class="ext-group"
+        :data-testid="`ext-group-${g.key}`"
       >
-        <div class="ext-card__main">
-          <span
-            class="ext-dot"
-            :class="stateClass(ext)"
-          />
-          <div class="ext-card__info">
-            <div class="ext-card__name-row">
-              <span class="ext-card__name">{{ ext.name }}</span>
+        <button
+          type="button"
+          class="ext-group__head"
+          :aria-expanded="!collapsedGroups.has(g.key)"
+          :data-testid="`ext-group-toggle-${g.key}`"
+          @click="toggleGroup(g.key)"
+        >
+          <span class="ext-group__arrow">{{ collapsedGroups.has(g.key) ? "▸" : "▾" }}</span>
+          <span class="ext-group__title">{{ t(`extensions.group_${g.key}`) }}</span>
+          <span class="ext-group__count">{{ t("extensions.groupCount", { total: g.items.length, active: g.active }) }}</span>
+        </button>
+        <p
+          v-if="!collapsedGroups.has(g.key) && g.items.length === 0"
+          class="ext-panel__muted"
+        >
+          {{ t(`extensions.groupEmpty_${g.key}`) }}
+        </p>
+        <ul
+          v-if="!collapsedGroups.has(g.key) && g.items.length > 0"
+          class="ext-list"
+        >
+          <li
+            v-for="ext in g.items"
+            :key="ext.name"
+            class="ext-card"
+            :class="{ 'ext-card--off': ext.state === 'disabled' }"
+            :data-testid="`ext-card-${ext.name}`"
+          >
+            <div class="ext-card__main">
               <span
-                v-if="ext.version"
-                class="ext-badge"
-              >v{{ ext.version }}</span>
-              <span
-                v-if="ext.builtin"
-                class="ext-badge ext-badge--builtin"
-                :data-testid="`ext-builtin-${ext.name}`"
-                :title="t('extensions.builtinHint')"
-              >{{ t("extensions.builtin") }}</span>
-              <span
-                class="ext-badge"
-                :class="`ext-badge--${ext.state}`"
-              >{{ stateLabel(ext) }}</span>
-            </div>
-            <div class="ext-card__summary">
-              <span v-if="ext.tools.length">{{ t("extensions.count.tools", { n: ext.tools.length }) }}</span>
-              <span v-if="ext.skills.length">{{ t("extensions.count.skills", { n: ext.skills.length }) }}</span>
-              <span v-if="ext.mcp_servers.length">{{ t("extensions.count.mcp", { n: ext.mcp_servers.length }) }}</span>
-              <span v-if="Object.keys(ext.prompts).length">{{ t("extensions.count.prompts") }}</span>
-            </div>
-            <p
-              v-if="ext.error"
-              class="ext-card__error"
-            >
-              {{ ext.error }}
-            </p>
-            <div
-              v-if="expanded.has(ext.name)"
-              class="ext-card__details"
-            >
-              <div v-if="ext.tools.length">
-                <b>{{ t("extensions.detail.tools") }}</b> {{ ext.tools.join(", ") }}
-              </div>
-              <div v-if="ext.skills.length">
-                <b>{{ t("extensions.detail.skills") }}</b> {{ ext.skills.join(", ") }}
-              </div>
-              <div v-if="ext.mcp_servers.length">
-                <b>{{ t("extensions.detail.mcp") }}</b> {{ ext.mcp_servers.join(", ") }}
-              </div>
-              <ul
-                v-if="ext.warnings.length"
-                class="ext-card__warnings"
-              >
-                <li
-                  v-for="(w, i) in ext.warnings"
-                  :key="i"
+                class="ext-dot"
+                :class="stateClass(ext)"
+              />
+              <div class="ext-card__info">
+                <div class="ext-card__name-row">
+                  <span class="ext-card__name">{{ ext.name }}</span>
+                  <span
+                    v-if="ext.version"
+                    class="ext-badge"
+                  >v{{ ext.version }}</span>
+                  <span
+                    v-if="ext.builtin"
+                    class="ext-badge ext-badge--builtin"
+                    :data-testid="`ext-builtin-${ext.name}`"
+                    :title="t('extensions.builtinHint')"
+                  >{{ t("extensions.builtin") }}</span>
+                  <span
+                    class="ext-badge"
+                    :class="`ext-badge--${ext.state}`"
+                  >{{ stateLabel(ext) }}</span>
+                </div>
+                <div class="ext-card__summary">
+                  <span v-if="ext.tools.length">{{ t("extensions.count.tools", { n: ext.tools.length }) }}</span>
+                  <span v-if="ext.skills.length">{{ t("extensions.count.skills", { n: ext.skills.length }) }}</span>
+                  <span v-if="ext.mcp_servers.length">{{ t("extensions.count.mcp", { n: ext.mcp_servers.length }) }}</span>
+                  <span v-if="Object.keys(ext.prompts).length">{{ t("extensions.count.prompts") }}</span>
+                </div>
+                <p
+                  v-if="ext.error"
+                  class="ext-card__error"
                 >
-                  {{ w }}
-                </li>
-              </ul>
+                  {{ ext.error }}
+                </p>
+                <div
+                  v-if="expanded.has(ext.name)"
+                  class="ext-card__details"
+                >
+                  <div v-if="ext.tools.length">
+                    <b>{{ t("extensions.detail.tools") }}</b> {{ ext.tools.join(", ") }}
+                  </div>
+                  <div v-if="ext.skills.length">
+                    <b>{{ t("extensions.detail.skills") }}</b> {{ ext.skills.join(", ") }}
+                  </div>
+                  <div v-if="ext.mcp_servers.length">
+                    <b>{{ t("extensions.detail.mcp") }}</b> {{ ext.mcp_servers.join(", ") }}
+                  </div>
+                  <ul
+                    v-if="ext.warnings.length"
+                    class="ext-card__warnings"
+                  >
+                    <li
+                      v-for="(w, i) in ext.warnings"
+                      :key="i"
+                    >
+                      {{ w }}
+                    </li>
+                  </ul>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-        <div class="ext-card__actions">
-          <label
-            class="ext-card__sandbox"
-            :title="t('extensions.sandbox.hint')"
-          >
-            <input
-              type="checkbox"
-              :checked="!!ext.sandbox"
-              :disabled="!!busy"
-              :data-testid="`ext-sandbox-${ext.name}`"
-              @change="onSandbox(ext)"
-            />
-            {{ t("extensions.sandbox.label") }}
-          </label>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            @click="toggleDetails(ext.name)"
-          >
-            {{ expanded.has(ext.name) ? t("extensions.action.less") : t("extensions.action.details") }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            :disabled="!!busy"
-            :data-testid="`ext-settings-${ext.name}`"
-            @click="openSettings(ext)"
-          >
-            {{ t("extensions.action.settings") }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            :disabled="!!busy"
-            :data-testid="`ext-toggle-${ext.name}`"
-            @click="onToggle(ext)"
-          >
-            {{ ext.state === "disabled" ? t("extensions.action.enable") : t("extensions.action.disable") }}
-          </button>
-          <button
-            v-if="ext.missing_python?.length"
-            type="button"
-            class="btn btn-ghost btn-sm"
-            :disabled="!!busy"
-            :title="ext.missing_python.join(', ')"
-            :data-testid="`ext-install-deps-${ext.name}`"
-            @click="onInstallDeps(ext)"
-          >
-            {{ busy === ext.name ? t("extensions.action.working") : t("extensions.action.installDeps") }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            :disabled="!!busy || ext.state === 'disabled'"
-            @click="onReload(ext)"
-          >
-            {{ busy === ext.name ? t("extensions.action.working") : t("extensions.action.reload") }}
-          </button>
-          <template v-if="!ext.builtin && studioReady">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              :data-testid="`ext-ai-edit-${ext.name}`"
-              @click="openStudio(t('extensions.studio.editPrefill', { name: ext.name }))"
-            >
-              {{ t("extensions.studio.edit") }}
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              @click="openStudio(t('extensions.studio.restorePrefill', { name: ext.name }))"
-            >
-              {{ t("extensions.studio.restore") }}
-            </button>
-            <a
-              class="btn btn-ghost btn-sm"
-              :href="`/api/ext/extension-studio/export/${encodeURIComponent(ext.name)}`"
-              :download="`${ext.name}.zip`"
-            >{{ t("extensions.studio.export") }}</a>
-          </template>
-          <button
-            v-if="!ext.builtin"
-            type="button"
-            class="btn btn-ghost btn-sm ext-danger"
-            :disabled="!!busy"
-            :data-testid="`ext-remove-${ext.name}`"
-            @click="askUninstall(ext)"
-          >
-            {{ t("extensions.action.uninstall") }}
-          </button>
-        </div>
-      </li>
-    </ul>
+            <div class="ext-card__actions">
+              <!-- Row 1: same controls as a built-in extension. -->
+              <div class="ext-card__row">
+                <label
+                  class="ext-card__sandbox"
+                  :title="t('extensions.sandbox.hint')"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="!!ext.sandbox"
+                    :disabled="!!busy"
+                    :data-testid="`ext-sandbox-${ext.name}`"
+                    @change="onSandbox(ext)"
+                  />
+                  {{ t("extensions.sandbox.label") }}
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  @click="toggleDetails(ext.name)"
+                >
+                  {{ expanded.has(ext.name) ? t("extensions.action.less") : t("extensions.action.details") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  :disabled="!!busy"
+                  :data-testid="`ext-settings-${ext.name}`"
+                  @click="openSettings(ext)"
+                >
+                  {{ t("extensions.action.settings") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  :disabled="!!busy"
+                  :data-testid="`ext-toggle-${ext.name}`"
+                  @click="onToggle(ext)"
+                >
+                  {{ ext.state === "disabled" ? t("extensions.action.enable") : t("extensions.action.disable") }}
+                </button>
+                <button
+                  v-if="ext.missing_python?.length"
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  :disabled="!!busy"
+                  :title="ext.missing_python.join(', ')"
+                  :data-testid="`ext-install-deps-${ext.name}`"
+                  @click="onInstallDeps(ext)"
+                >
+                  {{ busy === ext.name ? t("extensions.action.working") : t("extensions.action.installDeps") }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  :disabled="!!busy || ext.state === 'disabled'"
+                  @click="onReload(ext)"
+                >
+                  {{ busy === ext.name ? t("extensions.action.working") : t("extensions.action.reload") }}
+                </button>
+              </div>
+              <!-- Row 2: only for user-added extensions. -->
+              <div
+                v-if="!ext.builtin"
+                class="ext-card__row"
+              >
+                <template v-if="studioReady">
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    :data-testid="`ext-ai-edit-${ext.name}`"
+                    @click="openStudio(t('extensions.studio.editPrefill', { name: ext.name }))"
+                  >
+                    {{ t("extensions.studio.edit") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    @click="openStudio(t('extensions.studio.restorePrefill', { name: ext.name }))"
+                  >
+                    {{ t("extensions.studio.restore") }}
+                  </button>
+                  <a
+                    class="btn btn-ghost btn-sm"
+                    :href="`/api/ext/extension-studio/export/${encodeURIComponent(ext.name)}`"
+                    :download="`${ext.name}.zip`"
+                  >{{ t("extensions.studio.export") }}</a>
+                </template>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm ext-danger"
+                  :disabled="!!busy"
+                  :data-testid="`ext-remove-${ext.name}`"
+                  @click="askUninstall(ext)"
+                >
+                  {{ t("extensions.action.uninstall") }}
+                </button>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </div>
 
     <!-- Install confirmation: what the extension adds (nothing ran yet). -->
     <Teleport to="body">
@@ -801,6 +853,12 @@ onMounted(refresh);
 .ext-panel__actions { display: flex; gap: var(--space-2); align-items: flex-start; flex-wrap: wrap; }
 .ext-panel__empty { padding: var(--space-6); text-align: center; border: 1px dashed var(--border); border-radius: var(--radius-md, 8px); }
 .ext-hidden { display: none; }
+.ext-groups { display: flex; flex-direction: column; gap: var(--space-4); }
+.ext-group { display: flex; flex-direction: column; gap: var(--space-2); }
+.ext-group__head { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-1) 0; background: none; border: none; cursor: pointer; text-align: left; color: var(--text-primary); }
+.ext-group__arrow { width: 1em; color: var(--text-secondary); }
+.ext-group__title { font-weight: 600; font-size: var(--text-md, 1rem); }
+.ext-group__count { font-size: var(--text-sm); color: var(--text-secondary); }
 .ext-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .ext-card { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--bg-secondary); flex-wrap: wrap; }
 .ext-card--off { opacity: 0.65; }
@@ -812,7 +870,8 @@ onMounted(refresh);
 .ext-card__error { color: var(--error); font-size: var(--text-sm); margin: var(--space-1) 0 0; white-space: pre-wrap; }
 .ext-card__details { margin-top: var(--space-2); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
 .ext-card__warnings { margin: var(--space-1) 0 0; padding-left: var(--space-5); color: var(--warning, #b7791f); font-size: var(--text-sm); }
-.ext-card__actions { display: flex; gap: var(--space-1); align-items: flex-start; flex-wrap: wrap; }
+.ext-card__actions { display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-end; }
+.ext-card__row { display: flex; gap: var(--space-1); align-items: center; justify-content: flex-end; flex-wrap: wrap; }
 .ext-danger { color: var(--error); }
 .ext-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex: 0 0 auto; background: var(--text-secondary); }
 .ext-dot--ok { background: var(--success, #2f9e44); }
