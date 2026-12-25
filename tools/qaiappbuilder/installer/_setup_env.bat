@@ -19,6 +19,13 @@ REM
 REM Usage: installer\_setup_env.bat [options]     (--help for the list)
 
 setlocal EnableExtensions
+REM Make sure the Windows system tools (powershell, where, findstr, tar, curl ...) are found even when the
+REM user's PATH lacks the system folders. Without this a missing powershell.exe is hidden by 2^>nul and shows
+REM up as a misleading "could not read qairt_version" error. Only affects this cmd process.
+if not defined SystemRoot set "SystemRoot=C:\Windows"
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0;%PATH%"
+where powershell >nul 2>nul || ( echo [ERROR] powershell.exe not found. Add %%SystemRoot%%\System32\WindowsPowerShell\v1.0 to the system PATH, then re-run. & exit /b 1 )
+
 REM Started from a PowerShell 7 terminal, PSModulePath lists the pwsh-7 module folders; every powershell.exe
 REM (5.1) below then loads the incompatible 7.x Microsoft.PowerShell.Archive and Expand-Archive fails with
 REM "Cannot find an overload for ExtractToDirectory". Unset, 5.1 rebuilds its own default module path.
