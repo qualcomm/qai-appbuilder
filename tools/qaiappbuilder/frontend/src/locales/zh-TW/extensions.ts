@@ -17,7 +17,8 @@ const extensions = {
   title: "擴充",
   subtitle: "擴充用來為應用程式增加新功能。你可以在這裡安裝、啟用與管理擴充。",
   guidePrefix: "想自己開發擴充？請參考",
-  guideLink: "擴充開發指南",
+  guideLink: "擴充開發文件",
+  guideOr: "，或使用",
   guideSave: "儲存到…",
   guideSaved: "指南已儲存。",
   empty: {

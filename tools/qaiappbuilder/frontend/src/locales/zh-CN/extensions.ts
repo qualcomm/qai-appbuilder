@@ -17,7 +17,8 @@ const extensions = {
   title: "扩展",
   subtitle: "扩展用来为应用增加新功能。你可以在这里安装、启用和管理扩展。",
   guidePrefix: "想自己开发扩展？请参考",
-  guideLink: "扩展开发指南",
+  guideLink: "扩展开发文档",
+  guideOr: "，或使用",
   guideSave: "保存到…",
   guideSaved: "指南已保存。",
   empty: {

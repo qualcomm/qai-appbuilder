@@ -367,7 +367,14 @@ onMounted(refresh);
             href="#"
             data-testid="ext-guide-link"
             @click.prevent="guideOpen = true"
-          >{{ t("extensions.guideLink") }}</a>
+          >{{ t("extensions.guideLink") }}</a><template v-if="studioReady">
+            {{ t("extensions.guideOr") }}
+            <a
+              href="#"
+              data-testid="ext-studio-link"
+              @click.prevent="openStudio(t('extensions.studio.prefill'))"
+            >{{ t("extensions.studio.name") }}</a>
+          </template>
         </p>
       </div>
       <div class="ext-panel__actions">
@@ -379,15 +386,6 @@ onMounted(refresh);
           data-testid="ext-zip-input"
           @change="onPickZip"
         />
-        <button
-          v-if="studioReady"
-          type="button"
-          class="btn btn-primary btn-sm"
-          data-testid="ext-studio-open"
-          @click="openStudio(t('extensions.studio.prefill'))"
-        >
-          {{ t("extensions.studio.name") }}
-        </button>
         <button
           type="button"
           class="btn btn-ghost btn-sm"
