@@ -13,8 +13,10 @@
 //!   4. stops the backend gracefully (`POST /api/system/exit`) on quit; the Job Object reaps it if the shell dies.
 mod backend;
 mod close_dialog;
+mod diag;
 mod i18n;
 mod layout;
+mod selfcheck;
 mod settings;
 
 use std::path::PathBuf;
@@ -32,6 +34,8 @@ const SLOW_AFTER: Duration = Duration::from_secs(90);
 /// Give up only after this long. The first start after an install compiles what the installer could not pre-compile,
 /// runs every migration and seeds data, which on a slow or freshly scanned (Defender) machine took over 90 s.
 const READY_LIMIT: Duration = Duration::from_secs(300);
+/// The venv interpreter must be able to run `import sys` within this long (a cold start behind Defender can be slow).
+const PYTHON_CHECK_LIMIT: Duration = Duration::from_secs(60);
 
 struct Shell {
     root: PathBuf,
@@ -74,6 +78,17 @@ fn exited_message(tx: &i18n::T, code: Option<i32>, root: &std::path::Path) -> St
     )
 }
 
+/// The splash text for a venv interpreter that cannot run: what happened, where `pyvenv.cfg` says Python lives (and
+/// whether that folder exists), the usual causes and the fix, and the log file.
+fn python_failed_message(tx: &i18n::T, f: &selfcheck::Failure) -> String {
+    let home = match (&f.home, f.home_exists) {
+        (Some(h), Some(true)) => tx.py_home_found.replace("{home}", &h.display().to_string()),
+        (Some(h), _) => tx.py_home_missing.replace("{home}", &h.display().to_string()),
+        _ => tx.py_home_unknown.to_string(),
+    };
+    format!("{}\n{}", tx.err_python.replace("{detail}", &f.detail).replace("{home}", &home), diag::log_path_hint())
+}
+
 fn set_splash(win: &WebviewWindow, title: &str, msg: &str, error: bool) {
     let js = format!(
         "document.getElementById('title').textContent={};document.getElementById('msg').textContent={};document.body.classList.toggle('err',{});",
@@ -95,12 +110,22 @@ fn boot(app: AppHandle, sh: Sh) {
         return;
     }
     let Some(python) = layout::venv_python(&sh.root) else {
+        diag::log(&format!("no venv python under {}", sh.root.display()));
         set_splash(&win, tx.splash_failed, tx.err_no_venv, true);
         return;
     };
+    diag::log(&format!("python: {}", python.display()));
+    // Pre-flight: can the venv interpreter run at all? If not, say why instead of letting the backend die unseen.
+    if let Err(f) = selfcheck::check_interpreter(&python, PYTHON_CHECK_LIMIT) {
+        diag::log(&format!("python check failed: {f:?}"));
+        set_splash(&win, tx.splash_failed, &python_failed_message(tx, &f), true);
+        return;
+    }
+    diag::log("python check ok; starting the backend");
     let b = match backend::spawn(&sh.root, &python, sh.port) {
         Ok(b) => b,
         Err(e) => {
+            diag::log(&format!("backend spawn failed: {e}"));
             set_splash(&win, tx.splash_failed, &format!("{}\n{e}", tx.err_spawn), true);
             return;
         }
@@ -308,8 +333,19 @@ fn build_tray(app: &AppHandle, sh: &Sh) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    // First of all: with `panic = "abort"` and no console, anything that goes wrong from here on would otherwise
+    // end the process without a trace (the reported "double-click and it just disappears").
+    diag::install_panic_hook();
     let lang = i18n::detect();
     let root = layout::find_app_root();
+    if let Some(r) = root.as_deref() {
+        diag::set_root(r);
+    }
+    diag::log(&format!(
+        "start: exe={} root={}",
+        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        root.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| "(not found)".into())
+    ));
     let port = root.as_deref().map(layout::backend_port).unwrap_or(8989);
     let sh: Sh = Arc::new(Shell {
         root: root.clone().unwrap_or_default(),
@@ -388,8 +424,16 @@ pub fn run() {
                 on_close_requested(window.app_handle(), &sh_event);
             }
         })
-        .build(tauri::generate_context!())
-        .expect("failed to build the QAI Appbuilder shell");
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            // Typically the WebView2 runtime is missing / broken, or the window could not be created.
+            diag::fatal("QAI Appbuilder", &format!("{}\n{e}", i18n::texts(lang).err_shell));
+            return;
+        }
+    };
+    diag::log("window shell built; entering the event loop");
 
     let sh_run = sh.clone();
     app.run(move |app_handle, ev| {
