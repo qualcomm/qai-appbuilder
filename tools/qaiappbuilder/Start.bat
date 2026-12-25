@@ -42,6 +42,11 @@ REM ``--port`` accepts ONLY 8989 or 28688 — any other value hard-errors
 REM before we spawn Python. Adding a new value here means adding the
 REM matching http://localhost:<n>/callback on the Okta side too.
 setlocal EnableDelayedExpansion
+REM Make sure the Windows system tools (powershell, where, findstr, tar, curl ...) are found even when the
+REM user's PATH lacks the system folders (a missing powershell.exe would otherwise be hidden by 2^>nul).
+REM Only affects this cmd process.
+if not defined SystemRoot set "SystemRoot=C:\Windows"
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0;%PATH%"
 
 echo.
 echo  +------------------------------------------+

@@ -32,6 +32,13 @@ REM   -y, --yes          do not ask for confirmation
 REM   --no-pause
 
 setlocal EnableExtensions
+REM Make sure the Windows system tools (powershell, where, findstr, tar, curl ...) are found even when the
+REM user's PATH lacks the system folders. Without this a missing powershell.exe is hidden by 2^>nul and shows
+REM up as a misleading "could not read qairt_version" error. Only affects this cmd process.
+if not defined SystemRoot set "SystemRoot=C:\Windows"
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0;%PATH%"
+where powershell >nul 2>nul || ( echo [ERROR] powershell.exe not found. Add %%SystemRoot%%\System32\WindowsPowerShell\v1.0 to the system PATH, then re-run. & exit /b 1 )
+
 set "ROOT_DIR=%~dp0"
 cd /d "%ROOT_DIR%"
 

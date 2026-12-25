@@ -58,6 +58,12 @@ REM   only if you want to remove the application entirely.
 REM ===========================================================================
 
 setlocal EnableDelayedExpansion
+REM Make sure the Windows system tools (powershell, where, findstr, tar, curl ...) are found even when the
+REM user's PATH lacks the system folders (a missing powershell.exe would otherwise be hidden by 2^>nul).
+REM Only affects this cmd process.
+if not defined SystemRoot set "SystemRoot=C:\Windows"
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0;%PATH%"
+where powershell >nul 2>nul || ( echo [ERROR] powershell.exe not found. Add %%SystemRoot%%\System32\WindowsPowerShell\v1.0 to the system PATH, then re-run. & exit /b 1 )
 
 REM -- Early-out for --help / -h / /? (no Python needed) ----------------------
 REM Scan args before doing anything else; help should be instant regardless
