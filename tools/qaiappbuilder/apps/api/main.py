@@ -584,7 +584,10 @@ def main(argv: list[str] | None = None) -> int:
         from apps.cli._console_ctrl import ConsoleCtrlInterceptor
 
         _ctrl = ConsoleCtrlInterceptor(
-            on_ctrl_c=lambda: None,  # Ctrl+C handled by uvicorn's own signal handler
+            # Ctrl+C / Ctrl+Break belong to uvicorn's signal handlers. Claiming
+            # them here would swallow the supervisor's CTRL_BREAK, and every
+            # stop would end in a kill after the graceful timeout.
+            on_ctrl_c=None,
             on_close=_on_console_close,
         )
         installed = _ctrl.install()

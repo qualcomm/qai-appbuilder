@@ -124,7 +124,7 @@ class ConsoleCtrlInterceptor:
 
     def __init__(
         self,
-        on_ctrl_c: Callable[[], None],
+        on_ctrl_c: Callable[[], None] | None,
         on_close: Callable[[], None] | None = None,
     ) -> None:
         self._on_ctrl_c = on_ctrl_c
@@ -164,6 +164,10 @@ class ConsoleCtrlInterceptor:
             def _handler(ctrl_type: int) -> bool:  # pragma: no cover - OS thread
                 # CTRL_C_EVENT = 0, CTRL_BREAK_EVENT = 1 → interactive menu.
                 if ctrl_type in (0, 1):
+                    # No callback = not ours: report "unhandled" so the next
+                    # handler (Python's signal machinery) receives the event.
+                    if self._on_ctrl_c is None:
+                        return False
                     try:
                         self._on_ctrl_c()
                     except Exception:

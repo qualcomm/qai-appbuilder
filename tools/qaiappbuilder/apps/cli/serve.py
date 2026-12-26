@@ -338,6 +338,7 @@ class _Supervisor:
         self._proc: subprocess.Popen[bytes] | None = None
         self._stop_requested = threading.Event()
         self._stop_lock = threading.Lock()
+        self._stop_at = 0.0
         # Ctrl+C (Windows console handler) sets this; the main loop drains it
         # to show the interactive exit menu. Separate from ``_stop_requested``
         # because Ctrl+C may be answered with "keep running".
@@ -516,8 +517,9 @@ class _Supervisor:
             # Stop requested by the supervisor itself (Ctrl+C / signal / menu
             # "Yes"). Forward the child's exit code so the wrapper sees it.
             if self._stop_requested.is_set():
+                took = self._monotonic() - self._stop_at
                 _stderr(
-                    f"[supervisor] shutdown complete "
+                    f"[supervisor] shutdown complete in {took:.1f}s "
                     f"(child exit={exit_code}).\n"
                 )
                 return _normalise_exit_code(exit_code, default=0)
@@ -634,6 +636,10 @@ class _Supervisor:
         try:
             return proc.wait(timeout=self._graceful_timeout)
         except subprocess.TimeoutExpired:
+            _stderr(
+                "[supervisor] server did not stop within "
+                f"{self._graceful_timeout:.0f}s; terminating it.\n"
+            )
             try:
                 proc.terminate()
                 return proc.wait(timeout=TERMINATE_TIMEOUT_SECONDS)
@@ -738,6 +744,7 @@ class _Supervisor:
             already = self._stop_requested.is_set()
             self._stop_requested.set()
         if not already:
+            self._stop_at = self._monotonic()
             _stderr(
                 f"[supervisor] stop requested ({reason}); "
                 "forwarding to child.\n"
