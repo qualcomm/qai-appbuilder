@@ -44,7 +44,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import TypeVar
 
-from qai.platform.config import Settings, load_settings
+from qai.platform.config import Settings, load_settings, resolve_app_version
 from qai.platform.logging import configure_logging, get_logger
 from qai.platform.persistence import migrate
 
@@ -202,7 +202,11 @@ async def cli_container(
     migrations_dir = _resolve_migrations_dir(resolved_root)
 
     await container.database.start()
-    applied = await migrate(container.database, migrations_dir=migrations_dir)
+    applied = await migrate(
+        container.database,
+        migrations_dir=migrations_dir,
+        app_version=resolve_app_version(resolved_root),
+    )
     if applied:
         _log.info("cli.migrations_applied", ids=applied)
 
