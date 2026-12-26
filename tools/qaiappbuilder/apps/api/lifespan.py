@@ -31,6 +31,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from qai.platform.config import resolve_app_version
 from qai.platform.logging import configure_logging, get_logger
 from qai.platform.persistence import migrate
 
@@ -222,7 +223,9 @@ def make_lifespan(
         # re-raising so no connection is orphaned per failed boot.
         try:
             applied = await migrate(
-                container.database, migrations_dir=resolved_migrations
+                container.database,
+                migrations_dir=resolved_migrations,
+                app_version=resolve_app_version(container.repo_root),
             )
         except BaseException:
             await _close_database_quietly(container)

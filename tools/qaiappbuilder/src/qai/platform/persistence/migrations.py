@@ -18,14 +18,29 @@ Migration files live in a directory passed at runtime (typically
 
 Each migration is applied in its own transaction. The applied set is
 tracked in a ``_qai_schema_migrations`` table created on first run.
+
+Before an existing database is upgraded it is copied to
+``<db dir>/backups/<name>-db<NNN>-app<version>-<YYYYMMDD-HHMMSS>.db``. All of
+it describes the state to go back to: the schema version (number of the newest
+applied migration), the application version that last started on it
+(``unknown`` for versions that did not record it) and the time of the copy. The
+version is kept as JSON in the ``kv_user_prefs`` table under
+``system.upgrade_state``, so it needs no schema of its own. The
+newest ``KEEP_BACKUPS`` are kept. Nothing is copied when there is nothing to
+apply, or when the database is new.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import sqlite3
+import time
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +51,11 @@ from .database import Database
 
 _log = get_logger(__name__)
 
+# Row of ``kv_user_prefs`` holding ``{"app_version": ..., "unfinished_backup": ...}``.
+STATE_KEY = "system.upgrade_state"
 _FILENAME_RE = re.compile(r"^(\d{3,})_([a-z][a-z0-9_]*)\.sql$")
+
+KEEP_BACKUPS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,11 +73,14 @@ class Migration:
 class MigrationRunner:
     """Applies pending migrations from a directory."""
 
-    def __init__(self, *, db: Database, migrations_dir: Path) -> None:
+    def __init__(
+        self, *, db: Database, migrations_dir: Path, app_version: str | None = None
+    ) -> None:
         if not isinstance(migrations_dir, Path):
             raise TypeError("migrations_dir must be a pathlib.Path")
         self._db = db
         self._dir = migrations_dir
+        self._app_version = app_version
 
     async def run(self) -> list[str]:
         """Apply all pending migrations. Returns the list of newly applied ids."""
@@ -69,12 +91,105 @@ class MigrationRunner:
 
         pending = [m for m in all_migrations if m.id not in applied]
         new_ids: list[str] = []
+        backup: Path | None = None
+        started = time.monotonic()
+        # ``applied`` empty = a new database: nothing worth copying yet.
+        if pending and applied:
+            current = max(int(i.split("_", 1)[0]) for i in applied)
+            state = await self._read_state()
+            old_app = state.get("app_version")
+            _log.info(
+                "persistence.database_upgrade_started",
+                from_db=current,
+                to_db=pending[-1].version,
+                from_app=old_app or "unknown",
+                to_app=self._app_version or "unknown",
+                pending=[m.id for m in pending],
+            )
+            backup = await self._backup(current, state)
         for mig in pending:
-            await self._apply_one(mig)
+            try:
+                await self._apply_one(mig)
+            except PersistenceError as exc:
+                _log.error(
+                    "persistence.database_upgrade_failed",
+                    failed=mig.id,
+                    error=str(exc.__cause__ or exc),
+                    applied_before_failure=new_ids,
+                    backup=str(backup) if backup else None,
+                    exc_info=True,
+                )
+                raise
             new_ids.append(mig.id)
         if new_ids:
-            _log.info("persistence.migrations_applied", count=len(new_ids), ids=new_ids)
+            _log.info(
+                "persistence.migrations_applied",
+                count=len(new_ids),
+                ids=new_ids,
+                seconds=round(time.monotonic() - started, 2),
+            )
+        # Only after everything succeeded: until then the database still
+        # belongs to the version that wrote it.
+        state = await self._read_state()
+        done = {k: v for k, v in state.items() if k != "unfinished_backup"}
+        if self._app_version:
+            done["app_version"] = self._app_version
+        if done != state:
+            await self._write_state(done)
         return new_ids
+
+    async def _backup(self, current: int, state: dict[str, Any]) -> Path:
+        source = self._db.path
+        folder = source.parent / "backups"
+        old_app = state.get("app_version")
+        earlier = state.get("unfinished_backup")
+        try:
+            copy, made = await asyncio.to_thread(
+                _backup_database, source, folder, current, old_app, earlier
+            )
+        except (OSError, sqlite3.Error) as exc:
+            message = (
+                f"Could not back up {source} to {folder} before upgrading it: "
+                f"{exc}. The database was not changed. Check the free disk space "
+                "and the permissions of that folder, then start again."
+            )
+            _log.error("persistence.database_backup_failed", error=message)
+            raise PersistenceError(
+                "persistence.backup_failed", message, operation="migrate", cause=exc
+            ) from exc
+        _log.info(
+            "persistence.database_backed_up" if made else "persistence.database_backup_kept",
+            path=str(copy),
+        )
+        await self._write_state({**state, "unfinished_backup": copy.name})
+        return copy
+
+    async def _read_state(self) -> dict[str, Any]:
+        """The record, or ``{}`` when there is none (or it cannot be read)."""
+        try:
+            async with self._db.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT value_json FROM kv_user_prefs WHERE key = ?", (STATE_KEY,)
+                )
+                row = await cur.fetchone()
+                await cur.close()
+            value = json.loads(row[0]) if row else {}
+        except (sqlite3.Error, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    async def _write_state(self, state: dict[str, Any]) -> None:
+        """Store the record. A failure is logged and never stops the start-up."""
+        try:
+            async with self._db.connection() as conn:
+                await conn.execute(
+                    "INSERT OR REPLACE INTO kv_user_prefs (key, value_json, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (STATE_KEY, json.dumps(state), datetime.now(UTC).isoformat()),
+                )
+                await conn.commit()
+        except sqlite3.Error:
+            _log.warning("persistence.upgrade_state_not_written", exc_info=True)
 
     async def applied_ids(self) -> set[str]:
         await self._ensure_schema_table()
@@ -108,7 +223,7 @@ class MigrationRunner:
                 await _execute_script(conn, mig.sql)
                 await conn.execute(
                     "INSERT INTO _qai_schema_migrations (id, applied_at) VALUES (?, ?)",
-                    (mig.id, datetime.now(timezone.utc).isoformat()),
+                    (mig.id, datetime.now(UTC).isoformat()),
                 )
                 await conn.commit()
             except Exception as exc:  # noqa: BLE001
@@ -121,14 +236,67 @@ class MigrationRunner:
                 ) from exc
 
 
-async def migrate(db: Database, *, migrations_dir: Path) -> list[str]:
+async def migrate(
+    db: Database, *, migrations_dir: Path, app_version: str | None = None
+) -> list[str]:
     """Convenience function used by lifespan code."""
-    return await MigrationRunner(db=db, migrations_dir=migrations_dir).run()
+    runner = MigrationRunner(db=db, migrations_dir=migrations_dir, app_version=app_version)
+    return await runner.run()
 
 
 # ----------------------------------------------------------------------
 # Internal helpers
 # ----------------------------------------------------------------------
+
+
+def _backups(folder: Path, stem: str) -> list[tuple[str, int, Path]]:
+    """``(timestamp, schema version, path)`` of every backup, newest first."""
+    name = re.compile(rf"^{re.escape(stem)}-db(\d+)-app.+-(\d{{8}}-\d{{6}})\.db$")
+    found = [
+        (m.group(2), int(m.group(1)), path)
+        for path in folder.glob(f"{stem}-db*.db")
+        if (m := name.match(path.name))
+    ]
+    return sorted(found, reverse=True)
+
+
+def _backup_database(
+    source: Path, folder: Path, current: int, old_app: str | None, earlier: str | None
+) -> tuple[Path, bool]:
+    """Copy ``source`` into ``folder`` with SQLite's online backup (WAL included).
+
+    ``earlier`` is the copy taken by an upgrade that did not finish. Returns
+    ``(backup, made)``; ``made`` is False when that copy is kept because some
+    scripts were applied since, so it is the only pre-upgrade state. If none
+    were, the new copy replaces it, so that repeated failed starts do not push
+    older backups out.
+    """
+    existing = _backups(folder, source.stem)
+    unfinished = next((e for e in existing if e[2].name == earlier), None)
+    if unfinished and unfinished[1] < current:
+        return unfinished[2], False
+    folder.mkdir(parents=True, exist_ok=True)
+    app = re.sub(r"[^0-9A-Za-z.+-]", "_", old_app or "unknown")
+    stamp = datetime.now(UTC).astimezone().strftime("%Y%m%d-%H%M%S")
+    copy = folder / f"{source.stem}-db{current:03d}-app{app}-{stamp}.db"
+    partial = copy.with_name(copy.name + ".partial")
+    partial.unlink(missing_ok=True)
+    try:
+        with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(partial)) as dst:
+            src.backup(dst)
+        partial.replace(copy)
+    finally:
+        partial.unlink(missing_ok=True)
+    replaced = [unfinished[2]] if unfinished else []
+    others = [e[2] for e in existing if e[2] != copy and e[2] not in replaced]
+    for old in replaced + others[KEEP_BACKUPS - 1 :]:
+        if old == copy:
+            continue
+        try:
+            old.unlink()
+        except OSError:
+            _log.warning("persistence.old_backup_not_removed", path=str(old))
+    return copy, True
 
 
 def _discover(directory: Path) -> Iterator[Migration]:
