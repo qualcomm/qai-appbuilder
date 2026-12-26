@@ -12644,6 +12644,12 @@ export interface components {
              * @default false
              */
             needs_reboot: boolean;
+            /**
+             * Security Mode
+             * @default enforcing
+             * @enum {string}
+             */
+            security_mode: "enforcing" | "permissive" | "disabled";
         };
         /**
          * PolicyVersionResponse
