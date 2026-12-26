@@ -12,6 +12,7 @@
 #include "context_base.h"
 
 #include <atomic>
+#include <unordered_map>
 
 class TargetWeightsLoadError : public std::runtime_error
 {
@@ -73,6 +74,9 @@ private:
     Impl *impl_;
     std::atomic<bool> stopped_by_output_limit_{false};
     std::atomic<bool> stopped_by_repeat_guard_{false};
+    std::mutex token_length_mutex_;
+    std::unordered_map<std::string, size_t> token_length_cache_;
+    size_t token_length_cache_bytes_ = 0;
 };
 
 #endif

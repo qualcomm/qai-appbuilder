@@ -245,7 +245,6 @@ public:
         utf8Buffer.append(str, len);
 
         size_t i = 0;
-        std::string completeChars;
         while (i < utf8Buffer.size())
         {
             int length = utf8CharLength(static_cast<unsigned char>(utf8Buffer[i]));
@@ -253,10 +252,10 @@ public:
             {
                 break;
             }
-            completeChars.append(utf8Buffer, i, length);
             i += length;
         }
-        utf8Buffer = utf8Buffer.substr(i);
+        std::string completeChars(utf8Buffer, 0, i);
+        utf8Buffer.erase(0, i);
         if (!completeChars.empty())
         {
             callback(completeChars);

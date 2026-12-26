@@ -63,7 +63,11 @@ std::string TaskMemoBuilder::ComputeFingerprint(const json& messages)
         const auto& msg = *non_system[i];
         hash_string(msg.value("role", ""));
         if (msg.contains("content")) {
-            hash_string(msg["content"].is_string() ? msg["content"].get<std::string>() : msg["content"].dump());
+            const auto& content = msg["content"];
+            if (content.is_string())
+                hash_string(content.get_ref<const std::string&>());
+            else
+                hash_string(content.dump());
         }
     }
 
@@ -93,13 +97,15 @@ std::string TaskMemoBuilder::ComputeFirstMsgKey(const json& messages)
         h ^= 0xFF; h *= p;
     };
     hash_string("user");
-    std::string content_str;
     if (non_system[0]->contains("content")) {
-        content_str = (*non_system[0])["content"].is_string()
-            ? (*non_system[0])["content"].get<std::string>()
-            : (*non_system[0])["content"].dump();
+        const auto& content = (*non_system[0])["content"];
+        if (content.is_string())
+            hash_string(content.get_ref<const std::string&>());
+        else
+            hash_string(content.dump());
+    } else {
+        hash_string(std::string());
     }
-    hash_string(content_str);
 
     const uint64_t scope = ComputeScopeHash(messages);
     if (scope != 0) {
@@ -134,15 +140,21 @@ uint64_t TaskMemoBuilder::ComputeScopeHash(const json& messages, const json* req
                 continue;
             any = true;
             mix(role, false);
-            if (msg.contains("content"))
-                mix(msg["content"].is_string() ? msg["content"].get<std::string>() : msg["content"].dump(), true);
+            if (msg.contains("content")) {
+                const auto& content = msg["content"];
+                if (content.is_string())
+                    mix(content.get_ref<const std::string&>(), true);
+                else
+                    mix(content.dump(), true);
+            }
         }
     }
     if (request_data && request_data->is_object() && request_data->contains("user")
-            && (*request_data)["user"].is_string() && !(*request_data)["user"].get<std::string>().empty()) {
+            && (*request_data)["user"].is_string()
+            && !(*request_data)["user"].get_ref<const std::string&>().empty()) {
         any = true;
         mix("user", false);
-        mix((*request_data)["user"].get<std::string>(), false);
+        mix((*request_data)["user"].get_ref<const std::string&>(), false);
     }
     return any ? h : 0;
 }

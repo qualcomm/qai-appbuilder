@@ -920,7 +920,9 @@ public:
             int covered = 0;
             for (int i = 0; i < effective_prompt_len; ++i)
             {
-                cum += common_token_to_piece(ctx, embd_inp[i], true).size();
+                char piece_buf[64];
+                cum += static_cast<size_t>(std::abs(
+                        llama_token_to_piece(vocab, embd_inp[i], piece_buf, sizeof(piece_buf), 0, true)));
                 if (cum > prefix_ckpt_hint_bytes_)
                 {
                     break;
@@ -3247,6 +3249,15 @@ json LLAMACppBuilder::HandleProfile()
 
 size_t LLAMACppBuilder::TokenLength(const std::string &text)
 {
+    {
+        std::lock_guard<std::mutex> cache_lock(token_length_mutex_);
+        const auto it = token_length_cache_.find(text);
+        if (it != token_length_cache_.end())
+        {
+            return it->second;
+        }
+    }
+
     std::lock_guard<std::mutex> lock(query_mutex_);
     llama_context *ctx = impl_->llama_init->context();
     if (ctx == nullptr)
@@ -3255,5 +3266,21 @@ size_t LLAMACppBuilder::TokenLength(const std::string &text)
     }
 
     const auto tokens = common_tokenize(ctx, text, /* add_special = */ false, /* parse_special = */ true);
+
+    constexpr size_t kCacheBudgetBytes = 8u << 20;
+    const size_t entry_bytes = text.size() + 64;
+    if (entry_bytes <= kCacheBudgetBytes)
+    {
+        std::lock_guard<std::mutex> cache_lock(token_length_mutex_);
+        if (token_length_cache_bytes_ + entry_bytes > kCacheBudgetBytes)
+        {
+            token_length_cache_.clear();
+            token_length_cache_bytes_ = 0;
+        }
+        if (token_length_cache_.emplace(text, tokens.size()).second)
+        {
+            token_length_cache_bytes_ += entry_bytes;
+        }
+    }
     return tokens.size();
 }

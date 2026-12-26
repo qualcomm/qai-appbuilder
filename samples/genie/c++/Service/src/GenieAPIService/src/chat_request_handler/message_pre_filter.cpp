@@ -386,11 +386,13 @@ struct EvictionState {
 std::mutex g_eviction_mutex;
 std::unordered_map<std::string, EvictionState> g_eviction_states;
 
-size_t HashRawPrefix(const json& raw, size_t len)
+size_t HashRawPrefix(const json& raw, size_t len, const std::unordered_map<size_t, size_t>& original_hashes = {})
 {
     size_t h = 1469598103934665603ULL;
     for (size_t i = 0; i < len && i < raw.size(); ++i) {
-        h ^= std::hash<std::string>()(raw[i].dump()) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        const auto it = original_hashes.find(i);
+        const size_t msg_hash = it != original_hashes.end() ? it->second : nlohmann::detail::hash(raw[i]);
+        h ^= msg_hash + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     }
     return h;
 }
@@ -481,7 +483,8 @@ void ApplyRepeatResultStubs(json& msg, const std::string& key, const void* model
                              const std::function<size_t(const std::string&)>& count_tokens_fn,
                              std::unordered_set<size_t>& protected_idx,
                              std::unordered_set<size_t>& must_keep_idx,
-                             std::vector<TaskMemoBuilder::RepeatDetection>& repeat_detections)
+                             std::vector<TaskMemoBuilder::RepeatDetection>& repeat_detections,
+                             std::unordered_map<size_t, size_t>& original_hashes)
 {
     protected_idx.clear();
     must_keep_idx.clear();
@@ -599,6 +602,7 @@ void ApplyRepeatResultStubs(json& msg, const std::string& key, const void* model
                 const std::string tail = LastLines(content, kRepeatStubTailLines, kRepeatStubTailMaxBytes);
                 if (!tail.empty()) note += task_memo_scan::kRepeatStubTailHeader + tail;
             }
+            original_hashes[i] = nlohmann::detail::hash(m);
             m["content"] = note + "]";
         } else {
             if (kh.full_hash != h) kh.repeat_count = 0;
@@ -1545,17 +1549,24 @@ std::string MessagePreFilter::RemoveUntrustedMetadataBlocks(const std::string& c
 
     std::string result = content;
 
-    static const std::regex sender_block_pattern(
-        R"((?:^|\r?\n)[ \t]*Sender \(untrusted metadata\):[ \t]*(?:\r?\n|$)(?:[ \t]*```json[ \t]*(?:\r?\n|$)[\s\S]*?[ \t]*```[ \t]*)?)",
-        std::regex::ECMAScript);
-    result = std::regex_replace(result, sender_block_pattern, "\n");
+    if (result.find("Sender (untrusted metadata):") != std::string::npos) {
+        static const std::regex sender_block_pattern(
+            R"((?:^|\r?\n)[ \t]*Sender \(untrusted metadata\):[ \t]*(?:\r?\n|$)(?:[ \t]*```json[ \t]*(?:\r?\n|$)[\s\S]*?[ \t]*```[ \t]*)?)",
+            std::regex::ECMAScript);
+        result = std::regex_replace(result, sender_block_pattern, "\n");
+    }
 
-    static const std::regex environment_block_pattern(
-        R"((?:^|\r?\n)[ \t]*<environment_details>[\s\S]*?</environment_details>[ \t]*)",
-        std::regex::ECMAScript);
-    result = std::regex_replace(result, environment_block_pattern, "\n");
+    if (result.find("<environment_details>") != std::string::npos) {
+        static const std::regex environment_block_pattern(
+            R"((?:^|\r?\n)[ \t]*<environment_details>[\s\S]*?</environment_details>[ \t]*)",
+            std::regex::ECMAScript);
+        result = std::regex_replace(result, environment_block_pattern, "\n");
+    }
 
-    result = std::regex_replace(result, std::regex(R"(\n{3,})"), "\n\n");
+    if (result.find("\n\n\n") != std::string::npos) {
+        static const std::regex blank_lines_pattern(R"(\n{3,})");
+        result = std::regex_replace(result, blank_lines_pattern, "\n\n");
+    }
 
     return SecurityUtils::TrimWhitespace(result);
 }
@@ -1564,10 +1575,12 @@ std::string MessagePreFilter::CleanMessageContent(const std::string& content)
 {
     std::string cleaned = RemoveUntrustedMetadataBlocks(content);
 
-    static const std::regex timestamp_prefix_pattern(
-        R"(^[ \t]*\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+GMT[+-]\d+\][ \t]*)",
-        std::regex::ECMAScript);
-    cleaned = std::regex_replace(cleaned, timestamp_prefix_pattern, "");
+    if (cleaned.find("GMT") != std::string::npos) {
+        static const std::regex timestamp_prefix_pattern(
+            R"(^[ \t]*\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+GMT[+-]\d+\][ \t]*)",
+            std::regex::ECMAScript);
+        cleaned = std::regex_replace(cleaned, timestamp_prefix_pattern, "");
+    }
 
     return SecurityUtils::TrimWhitespace(cleaned);
 }
@@ -2267,7 +2280,7 @@ nlohmann::ordered_json MessagePreFilter::PreFilterMessages(
         LookupEvictionState(evict_key, handle.get(), msg, prior_state, invalid_reason);
     const std::unordered_set<size_t> prior_dropped_set(prior_state.dropped.begin(), prior_state.dropped.end());
     const bool eviction_state_unknown = !evict_key.empty() && !have_prior && invalid_reason != "first_eviction";
-    const json msg_raw_for_hash = evict_key.empty() ? json() : msg;
+    std::unordered_map<size_t, size_t> original_hashes;
     const size_t tool_entry_cap_tokens = (contextSize > 0)
         ? static_cast<size_t>(static_cast<float>(contextSize) * kToolEntryCapRatio) : 0;
     const size_t must_keep_budget_total = static_cast<size_t>(
@@ -2275,19 +2288,18 @@ nlohmann::ordered_json MessagePreFilter::PreFilterMessages(
     ApplyRepeatResultStubs(msg, evict_key, handle.get(), prior_dropped_set, eviction_state_unknown,
                            tool_entry_cap_tokens, must_keep_budget_total,
                            [this](const std::string& t) { return CountTokens(t); },
-                           repeat_protected_raw_, repeat_must_keep_raw_, repeat_detections_);
+                           repeat_protected_raw_, repeat_must_keep_raw_, repeat_detections_, original_hashes);
     repeat_retain_budget_ = available_tokens;
     json source = msg;
     for (size_t i = 0; i < source.size(); ++i) {
         if (source[i].is_object()) source[i][kRawIdxKey] = i;
     }
-    const json raw_tagged = source;
     if (have_prior) {
         json kept_source = json::array();
-        for (const auto& m : source) {
+        for (auto& m : source) {
             if (m.is_object() && m.contains(kRawIdxKey) &&
                 prior_dropped_set.count(m[kRawIdxKey].get<size_t>())) continue;
-            kept_source.push_back(m);
+            kept_source.push_back(std::move(m));
         }
         source = std::move(kept_source);
         prefilter_stats_.dropped_by_token_limit += prior_state.dropped.size();
@@ -2318,10 +2330,10 @@ nlohmann::ordered_json MessagePreFilter::PreFilterMessages(
                                            << current_msg_tokens << "/" << available_tokens << ")" << std::endl;
         }
     } else {
-        filtered_msg = source;
+        filtered_msg = std::move(source);
         if (model_config_.getenablePromptDebug()) {
             if (count_exceeded) {
-                My_Log{My_Log::Level::kInfo} << "[PreFilter] Step 1: Count exceeded (" << source.size()
+                My_Log{My_Log::Level::kInfo} << "[PreFilter] Step 1: Count exceeded (" << filtered_msg.size()
                                                << " > " << max_messages << ") but token budget sufficient ("
                                                << current_msg_tokens << "/" << available_tokens
                                                << "), skip trimming" << std::endl;
@@ -3031,12 +3043,15 @@ nlohmann::ordered_json MessagePreFilter::PreFilterMessages(
     if (!has_final_user) {
         My_Log{My_Log::Level::kError} << "[PreFilter] Step 5: CRITICAL - No user message in final result!" << std::endl;
         for (int i = (int)msg.size() - 1; i >= 0; i--) {
-            if (msg[i]["role"] == "user") {
+            const auto role_it = msg[i].find("role");
+            if (role_it != msg[i].end() && *role_it == "user") {
                 size_t insert_pos = 0;
                 if (!validated_msg.empty() && validated_msg[0]["role"] == "system") {
                     insert_pos = 1;
                 }
-                validated_msg.insert(validated_msg.begin() + insert_pos, raw_tagged[i]);
+                json forced = msg[i];
+                forced[kRawIdxKey] = static_cast<size_t>(i);
+                validated_msg.insert(validated_msg.begin() + insert_pos, std::move(forced));
                 My_Log{My_Log::Level::kWarning} << "[PreFilter] Step 5: Force added last user message" << std::endl;
                 break;
             }
@@ -3065,7 +3080,7 @@ nlohmann::ordered_json MessagePreFilter::PreFilterMessages(
             if (!present[i]) next_state.dropped.push_back(i);
         }
         next_state.boundary = next_state.dropped.empty() ? 0 : next_state.dropped.back() + 1;
-        next_state.prefix_hash = HashRawPrefix(msg_raw_for_hash, next_state.boundary);
+        next_state.prefix_hash = evict_key.empty() ? 0 : HashRawPrefix(msg, next_state.boundary, original_hashes);
         const size_t prior_count = have_prior ? prior_state.dropped.size() : 0;
         std::string reset_reason = "none";
         if (evict_key.empty()) {

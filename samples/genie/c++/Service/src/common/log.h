@@ -120,7 +120,10 @@ public:
     template<typename T>
     My_Log &operator<<(const T &value)
     {
-        os_ << value;
+        if (lev_ <= Level_)
+        {
+            os_ << value;
+        }
         return *this;
     }
 
@@ -131,7 +134,8 @@ public:
         if (func == static_cast<std::ostream &(*)(std::ostream &)>(std::endl) ||
             func == static_cast<std::ostream &(*)(std::ostream &)>(std::flush))
         {
-            Log(os_.str().c_str(), os_.str().size());
+            const std::string text = os_.str();
+            Log(text.c_str(), text.size());
             os_.str("");
         }
         return *this;
@@ -141,7 +145,8 @@ public:
     {
         if (os_.tellp() != std::streampos{0})
         {
-            Log(os_.str().c_str(), os_.str().size());
+            const std::string text = os_.str();
+            Log(text.c_str(), text.size());
         }
     }
 

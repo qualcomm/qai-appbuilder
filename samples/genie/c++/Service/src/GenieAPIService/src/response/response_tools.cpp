@@ -25,30 +25,38 @@ std::string ResponseTools::generate_uuid4()
     static std::uniform_int_distribution<> dis(0, 15);
     static std::uniform_int_distribution<> dis2(8, 11);
 
-    auto generate_hex = [&](int count)
+    static constexpr char kHexDigits[] = "0123456789abcdef";
+    std::string id;
+    id.reserve(46);
+    id += "chatcmpl-";
+
+    auto append_hex = [&](int count)
     {
-        std::stringstream ss;
         for (int i = 0; i < count; ++i)
         {
-            ss << std::hex << dis(gen);
+            id += kHexDigits[dis(gen)];
         }
-        return ss.str();
     };
 
-    std::stringstream ss;
-    ss << generate_hex(8) << "-"
-       << generate_hex(4) << "-"
-       << "4" << generate_hex(3) << "-"
-       << dis2(gen) << generate_hex(3) << "-"
-       << generate_hex(12);
+    append_hex(8);
+    id += '-';
+    append_hex(4);
+    id += "-4";
+    append_hex(3);
+    id += '-';
+    id += std::to_string(dis2(gen));
+    append_hex(3);
+    id += '-';
+    append_hex(12);
 
-    return "chatcmpl-" + ss.str();
+    return id;
 }
 
 bool ResponseTools::post_stream_data(httplib::DataSink &sink, const char *event, const std::string &data, bool done)
 {
     std::string str;
-    str = std::string(event) + ": " + data + "\n\n";
+    str.reserve(std::char_traits<char>::length(event) + data.size() + 4);
+    str.append(event).append(": ").append(data).append("\n\n");
 
     sink.write(str.c_str(), str.size());
     if (done)
@@ -104,6 +112,21 @@ std::string ResponseTools::responseDataJson(const std::string &content,
     std::string object = stream ? "chat.completion.chunk" : "chat.completion";
     std::string content_name = stream ? "delta" : "message";
     int created = timer.GetSystemTime();
+    if (stream && tool_calls_str.empty() && reasoning_content.empty())
+    {
+        const std::string content_text = json_to_str(content);
+        std::string out;
+        out.reserve(content_text.size() + 320);
+        out.append(R"({"id":")").append(id)
+           .append(R"(","object":"chat.completion.chunk","model":"","created":)").append(std::to_string(created))
+           .append(R"(,"choices":[{"index":0,"finish_reason":)").append(json_to_str(finish_reason))
+           .append(R"(,"delta":{"content":)").append(content_text)
+           .append(R"(,"role":"assistant","tool_calls":null}}],"usage":{"prompt_tokens":)").append(std::to_string(prompt_tokens))
+           .append(R"(,"completion_tokens":)").append(std::to_string(completion_tokens))
+           .append(R"(,"total_tokens":)").append(std::to_string(prompt_tokens + completion_tokens))
+           .append("}}");
+        return out;
+    }
     json tool_calls = json(nullptr);
 
     if (!tool_calls_str.empty())
@@ -141,18 +164,17 @@ std::string ResponseTools::responseDataJson(const std::string &content,
 
 std::string ResponseTools::reasoningDataJson(const std::string &reasoning)
 {
-    json data = {
-        {"id", generate_uuid4()},
-        {"object", "chat.completion.chunk"},
-        {"model", ""},
-        {"created", timer.GetSystemTime()},
-        {"choices", json::array({{
-            {"index", 0},
-            {"finish_reason", nullptr},
-            {"delta", {{"content", ""}, {"role", "assistant"}, {"reasoning_content", reasoning}}}
-        }})}
-    };
-    return json_to_str(data);
+    const std::string id = generate_uuid4();
+    const int created = timer.GetSystemTime();
+    const std::string reasoning_text = json_to_str(reasoning);
+    std::string out;
+    out.reserve(reasoning_text.size() + 256);
+    out.append(R"({"id":")").append(id)
+       .append(R"(","object":"chat.completion.chunk","model":"","created":)").append(std::to_string(created))
+       .append(R"(,"choices":[{"index":0,"finish_reason":null,"delta":{"content":"","role":"assistant","reasoning_content":)")
+       .append(reasoning_text)
+       .append("}}]}");
+    return out;
 }
 
 std::string ResponseTools::ToolCallFailureReasonToString(ToolCallFailureReason reason)

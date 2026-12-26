@@ -97,7 +97,7 @@ std::string MakeSignature(const Json& function_obj)
         const auto& raw = function_obj.at("arguments");
         if (raw.is_string())
         {
-            const std::string literal = raw.get<std::string>();
+            const auto& literal = raw.get_ref<const std::string&>();
             try
             {
                 args = Json::parse(literal).dump();

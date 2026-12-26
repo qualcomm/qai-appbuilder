@@ -39,9 +39,11 @@ Decision StreamGuard::Observe(int32_t id, std::size_t piece_chars)
     const std::size_t index = observed_;
     const std::size_t slot = index % ring;
 
+    std::size_t back = slot;
     for (std::size_t period = 1; period <= static_cast<std::size_t>(max_period_); ++period)
     {
-        const bool same = index >= period && ids_[(index - period) % ring] == id;
+        back = back == 0 ? ring - 1 : back - 1;
+        const bool same = index >= period && ids_[back] == id;
         run_[period] = same ? run_[period] + 1 : 0;
     }
 
@@ -52,11 +54,11 @@ Decision StreamGuard::Observe(int32_t id, std::size_t piece_chars)
 
     for (std::size_t period = 1; period <= static_cast<std::size_t>(max_period_); ++period)
     {
-        const std::size_t repeats = (run_[period] + period) / period;
-        if (repeats < static_cast<std::size_t>(kMinRepeats))
+        if (run_[period] < static_cast<std::size_t>(kMinRepeats - 1) * period)
         {
             continue;
         }
+        const std::size_t repeats = (run_[period] + period) / period;
         const uint64_t before_unit = index >= period ? cumulative_chars_[(index - period) % ring] : 0;
         const uint64_t unit_chars = total_chars_ - before_unit;
         const uint64_t span_chars = unit_chars * repeats;

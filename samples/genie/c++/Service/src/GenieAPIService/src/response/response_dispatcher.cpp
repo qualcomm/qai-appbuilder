@@ -272,6 +272,7 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
     std::string finishReason = "stop";
     response_buffer.clear();
     bool isToolResponse = false;
+    bool suppression_logged = false;
 
     bool connection_broken = false;
     bool degenerate_mimicry_stop = false;
@@ -338,6 +339,10 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
         }
         std::string chunk = message;
 
+        if (!isToolResponse)
+        {
+            suppression_logged = false;
+        }
         auto result = preprocessStream(chunk, isToolResponse, toolResponse);
         isToolResponse = std::get<0>(result);
 
@@ -454,8 +459,12 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
             if (is_tool_ && isToolResponse)
             {
 
-                My_Log{}.original(true) << "\n";
-                My_Log{} << "[Stream] Tool call detected, suppressing output" << std::endl;
+                if (!suppression_logged)
+                {
+                    My_Log{}.original(true) << "\n";
+                    My_Log{} << "[Stream] Tool call detected, suppressing output" << std::endl;
+                    suppression_logged = true;
+                }
                 content_sent = true;
             }
             else
