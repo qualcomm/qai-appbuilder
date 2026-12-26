@@ -13,6 +13,7 @@ This module owns the 4 process-level routes under ``/api/system``:
 - ``GET  /api/system/health``      — liveness + DB pragma snapshot
 - ``GET  /api/system/build-info``  — package metadata + edition + paths
 - ``GET  /api/system/edition``     — ``{"edition": "external"|"internal"}``
+- ``GET  /api/system/update``      — notify-only "is there a newer release?" (never installs)
 - ``POST /api/system/reboot``      — schedule a supervisor restart (202,
   external contract: exit code 75)
 
@@ -82,6 +83,25 @@ class EditionResponse(BaseModel):
     #: Convenience boolean (``edition == "internal"``), kept for API
     #: compatibility. Non-sensitive: it only reveals which build this is.
     is_internal: bool
+
+
+class UpdateInfoResponse(BaseModel):
+    """``GET /api/system/update`` payload (notify only: nothing is downloaded or installed).
+
+    ``status``: ``available`` | ``up_to_date`` | ``unknown`` (offline, rate limited, dev build).
+    ``can_self_update`` is False here on purpose: this page cannot update itself; the installed
+    desktop app does that in its own shell and never shows this notice.
+    """
+
+    status: str
+    current: str
+    latest: str | None = None
+    notes: str = ""
+    url: str
+    checked_at: int = 0
+    can_self_update: bool = False
+    channel: str = "stable"
+    prerelease: bool = False
 
 
 class RebootResponse(BaseModel):
@@ -180,6 +200,7 @@ def build_router(*, container: "Container") -> APIRouter:
     time ``apps.api.main.create_app`` is called (i.e., per FastAPI app).
     """
     router = APIRouter(prefix="/api/system", tags=["system"])
+    update_checker = _build_update_checker(container)
 
     @router.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -203,6 +224,24 @@ def build_router(*, container: "Container") -> APIRouter:
             edition=container.settings.edition,
             python_path=str(container.repo_root),
             data_dir=str(container.data_paths.root),
+        )
+
+    @router.get("/update", response_model=UpdateInfoResponse)
+    async def update_info(
+        force: bool = Query(default=False),
+        channel: str = Query(default="stable", description="stable | beta"),
+    ) -> UpdateInfoResponse:
+        # One blocking HTTP request at most (cached for hours): keep it off the event loop.
+        info = await asyncio.to_thread(update_checker.check, force=force, channel=channel)
+        return UpdateInfoResponse(
+            status=info.status,
+            current=info.current,
+            latest=info.latest,
+            notes=info.notes,
+            url=info.url,
+            checked_at=info.checked_at,
+            channel=info.channel,
+            prerelease=info.prerelease,
         )
 
     @router.get("/edition", response_model=EditionResponse)
@@ -397,6 +436,17 @@ def build_router(*, container: "Container") -> APIRouter:
         return PlainTextResponse(text, media_type="text/plain; charset=utf-8")
 
     return router
+
+
+def _build_update_checker(container: Container):
+    """Per-app checker; the proxy is read live so a proxy change applies to the next lookup."""
+    from apps.api._global_proxy import build_global_proxy_provider
+    from qai.platform.update_check import UpdateChecker
+
+    return UpdateChecker(
+        current_version=_app_version(container.repo_root),
+        proxy_provider=build_global_proxy_provider(container),
+    )
 
 
 def _app_version(repo_root: Path) -> str:

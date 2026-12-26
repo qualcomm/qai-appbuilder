@@ -125,9 +125,17 @@ if (-not $Version) {
     $bi = Get-Content (Join-Path $Root 'build_info.json') -Raw | ConvertFrom-Json
     $Version = [string]$bi.version
 }
-if ($Version -notmatch '^\d+(\.\d+){1,3}') { Fail "bad version '$Version'" }
-# VersionInfo (exe properties) must be numeric x.y.z[.w]; a suffix like ".beta.1" stays in AppVersion / file name only.
-$VersionNumeric = ([regex]::Match($Version, '^\d+(\.\d+){1,3}')).Value
+# Release scheme (the updater compares these as SemVer): a full release is x.y.z, a test build is x.y.z-beta.N.
+# Anything else (x.y.z.a, -rc.1, 3.2) would be ordered wrongly by the updater or rejected by the desktop build.
+# -cnotmatch: case-sensitive, "-Beta.1" is a different (and wrongly ordered) pre-release tag than "-beta.1".
+if ($Version -cnotmatch '^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$') {
+    Fail "bad version '$Version': use x.y.z for a release or x.y.z-beta.N for a beta (e.g. 3.2.2 / 3.2.2-beta.1)"
+}
+# VersionInfo (exe properties) must be numeric a.b.c.d. A release is x.y.z.0; beta N is x.y.z.N, so two betas differ in the
+# file properties too. This is display only: updates are decided by the SemVer tag, never by the file version.
+$betaN = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
+if ($betaN -gt 65535) { Fail "beta number $betaN does not fit the 16-bit file version field" }
+$VersionNumeric = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$betaN"
 Info "version: $Version (file version $VersionNumeric)"
 
 # ---- QAIRT version --------------------------------------------------------
@@ -388,6 +396,17 @@ Info "desktop identifier: $DesktopId"
 
 foreach ($a in $arches) {
     $stage = Stage-Arch $a | Select-Object -Last 1
+    # Environment fingerprint: what decides whether {app}\app\envs must be rebuilt on an in-place update. Same value =>
+    # the updater skips _setup_env.bat. Inputs: the dependency list (pyproject.toml without the version/description
+    # lines, which change every release), _setup_env.bat (it pins uv / ast-grep / wheel versions), the vendor wheel
+    # names (ARM64), the arch and the qai-appbuilder tag.
+    $fpText = (Get-Content (Join-Path $Root 'pyproject.toml') | Where-Object { $_ -notmatch '^\s*(version|description)\s*=' }) -join "`n"
+    $fpBat = (Get-Content (Join-Path $Root 'installer\_setup_env.bat') -Raw) -replace "`r", ''
+    $fpVendor = if (Test-Path (Join-Path $Root 'vendor\whl')) { (Get-ChildItem (Join-Path $Root 'vendor\whl') -File | Sort-Object Name | ForEach-Object { $_.Name }) -join ',' } else { '' }
+    $fpSrc = [Text.Encoding]::UTF8.GetBytes("$a|$AbTag|$fpVendor|$fpText|$fpBat")
+    $fp = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fpSrc)).Replace('-', '').ToLower()).Substring(0, 32)
+    [IO.File]::WriteAllText((Join-Path $stage 'envs_fingerprint.txt'), $fp, (New-Object Text.UTF8Encoding($false)))
+    Info "environment fingerprint ($a): $fp"
     # [InstallDelete] lines for the built-in skills only: skills\ also holds skills the user installed, so the
     # folder is never removed as a whole on upgrade.
     $skillInc = Join-Path $Root ".build\installer\installdelete_skills_$a.iss"

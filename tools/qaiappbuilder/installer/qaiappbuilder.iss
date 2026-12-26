@@ -140,6 +140,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\desktop\QAIAppBuilder.exe
 
 [Run]
 Filename: "{app}\app\desktop\QAIAppBuilder.exe"; Description: "{cm:LaunchNow}"; WorkingDir: "{app}\app"; Flags: postinstall nowait skipifsilent; Check: EnvOk
+; In-place update started by the app itself (/SILENT /UPDATE=1): open it again when done. Not for other silent installs.
+Filename: "{app}\app\desktop\QAIAppBuilder.exe"; WorkingDir: "{app}\app"; Flags: nowait runasoriginaluser; Check: EnvOk and IsUpdateRun
 
 [UninstallDelete]
 ; Everything under {app}\app except data\ and memory\ (the user's own content) is removed by the [Code] uninstall step (it deletes the folder as a
@@ -370,6 +372,37 @@ end;
 function EnvOk: Boolean;
 begin
   Result := SetupExit = 0;
+end;
+
+// True for an in-place update started by the running app (it passes /UPDATE=1).
+function IsUpdateRun: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:UPDATE|0}') = '1');
+end;
+
+function ReadFirstLine(const FileName: String): String;
+var
+  S: AnsiString;
+begin
+  Result := '';
+  if LoadStringFromFile(FileName, S) then Result := Trim(String(S));
+end;
+
+// An update may keep the Python environment when the new package's dependency fingerprint (envs_fingerprint.txt, made
+// by build_installer.ps1) equals the one recorded after the last complete environment setup
+// (data\config\env_fingerprint.txt, written by _setup_env.bat on success only) and the venv is still there.
+// Anything unclear => False => the full setup runs, exactly as for a fresh install.
+function CanKeepEnvironment: Boolean;
+var
+  NewFp, OldFp, Venv: String;
+begin
+  Result := False;
+  if not IsUpdateRun then Exit;
+  NewFp := ReadFirstLine(ExpandConstant('{app}\app\envs_fingerprint.txt'));
+  OldFp := ReadFirstLine(ExpandConstant('{app}\app\data\config\env_fingerprint.txt'));
+  if (NewFp = '') or (NewFp <> OldFp) then Exit;
+  Venv := ExpandConstant('{app}\app\envs\.venv_{#Arch}_313\Scripts\python.exe');
+  Result := FileExists(Venv);
 end;
 
 // Weight (share of the bar, sum 100) and expected seconds per step, from measured runs:
@@ -1050,7 +1083,10 @@ begin
   if CurStep = ssInstall then FixGroupFolderCase;
   if CurStep = ssPostInstall then
   begin
-    RunEnvironmentSetup;
+    if CanKeepEnvironment then
+      SetupExit := 0  // dependencies unchanged: the new code is already in place, nothing to download or rebuild
+    else
+      RunEnvironmentSetup;
     if SetupCancelled then
     begin
       // Cancel = undo: stop anything still running under the install folder, delete what was installed (the user's own

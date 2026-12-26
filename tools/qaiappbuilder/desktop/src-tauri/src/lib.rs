@@ -18,13 +18,15 @@ mod i18n;
 mod layout;
 mod selfcheck;
 mod settings;
+mod update_ui;
+mod updater;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -252,6 +254,8 @@ fn quit(app: &AppHandle, sh: &Sh) {
         if let Some(mut b) = sh.backend.lock().unwrap().take() {
             backend::stop(&mut b);
         }
+        // an accepted update: the installer starts only now, when nothing of ours holds its files any more
+        update_ui::take_pending_and_launch(&sh);
         app.exit(0);
     });
 }
@@ -305,18 +309,47 @@ fn on_close_requested(app: &AppHandle, sh: &Sh) {
     }
 }
 
+/// The tray's beta check box, kept so that a switch made in the page shows there too.
+struct BetaItem(CheckMenuItem<tauri::Wry>);
+
+/// A `qai-shell://` request from the page. Runs off the navigation callback: it must not block or re-enter the webview.
+fn on_page_action(app: AppHandle, sh: Sh, action: update_ui::PageAction) {
+    std::thread::spawn(move || {
+        match action {
+            update_ui::PageAction::Check => return update_ui::spawn_manual_check(app, sh),
+            update_ui::PageAction::Beta(on) => {
+                update_ui::set_beta(&sh, on);
+                if let Some(item) = app.try_state::<BetaItem>() {
+                    let _ = item.0.set_checked(on);
+                }
+            }
+            update_ui::PageAction::Status => {}
+        }
+        if let Some(w) = app.get_webview_window(MAIN) {
+            let _ = w.eval(&update_ui::status_script(update_ui::beta_enabled(&sh)));
+        }
+    });
+}
+
 fn build_tray(app: &AppHandle, sh: &Sh) -> tauri::Result<()> {
     let tx = t(sh);
     let show = MenuItem::with_id(app, "show", tx.tray_show, true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", tx.tray_quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit_i])?;
+    let upd_i = MenuItem::with_id(app, "update", tx.tray_update, true, None::<&str>)?;
+    let beta_i = CheckMenuItem::with_id(app, "beta", tx.tray_beta, true, update_ui::beta_enabled(sh), None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &upd_i, &beta_i, &quit_i])?;
     let sh_menu = sh.clone();
+    let beta_i_ev = beta_i.clone();
+    app.manage(BetaItem(beta_i.clone()));
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip(tx.tray_tip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
             "show" => show_main(app),
+            "update" => update_ui::spawn_manual_check(app.clone(), sh_menu.clone()),
+            // the check mark already flipped when the item was clicked; the setting follows the item
+            "beta" => update_ui::set_beta(&sh_menu, beta_i_ev.is_checked().unwrap_or(false)),
             "quit" => quit(app, &sh_menu),
             _ => {}
         })
@@ -368,6 +401,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let sh_nav = sh.clone();
             let sh_new = sh.clone();
+            let (nav_app, nav_sh) = (handle.clone(), sh.clone());
             let tx = t(&sh);
             WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
                 .title(tx.app_title)
@@ -377,6 +411,13 @@ pub fn run() {
                 // Links: the app's own origin stays in the window; every other http(s) link opens in the browser;
                 // any other scheme (file:, javascript:, ...) is refused.
                 .on_navigation(move |u| {
+                    if u.scheme() == "qai-shell" {
+                        if let Some(a) = update_ui::parse_page_action(u.as_str()) {
+                            diag::log(&format!("update: page asked for {a:?}"));
+                            on_page_action(nav_app.clone(), nav_sh.clone(), a);
+                        }
+                        return false; // never a real navigation
+                    }
                     if u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost") || is_same_origin(u, sh_nav.port) {
                         return true;
                     }
@@ -407,6 +448,7 @@ pub fn run() {
                     });
                 }
             } else {
+                update_ui::spawn_auto_check(handle.clone(), sh.clone());
                 let h = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(500));

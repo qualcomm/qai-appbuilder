@@ -17,6 +17,8 @@
 // =============================================================================
 
 const settings = {
+  update_channel_hint: "Also announce test versions (x.y.z-beta.N). Off: only full releases are announced.",
+  update_channel_title: "Receive beta versions",
   advanced: "Advanced",
   appearance: "Appearance",
   dark: "Dark",

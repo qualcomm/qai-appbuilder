@@ -70,6 +70,7 @@ from qai.platform.qairt_switch import (
     UnsupportedPlatformError,
     appbuilder_wheel_asset_name,
 )
+from qai.platform.uv_env import uv_env
 
 __all__ = [
     "CompatibleExtensionInstaller",
@@ -546,7 +547,6 @@ class CompatibleExtensionInstaller:
                 "install",
                 "--python",
                 str(self._python_exe),
-                "--native-tls",
                 "--reinstall",
                 "--no-deps",
                 str(wheel_path),
@@ -567,6 +567,7 @@ class CompatibleExtensionInstaller:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
+                env=uv_env(),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

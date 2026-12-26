@@ -42,6 +42,7 @@ import {
   hidePermanently as hideModeIntroPermanently,
   type IntroMode,
 } from "@/composables/useModeIntroCardVisibility";
+import UpdateChannelCard from "@/components/settings/UpdateChannelCard.vue";
 import { useFontSize } from "@/composables/useFontSize";
 
 const { t } = useI18n();
@@ -507,6 +508,9 @@ const globalFontSizePx = computed<number>({
           </button>
         </div>
       </section>
+
+      <!-- ═══ Update channel (browser edition only; the desktop shell has it in the tray) ═══ -->
+      <UpdateChannelCard />
 
       <!-- ═══ Security ═══ -->
       <div class="config-group">

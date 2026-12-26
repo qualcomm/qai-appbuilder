@@ -17,6 +17,8 @@
 // =============================================================================
 
 const settings = {
+  update_channel_hint: "同时提示测试版本(x.y.z-beta.N)。关闭时只提示正式版。",
+  update_channel_title: "接收测试版(beta)",
   advanced: "高级",
   appearance: "外观",
   dark: "深色",

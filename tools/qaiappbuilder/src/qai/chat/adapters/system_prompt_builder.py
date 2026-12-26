@@ -1099,7 +1099,7 @@ def _build_python_env_context() -> str:
     python_path = sys.executable or "<unknown>"
     has_uv = bool(shutil.which("uv"))
     install_cmd = (
-        "uv pip install --native-tls"
+        "uv pip install --system-certs"
         if has_uv
         else "pip install --trusted-host pypi.org "
         "--trusted-host files.pythonhosted.org"

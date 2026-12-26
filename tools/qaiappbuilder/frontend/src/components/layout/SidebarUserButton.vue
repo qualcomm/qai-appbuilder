@@ -41,6 +41,10 @@ import { useConfirm } from "@/composables/useConfirm";
 import { useReboot } from "@/composables/useReboot";
 import { useToast } from "@/composables/useToast";
 import {
+  checkForUpdateNow,
+  updateChecking,
+} from "@/composables/useUpdateNotice";
+import {
   COPY_LOG_LINES,
   EXPORT_LOG_LINES,
   copyText,
@@ -158,6 +162,39 @@ async function contactSupport(): Promise<void> {
     icon: "✉️",
   });
   if (copy && (await copyText(email))) toast.success(t("auth.email_copied"));
+}
+
+/**
+ * Explicit "Check for updates" (browser edition: notify only, nothing is downloaded). The menu closes at once and
+ * the result comes back as a toast; a newer version also brings the notice strip back at the top of the page.
+ */
+async function checkUpdate(): Promise<void> {
+  close();
+  toast.info(t("auth.check_update_checking"));
+  const r = await checkForUpdateNow();
+  switch (r.kind) {
+    case "available":
+      toast.success(
+        t(r.info.prerelease ? "auth.check_update_available_beta" : "auth.check_update_available", {
+          latest: r.info.latest ?? "",
+          current: r.info.current,
+        }),
+      );
+      break;
+    case "up_to_date":
+      toast.success(t("auth.check_update_latest", { current: r.info.current }));
+      break;
+    case "unknown":
+      toast.warning(t("auth.check_update_unknown"));
+      break;
+    case "signin":
+      toast.warning(t("auth.check_update_signin"));
+      break;
+    case "desktop":
+      break; // the desktop shell shows the result in its own dialog
+    default:
+      toast.error(t("auth.check_update_error"));
+  }
 }
 
 async function copyBackendLog(): Promise<void> {
@@ -339,6 +376,29 @@ onBeforeUnmount(() => {
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
           <span class="sidebar-user-item-label">{{ t("auth.export_backend_log") }}</span>
+        </button>
+
+        <!-- Check for updates (notify only; a newer version also shows the strip at the top of the page). -->
+        <button
+          type="button"
+          class="sidebar-user-item"
+          role="menuitem"
+          :disabled="updateChecking"
+          data-testid="sidebar-user-check-update"
+          @click="checkUpdate"
+        >
+          <svg
+            class="sidebar-user-item-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path d="M21 12a9 9 0 1 1-3-6.7" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span class="sidebar-user-item-label">{{ t("auth.check_update") }}</span>
         </button>
 
         <!-- Contact support: the backend opens the default mail client on a

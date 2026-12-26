@@ -50,6 +50,8 @@ import AppHeader from "@/components/layout/AppHeader.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
 import AppMain from "@/components/layout/AppMain.vue";
 import AppToastHost from "@/components/layout/AppToastHost.vue";
+import UpdateNotice from "@/components/layout/UpdateNotice.vue";
+import { retryUpdateCheck } from "@/composables/useUpdateNotice";
 import ConfirmDialog from "@/components/layout/ConfirmDialog.vue";
 import AppCommandPalette from "@/components/layout/AppCommandPalette.vue";
 import RebootOverlay from "@/components/layout/RebootOverlay.vue";
@@ -383,7 +385,11 @@ if (typeof document !== "undefined") {
 watch(
   () => auth.authenticated,
   (now, prev) => {
-    if (now && !prev) startSessionKeepAlive();
+    if (now && !prev) {
+      startSessionKeepAlive();
+      // the update lookup needs a session: if it was refused before sign-in, ask again now
+      retryUpdateCheck();
+    }
     if (!now && prev) stopSessionKeepAlive();
   },
 );
@@ -785,6 +791,7 @@ onBeforeUnmount(() => {
       ></div>
       <div class="main-content">
         <AppHeader />
+        <UpdateNotice />
         <AppMain />
       </div>
     </div>

@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from qai.platform.package_mutation import PackageMutationLock, classify_pip_error
+from qai.platform.uv_env import uv_env
 
 logger = logging.getLogger("qai.app_builder.dep_checker")
 
@@ -445,6 +446,7 @@ class DynamicPackDepChecker:
                 cmd = self._build_install_cmd(specs, no_deps=use_no_deps)
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
+                    env=uv_env(),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
@@ -509,7 +511,6 @@ class DynamicPackDepChecker:
                 "install",
                 "--python",
                 str(self._python_exe),
-                "--native-tls",
                 "--allow-insecure-host",
                 "pypi.org",
                 "--allow-insecure-host",
