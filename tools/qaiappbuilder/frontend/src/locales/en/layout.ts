@@ -38,6 +38,10 @@ const layout = {
   skip_to_content: "Skip to main content",
   switch_to_dark: "Switch to dark theme",
   switch_to_light: "Switch to light theme",
+  update_available: "A new version {latest} is available (you have {current}).",
+  update_available_beta: "A new beta version {latest} is available (you have {current}).",
+  update_dismiss: "Dismiss",
+  update_view: "View release",
 };
 
 export default layout;

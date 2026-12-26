@@ -156,6 +156,9 @@ dependencies = [
 
   # tools / process
   "psutil>=6.0,<8.0",
+  # Needed by the built-in ssh-toolkit extension (factory/extensions/ssh-toolkit/extension.json, requires.python):
+  # a built-in extension must work right after setup, without an "Install dependencies" click.
+  "paramiko>=5.0,<6.0",
 
   # IM channel SDKs used by inbound transports (S9 PR-093 D-3 / D-4).
   # Both are runtime dependencies in the legacy stack (see old

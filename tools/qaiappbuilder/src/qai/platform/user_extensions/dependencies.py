@@ -18,6 +18,8 @@ from collections.abc import Sequence
 
 from packaging.requirements import InvalidRequirement, Requirement
 
+from qai.platform.uv_env import uv_env
+
 __all__ = ["DependencyError", "install_requirements"]
 
 _TIMEOUT_S = 600
@@ -43,7 +45,7 @@ def install_requirements(requirements: Sequence[str]) -> None:
         return
     uv = shutil.which("uv")
     command = (
-        [uv, "pip", "install", "--python", sys.executable, "--native-tls", *specs]
+        [uv, "pip", "install", "--python", sys.executable, *specs]
         if uv
         else [sys.executable, "-m", "pip", "install", "--prefer-binary", *specs]
     )
@@ -55,6 +57,7 @@ def install_requirements(requirements: Sequence[str]) -> None:
             errors="replace",
             timeout=_TIMEOUT_S,
             check=False,
+            env=uv_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DependencyError(f"{type(exc).__name__}: {exc}") from None

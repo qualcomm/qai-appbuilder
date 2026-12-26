@@ -28,6 +28,18 @@ pub struct T {
     pub tray_show: &'static str,
     pub tray_quit: &'static str,
     pub tray_tip: &'static str,
+    pub tray_update: &'static str,
+    pub tray_beta: &'static str,
+    pub upd_beta_tag: &'static str,
+    pub upd_connecting: &'static str,
+    pub upd_busy: &'static str,
+    pub upd_downloading: &'static str,
+    pub upd_latest: &'static str,
+    pub upd_check_failed: &'static str,
+    pub upd_available: &'static str,
+    pub upd_manual: &'static str,
+    pub upd_download_failed: &'static str,
+    pub upd_ready: &'static str,
     pub close_title: &'static str,
     pub close_main: &'static str,
     pub close_content: &'static str,
@@ -68,6 +80,27 @@ static ZH: T = T {
     tray_show: "显示窗口",
     tray_quit: "退出",
     tray_tip: "QAI Appbuilder(后台运行中)",
+    tray_update: "检查更新",
+    tray_beta: "接收测试版(beta)",
+    upd_beta_tag: " 测试版",
+    upd_connecting: "正在连接下载源,准备下载 QAI Appbuilder v{ver}…",
+    upd_busy: "{line}\n\n下载完成后会提示安装,无需重复检查。",
+    upd_downloading: "正在下载 QAI Appbuilder v{ver}:{pct}%({done}/{total} MB)",
+    upd_latest: "当前版本 {ver} 已是最新。",
+    upd_check_failed: "检查更新失败(请检查网络或代理):",
+    upd_available: "发现新版本 {ver}(当前 {cur})。
+
+{notes}
+
+是否现在下载更新?
+是 = 下载;否 = 稍后提醒;取消 = 跳过此版本。",
+    upd_manual: "发现新版本 {ver}。当前安装位置无法自动更新(不是安装程序登记的位置、不可写或路径含非 ASCII 字符)。
+
+是否打开下载页面手动更新?",
+    upd_download_failed: "下载或校验更新失败,可稍后重试,或到 GitHub 发布页手动下载:",
+    upd_ready: "新版本 {ver} 已下载并校验完成。
+
+现在退出并安装?(安装完成后会自动重新打开)",
     close_title: "QAI Appbuilder",
     close_main: "要关闭 QAI Appbuilder 吗?",
     close_content: "退出会停止后台服务;最小化到托盘则服务继续运行,可从系统托盘重新打开。",
@@ -98,6 +131,27 @@ static EN: T = T {
     tray_show: "Show window",
     tray_quit: "Quit",
     tray_tip: "QAI Appbuilder (running in background)",
+    tray_update: "Check for updates",
+    tray_beta: "Receive beta versions",
+    upd_beta_tag: " (beta)",
+    upd_connecting: "Connecting to download QAI Appbuilder v{ver}…",
+    upd_busy: "{line}\n\nYou will be asked to install when the download finishes.",
+    upd_downloading: "Downloading QAI Appbuilder v{ver}: {pct}% ({done}/{total} MB)",
+    upd_latest: "Version {ver} is the latest.",
+    upd_check_failed: "Could not check for updates (check the network or proxy):",
+    upd_available: "A new version {ver} is available (you have {cur}).
+
+{notes}
+
+Download the update now?
+Yes = download; No = remind me later; Cancel = skip this version.",
+    upd_manual: "A new version {ver} is available, but this copy cannot update itself (it is not the install the setup program registered, it is not writable, or the path has non-ASCII characters).
+
+Open the download page to update manually?",
+    upd_download_failed: "Downloading or verifying the update failed. Try again later, or download it from the GitHub release page:",
+    upd_ready: "Version {ver} is downloaded and verified.
+
+Quit and install now? (the app reopens when the installation is done)",
     close_title: "QAI Appbuilder",
     close_main: "Close QAI Appbuilder?",
     close_content: "Quitting stops the background service; minimizing to the tray keeps it running and you can reopen the window from the system tray.",

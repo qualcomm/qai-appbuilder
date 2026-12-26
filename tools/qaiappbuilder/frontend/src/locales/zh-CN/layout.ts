@@ -38,6 +38,10 @@ const layout = {
   skip_to_content: "跳到主内容",
   switch_to_dark: "切换到深色主题",
   switch_to_light: "切换到浅色主题",
+  update_available: "发现新版本 {latest}(当前 {current})。",
+  update_available_beta: "发现新的测试版 {latest}(当前 {current})。",
+  update_dismiss: "忽略",
+  update_view: "查看发布页",
 };
 
 export default layout;

@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from qai.platform.logging import get_logger
+from qai.platform.uv_env import uv_env
 
 __all__ = [
     "choose_entry",
@@ -266,6 +267,7 @@ def _default_runner(cmd: list[str], timeout: int) -> tuple[int, str]:
             capture_output=True,
             timeout=timeout,
             check=False,
+            env=uv_env(),
         )
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s: {' '.join(cmd[:4])} ..."
@@ -548,7 +550,7 @@ def _install_wheel_blocking(
     #    the whole install instead of leaving the venv half-populated.
     targets = [str(w) for w in (wheel, *restore)]
     if uv_path:
-        cmd = [uv_path, "pip", "install", "--python", str(vpy), "--native-tls"]
+        cmd = [uv_path, "pip", "install", "--python", str(vpy)]
         for f in constraint_files:
             cmd += ["-c", str(f)]
         cmd.extend(targets)

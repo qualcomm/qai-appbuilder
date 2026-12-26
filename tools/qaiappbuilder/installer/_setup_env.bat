@@ -435,6 +435,10 @@ call :builder
 if errorlevel 1 goto :fail_builder
 :builder_done
 
+REM Everything succeeded: record which environment this is. An in-place update (installer /UPDATE=1) compares
+REM envs_fingerprint.txt of the new package with this file and skips this whole script when they are equal.
+if exist "envs_fingerprint.txt" copy /y "envs_fingerprint.txt" "data\config\env_fingerprint.txt" >nul
+
 call :timing_summary "OK"
 REM QAI_DIST_WARN_OFF=1 suppresses the "dist is missing" hint (for callers that build it afterwards).
 if "%QAI_DIST_WARN_OFF%"=="1" goto :dist_warn_done
