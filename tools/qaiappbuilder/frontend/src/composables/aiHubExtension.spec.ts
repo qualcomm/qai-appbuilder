@@ -1,0 +1,185 @@
+// ---------------------------------------------------------------------
+// Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: BSD-3-Clause
+// ---------------------------------------------------------------------
+
+// The built-in ai-hub front end, loaded by the real extension loader.
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+
+const rows = [
+  { model_id: "m3", name: "squeezenet1_1_float", type: "QNN DLC", device: "Snapdragon X Elite CRD", origin: "compiled", intermediate: false },
+  { model_id: "m1", name: "squeezenet1_1_float", type: "ONNX", device: null, origin: "uploaded", intermediate: false },
+];
+const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
+  if (path.endsWith("/host")) return { default_site: "china", download_dir: "C:/WoS_AI", has_token: { china: true, global: false } };
+  if (path.includes("/models?")) return { items: rows, total: 41, page: 1, pages: 3, types: ["ONNX", "QNN DLC"] };
+  if (path.includes("/devices")) return { devices: [{ name: "Snapdragon X Elite CRD", system: "Windows", htp: "v73" }] };
+  if (path.endsWith("/report")) return { execution_summary: {} };
+  if (path.includes("/tasks?")) {
+    const page = Number(new URL("http://x" + path).searchParams.get("page"));
+    const task = { id: "t1", kind: "profile", state: "done", title: "net-Device", input: {}, output: { layers_by_unit: {} } };
+    return { items: [task], total: 11, page, pages: 2, active: false };
+  }
+  return { id: "t1" };
+});
+vi.mock("@/api/http", () => ({ apiJson: (m: string, p: string, b?: unknown) => apiJson(m, p, b), apiUpload: vi.fn() }));
+vi.mock("@/api/sse", () => ({ apiSSE: vi.fn() }));
+vi.mock("@/composables/chat/usePendingChatSubmit", () => ({ enqueueChatFill: vi.fn(), enqueueChatSubmit: vi.fn() }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({}) }));
+vi.mock("@/stores/ui", () => ({ useUiStore: () => ({ locale: "zh-CN" }) }));
+vi.mock("@/locales", () => ({ getAppI18nGlobal: () => ({ mergeLocaleMessage: vi.fn(), t: (k: string) => k }) }));
+
+import { modeToolbarOf, visibleOverlays } from "./extensionRegistry";
+import { loadExtensionFrontend, useExtensionFrontend } from "./useExtensionFrontend";
+
+describe("ai-hub panel", () => {
+  it("lists models in column order and submits a profile job", async () => {
+    const source = readFileSync("../factory/extensions/ai-hub/frontend/index.js", "utf-8");
+    await loadExtensionFrontend("ai-hub", `data:text/javascript;charset=utf-8,${encodeURIComponent(source)}`);
+    expect(useExtensionFrontend().errorOf("ai-hub")).toBe("");
+
+    const Toolbar = modeToolbarOf("ai-hub") as any;
+    const bar = mount(Toolbar, { props: { tab: {}, shell: "classic", exitable: true, exit: vi.fn(), fillPrompt: vi.fn() } });
+    await flushPromises();
+    // one button opens the panel; the tabs are inside it
+    expect(bar.findAll("button").map((b) => b.attributes("data-testid"))).toEqual(["mode-frame-exit", "aih-open"]);
+    await bar.get('[data-testid="aih-open"]').trigger("click");
+    await flushPromises();
+
+    const Panel = visibleOverlays(null)[0]!.component as any;
+    const w = mount(Panel, { props: { open: true, shell: "classic" } });
+    await flushPromises();
+    expect(w.findAll("th").slice(0, 4).map((c) => c.text())).toEqual(
+      ["colId", "colName", "colType", "colDevice"].map((k) => "ext.ai_hub." + k),
+    );
+    const selected = () => w.findAll('[role="tab"][aria-selected="true"]').map((b) => b.attributes("data-testid"));
+    expect(selected()).toEqual(["aih-tab-models"]);
+    expect(w.get('[data-testid="aih-tab-models"]').classes()).toContain("aih-tab--active");
+    const cells = w.findAll("tbody tr")[1]!.findAll("td");
+    expect(cells[3]!.text()).toBe("None");
+    expect(w.findAll('[data-testid="aih-download"]')).toHaveLength(1);
+
+    // only a source model offers Compile; clicking an id copies it
+    expect(w.findAll('[data-testid="aih-compile"]')).toHaveLength(1);
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await w.findAll('[data-testid="aih-id"]')[1]!.trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith("m1");
+    expect(w.get('[data-testid="aih-copied"]').text()).toBe("ext.ai_hub.copied");
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    await w.findAll('[data-testid="aih-id"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(w.get('[data-testid="aih-copied"]').text()).toBe("ext.ai_hub.copyFailed");
+    await w.get('[data-testid="aih-compile"]').trigger("click");
+    await flushPromises();
+    expect((w.get('[data-testid="aih-model"]').element as HTMLInputElement).value).toBe("m1");
+    expect(w.find('[data-testid="aih-runtime"]').exists()).toBe(true);
+    await w.get('[data-testid="aih-tab-models"]').trigger("click");
+    await flushPromises();
+
+    // "Profile" on a row moves to the form with the model id filled in
+    await w.findAll("tbody tr")[0]!.findAll("button").at(-1)!.trigger("click");
+    await flushPromises();
+    expect((w.get('[data-testid="aih-model"]').element as HTMLInputElement).value).toBe("m3");
+    // the device the model was compiled for is already chosen
+    expect((w.get('[data-testid="aih-device"]').element as HTMLSelectElement).value).toBe("Snapdragon X Elite CRD");
+    expect(w.get('[data-testid="aih-submit"]').attributes("disabled")).toBeUndefined();
+    // the action sits in the footer, outside the scrolling body
+    expect(w.find('[data-testid="aih-foot"] [data-testid="aih-submit"]').exists()).toBe(true);
+    await w.get('[data-testid="aih-device"]').setValue("Snapdragon X Elite CRD");
+    await w.get('[data-testid="aih-submit"]').trigger("click");
+    await flushPromises();
+    const post = apiJson.mock.calls.find((c) => c[1] === "/api/ext/ai-hub/profile")!;
+    expect(post[0]).toBe("POST");
+    expect(JSON.stringify(post[2])).toContain("m3");
+    // keys are entered here: only the filled one is written, then verified
+    await w.get('[data-testid="aih-tab-settings"]').trigger("click");
+    await flushPromises();
+    // a saved key is verified on opening; an unset one says so and cannot be deleted
+    expect(w.find('[data-testid="aih-ok-china"]').exists()).toBe(true);
+    expect(w.get('[data-testid="aih-state-global"]').text()).toBe("ext.ai_hub.keyUnset");
+    expect(w.find('[data-testid="aih-del-global"]').exists()).toBe(false);
+    const yes = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await w.get('[data-testid="aih-del-china"]').trigger("click");
+    await flushPromises();
+    expect(JSON.stringify(apiJson.mock.calls.find((c) => c[0] === "PUT")![2])).toContain(`"api_token_china":null`);
+    yes.mockRestore();
+    apiJson.mockClear();
+    await w.get('[data-testid="aih-key-global"]').setValue(" new-key ");
+    await w.get('[data-testid="aih-save"]').trigger("click");
+    await flushPromises();
+    const put = apiJson.mock.calls.find((c) => c[0] === "PUT")!;
+    expect(put[1]).toBe("/api/extensions/ai-hub/config");
+    expect(JSON.stringify(put[2])).toContain("api_token_global");
+    expect(JSON.stringify(put[2])).not.toContain("api_token_china");
+    expect(apiJson.mock.calls.some((c) => c[1] === "/api/ext/ai-hub/check?site=global")).toBe(true);
+    expect((w.get('[data-testid="aih-key-global"]').element as HTMLInputElement).value).toBe("");
+    expect(w.find('[data-testid="aih-ok-global"]').exists()).toBe(true);
+    // the download folder: a relative path is refused, a full one is saved alone
+    const puts = () => apiJson.mock.calls.filter((c) => c[0] === "PUT");
+    expect((w.get('[data-testid="aih-dir"]').element as HTMLInputElement).value).toBe("C:/WoS_AI");
+    await w.get('[data-testid="aih-dir"]').setValue("models");
+    await w.get('[data-testid="aih-save"]').trigger("click");
+    await flushPromises();
+    expect(puts()).toHaveLength(1);
+    expect(w.get('[data-testid="aih-error"]').text()).toBe("ext.ai_hub.dirInvalid");
+    await w.get('[data-testid="aih-dir"]').setValue("D:/models");
+    await w.get('[data-testid="aih-save"]').trigger("click");
+    await flushPromises();
+    expect(JSON.stringify(puts()[1]![2])).toContain("D:/models");
+    expect(JSON.stringify(puts()[1]![2])).not.toContain("api_token");
+    // devices: searched locally, and a row carries its device to the form
+    await w.get('[data-testid="aih-tab-devices"]').trigger("click");
+    await flushPromises();
+    expect(w.get('[data-testid="aih-device-pages"]').text()).toContain("1 | 1 (1");
+    await w.get('[data-testid="aih-device-search"]').setValue("nothing");
+    expect(w.find('[data-testid="aih-device-profile"]').exists()).toBe(false);
+    await w.get('[data-testid="aih-device-search"]').setValue("v73");
+    expect(w.findAll("tbody td").map((c) => c.text())).toContain("Windows");
+    await w.get('[data-testid="aih-device-search"]').setValue("x_elite");
+    await w.get('[data-testid="aih-device-profile"]').trigger("click");
+    await flushPromises();
+    expect((w.get('[data-testid="aih-device"]').element as HTMLSelectElement).value).toBe("Snapdragon X Elite CRD");
+
+    // tasks: paging, search, report download, delete and clear
+    const calls = (start: string) => apiJson.mock.calls.filter((c) => c[1].startsWith("/api/ext/ai-hub/tasks" + start));
+    await w.get('[data-testid="aih-tab-tasks"]').trigger("click");
+    await flushPromises();
+    expect(selected()).toEqual(["aih-tab-tasks"]);
+    expect(w.get('[data-testid="aih-task-pages"]').text()).toContain("1 | 2 (11");
+    await w.get('[data-testid="aih-task-next"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 5));
+    await flushPromises();
+    expect(calls("?").at(-1)![1]).toContain("page=2");
+    await w.get('[data-testid="aih-task-search"]').setValue("net");
+    await new Promise((r) => setTimeout(r, 300));
+    await flushPromises();
+    expect(calls("?").at(-1)![1]).toContain("q=net&page=1");
+    expect(calls("?").at(-1)![1]).toContain("site=china");
+
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await w.get('[data-testid="aih-report"]').trigger("click");
+    await flushPromises();
+    expect(calls("/t1/report")).toHaveLength(1);
+    expect(click).toHaveBeenCalledOnce();
+
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await w.get('[data-testid="aih-remove"]').trigger("click");
+    await flushPromises();
+    const deletes = () => apiJson.mock.calls.filter((c) => c[0] === "DELETE").map((c) => c[1]);
+    expect(deletes()).toEqual([]);
+    confirm.mockReturnValue(true);
+    await w.get('[data-testid="aih-remove"]').trigger("click");
+    await flushPromises();
+    await w.get('[data-testid="aih-clear"]').trigger("click");
+    await flushPromises();
+    expect(deletes()).toEqual(["/api/ext/ai-hub/tasks/t1", "/api/ext/ai-hub/tasks?site=china"]);
+    w.unmount();
+    bar.unmount();
+  });
+});
