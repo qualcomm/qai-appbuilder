@@ -1,3 +1,8 @@
+// ---------------------------------------------------------------------
+// Copyright (c) 2026 Qualcomm Technologies, Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: BSD-3-Clause
+// ---------------------------------------------------------------------
+
 // AI Hub toolbar: site switch and the models, compile, profile and tasks windows.
 
 const BASE = "/api/ext/ai-hub";
