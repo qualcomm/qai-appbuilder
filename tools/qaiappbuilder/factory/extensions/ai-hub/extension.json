@@ -1,0 +1,90 @@
+{
+  "name": "ai-hub",
+  "version": "0.1.0",
+  "api_version": 2,
+  "description": {
+    "en": "Compile and profile models on Qualcomm AI Hub cloud devices (China and global sites), and manage the models of your account.",
+    "zh-CN": "在 Qualcomm AI Hub 云端设备上编译和测速模型(中国站与全球站),并管理账号内的模型。",
+    "zh-TW": "在 Qualcomm AI Hub 雲端裝置上編譯和測速模型(中國站與全球站),並管理帳號內的模型。"
+  },
+  "display_name": {
+    "en": "AI Hub",
+    "zh-CN": "AI Hub",
+    "zh-TW": "AI Hub"
+  },
+  "python_package": "qai_ext_ai_hub",
+  "frontend": "frontend/index.js",
+  "requires": {
+    "python": ["qai-hub>=0.55.0,<0.56.0"]
+  },
+  "skills_dir": "skills",
+  "skills": [
+    {
+      "dir": "skills/ai-hub",
+      "editions": ["internal", "external"],
+      "default_mode": "both"
+    }
+  ],
+  "contributes": {
+    "modes": [
+      {
+        "id": "ai-hub",
+        "toolbar_key": "ai_hub",
+        "display_name": {
+          "en": "AI Hub",
+          "zh-CN": "AI Hub",
+          "zh-TW": "AI Hub"
+        },
+        "skill": "ai-hub",
+        "intro_card": false,
+        "toolbar": {
+          "enabled_by_default": true,
+          "order": 83
+        }
+      }
+    ],
+    "tools": [
+      { "name": "aihub_query", "group": "read", "result_category": "query", "mutating": false, "read_only_ok": true },
+      { "name": "aihub_download", "group": "edit", "result_category": "command", "mutating": true },
+      { "name": "aihub_run", "group": "command", "result_category": "command", "mutating": true }
+    ],
+    "settings_schema": {
+      "fields": [
+        {
+          "key": "api_token_china",
+          "type": "secret",
+          "label": {
+            "en": "API token (China site, aihub.qualcomm.cn)",
+            "zh-CN": "API Key(中国站 aihub.qualcomm.cn)",
+            "zh-TW": "API Key(中國站 aihub.qualcomm.cn)"
+          }
+        },
+        {
+          "key": "api_token_global",
+          "type": "secret",
+          "label": {
+            "en": "API token (global site, aihub.qualcomm.com)",
+            "zh-CN": "API Key(全球站 aihub.qualcomm.com)",
+            "zh-TW": "API Key(全球站 aihub.qualcomm.com)"
+          }
+        },
+        {
+          "key": "default_site",
+          "type": "select",
+          "default": "global",
+          "label": { "en": "Default site", "zh-CN": "默认站点", "zh-TW": "預設站點" },
+          "options": [
+            { "value": "china", "label": { "en": "China", "zh-CN": "中国站", "zh-TW": "中國站" } },
+            { "value": "global", "label": { "en": "Global", "zh-CN": "全球站", "zh-TW": "全球站" } }
+          ]
+        },
+        {
+          "key": "download_dir",
+          "type": "string",
+          "default": "C:/WoS_AI",
+          "label": { "en": "Download folder", "zh-CN": "下载目录", "zh-TW": "下載目錄" }
+        }
+      ]
+    }
+  }
+}

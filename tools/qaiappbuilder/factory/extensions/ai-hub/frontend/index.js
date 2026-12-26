@@ -1,0 +1,708 @@
+// AI Hub toolbar: site switch and the models, compile, profile and tasks windows.
+
+const BASE = "/api/ext/ai-hub";
+const PANEL = "ai-hub:panel";
+const PREFIX = "ext.ai_hub.";
+const RUNTIMES = ["", "qnn_dlc", "qnn_context_binary", "tflite", "onnx", "precompiled_qnn_onnx"];
+// source formats that AI Hub can compile
+const COMPILABLE = ["ONNX", "AIMET ONNX", "TorchScript", "Torch exported program"];
+const TABS = ["models", "devices", "compile", "profile", "tasks", "settings"];
+
+const EN = {
+  mode: "AI Hub", open: "Open panel", site: "Site", china: "China", global: "Global",
+  models: "Models", compile: "Compile", profile: "Profile", tasks: "Tasks", close: "Close",
+  noToken: "No API key for this site. Add it on the Settings tab.",
+  settings: "Settings", devices: "Devices", colSystem: "System", colChip: "Chipset", searchDevices: "Search name, system, HTP or chipset", noDevices: "No matching devices.", keyChina: "China site (aihub.qualcomm.cn)", keyGlobal: "Global site (aihub.qualcomm.com)",
+  keySaved: "Saved. Enter a new key to replace it.", checking: "Checking the saved key...",
+  delKey: "Delete key", confirmDelKey: "Delete the saved API key of this site?", keyUnset: "Not set", save: "Save", apiKeys: "API keys", downloadDir: "Download folder", savedOk: "Saved",
+  dirHint: "Downloads are saved here. Chat can only upload model files from this folder. Empty restores the default.",
+  dirInvalid: "Enter a full path, such as C:/WoS_AI",
+  keyOk: "Key verified", keyHint: "Copy the key from your AI Hub account page.", getKey: "Open account page",
+  search: "Search model ID, name or device", allTypes: "All types", intermediate: "Show intermediate files",
+  refresh: "Refresh", loading: "Loading...", empty: "No models found.",
+  colId: "Model ID", colName: "Model name", colType: "Type", colDevice: "Target device",
+  unknown: "Unknown", middle: "intermediate", copy: "Click to copy", copied: "Copied", copyFailed: "Cannot copy here, select the ID by hand", download: "Download", use: "Profile",
+  total: "total", prev: "Previous", next: "Next",
+  model: "Model: file path or model ID", device: "Device", chooseDevice: "Choose a device",
+  name: "Model name (optional)", runtime: "Target runtime", auto: "Platform default",
+  specs: "Input shapes (e.g. image:1,3,224,224)", submit: "Submit",
+  upload: "A local file is uploaded to AI Hub.",
+  noTasks: "No tasks yet.", searchTasks: "Search name, device, model ID or state", noMatch: "No matching tasks.",
+  remove: "Delete", clear: "Clear finished", report: "Download report",
+  confirmRemove: "Delete this task record? Its profile report is deleted too.",
+  confirmClear: "Delete all finished task records of this site and their profile reports? Downloaded models are kept.", tasksHint: "Compile, profile and download jobs, submitted here or from chat.", openWeb: "Open in AI Hub", inference: "Inference", memory: "Peak memory",
+  load: "First / warm load", layers: "Layers", saved: "Saved to",
+  s_preparing: "Preparing", s_uploading: "Uploading", s_running: "Running", s_done: "Done",
+  s_failed: "Failed", s_canceled: "Canceled",
+};
+
+const ZH_CN = {
+  mode: "AI Hub", open: "打开面板", site: "站点", china: "中国站", global: "全球站",
+  models: "模型", compile: "编译", profile: "测速", tasks: "任务", close: "关闭",
+  noToken: "该站点还没有 API Key,请在“设置”页签填写。",
+  settings: "设置", devices: "设备", colSystem: "系统", colChip: "芯片", searchDevices: "搜索名称、系统、HTP 或芯片", noDevices: "没有匹配的设备。", keyChina: "中国站(aihub.qualcomm.cn)", keyGlobal: "全球站(aihub.qualcomm.com)",
+  keySaved: "已保存。输入新的 Key 可替换。", checking: "正在验证已保存的 Key...",
+  delKey: "删除 Key", confirmDelKey: "删除该站点已保存的 API Key?", keyUnset: "未设置", save: "保存", apiKeys: "API Key", downloadDir: "下载目录", savedOk: "已保存",
+  dirHint: "下载的模型保存在这里;聊天里也只能上传该目录下的模型文件。留空恢复默认值。",
+  dirInvalid: "请输入完整路径,例如 C:/WoS_AI",
+  keyOk: "Key 验证通过", keyHint: "Key 在 AI Hub 账号页面复制。", getKey: "打开账号页面",
+  search: "搜索 Model ID、模型名称或设备", allTypes: "全部类型", intermediate: "显示中间文件",
+  refresh: "刷新", loading: "加载中...", empty: "没有找到模型。",
+  colId: "Model ID", colName: "模型名称", colType: "类型", colDevice: "目标设备",
+  unknown: "未知", middle: "中间", copy: "点击复制", copied: "已复制", copyFailed: "无法自动复制,请手动选中", download: "下载", use: "测速",
+  total: "条", prev: "上一页", next: "下一页",
+  model: "模型:文件路径或 Model ID", device: "设备", chooseDevice: "请选择设备",
+  name: "模型名称(可选)", runtime: "目标运行时", auto: "平台默认",
+  specs: "输入尺寸(如 image:1,3,224,224)", submit: "提交",
+  upload: "本地文件会上传到 AI Hub。",
+  noTasks: "还没有任务。", searchTasks: "搜索名称、设备、Model ID 或状态", noMatch: "没有匹配的任务。",
+  remove: "删除", clear: "清空已结束", report: "下载报告",
+  confirmRemove: "删除这条任务记录?它的测速报告会一起删除。",
+  confirmClear: "删除当前站点所有已结束的任务记录和测速报告?已下载的模型会保留。", tasksHint: "这里是编译、测速和下载任务的记录(界面和聊天里提交的都在内)。", openWeb: "在 AI Hub 中查看", inference: "推理耗时", memory: "峰值内存",
+  load: "首次 / 再次加载", layers: "运行单元层数", saved: "已保存到",
+  s_preparing: "准备中", s_uploading: "上传中", s_running: "运行中", s_done: "完成",
+  s_failed: "失败", s_canceled: "已取消",
+};
+
+const ZH_TW = {
+  mode: "AI Hub", open: "開啟面板", site: "站點", china: "中國站", global: "全球站",
+  models: "模型", compile: "編譯", profile: "測速", tasks: "任務", close: "關閉",
+  noToken: "該站點尚無 API Key,請在「設定」分頁填寫。",
+  settings: "設定", devices: "裝置", colSystem: "系統", colChip: "晶片", searchDevices: "搜尋名稱、系統、HTP 或晶片", noDevices: "沒有符合的裝置。", keyChina: "中國站(aihub.qualcomm.cn)", keyGlobal: "全球站(aihub.qualcomm.com)",
+  keySaved: "已儲存。輸入新的 Key 可取代。", checking: "正在驗證已儲存的 Key...",
+  delKey: "刪除 Key", confirmDelKey: "刪除該站點已儲存的 API Key?", keyUnset: "未設定", save: "儲存", apiKeys: "API Key", downloadDir: "下載目錄", savedOk: "已儲存",
+  dirHint: "下載的模型儲存在這裡;聊天中也只能上傳該目錄下的模型檔案。留空恢復預設值。",
+  dirInvalid: "請輸入完整路徑,例如 C:/WoS_AI",
+  keyOk: "Key 驗證通過", keyHint: "Key 在 AI Hub 帳號頁面複製。", getKey: "開啟帳號頁面",
+  search: "搜尋 Model ID、模型名稱或裝置", allTypes: "全部類型", intermediate: "顯示中間檔案",
+  refresh: "重新整理", loading: "載入中...", empty: "找不到模型。",
+  colId: "Model ID", colName: "模型名稱", colType: "類型", colDevice: "目標裝置",
+  unknown: "未知", middle: "中間", copy: "點擊複製", copied: "已複製", copyFailed: "無法自動複製,請手動選取", download: "下載", use: "測速",
+  total: "筆", prev: "上一頁", next: "下一頁",
+  model: "模型:檔案路徑或 Model ID", device: "裝置", chooseDevice: "請選擇裝置",
+  name: "模型名稱(選填)", runtime: "目標執行環境", auto: "平台預設",
+  specs: "輸入尺寸(如 image:1,3,224,224)", submit: "提交",
+  upload: "本機檔案會上傳到 AI Hub。",
+  noTasks: "尚無任務。", searchTasks: "搜尋名稱、裝置、Model ID 或狀態", noMatch: "沒有符合的任務。",
+  remove: "刪除", clear: "清空已結束", report: "下載報告",
+  confirmRemove: "刪除這筆任務紀錄?它的測速報告會一併刪除。",
+  confirmClear: "刪除目前站點所有已結束的任務紀錄和測速報告?已下載的模型會保留。", tasksHint: "這裡是編譯、測速和下載任務的紀錄(介面和聊天中提交的都包含在內)。", openWeb: "在 AI Hub 中查看", inference: "推理耗時", memory: "峰值記憶體",
+  load: "首次 / 再次載入", layers: "執行單元層數", saved: "已儲存到",
+  s_preparing: "準備中", s_uploading: "上傳中", s_running: "執行中", s_done: "完成",
+  s_failed: "失敗", s_canceled: "已取消",
+};
+
+const CSS = [
+  ".aih{width:760px;max-width:92vw;height:640px;max-height:70vh;box-sizing:border-box;display:flex;flex-direction:column;gap:8px}",
+  ".aih-head,.aih-row,.aih-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
+  ".aih-head{justify-content:space-between}",
+  ".aih-bar{border-bottom:1px solid var(--border);flex-wrap:nowrap}",
+  ".aih .aih-tabs{gap:2px}",
+  ".aih .aih-tab{background:none;border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;padding:6px 12px;cursor:pointer;color:var(--text-secondary)}",
+  ".aih .aih-tab:hover{background:var(--accent-muted)}",
+  ".aih .aih-tab--active{color:var(--accent);background:var(--accent-light);border-bottom-color:var(--accent);font-weight:600}",
+  ".aih-open--active{color:var(--accent);background:var(--accent-light)}",
+  ".aih-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px}",
+  ".aih-body>*{flex-shrink:0}",
+  ".aih .aih-pager{margin-top:auto}",
+  ".aih .aih-busy{margin-left:auto}",
+  ".aih .rit-btn{border:1px solid var(--border-light);border-radius:6px;padding:3px 10px;cursor:pointer}",
+  ".aih .rit-btn:hover:not(:disabled){border-color:var(--accent);background:var(--accent-muted)}",
+  ".aih .rit-btn:disabled{opacity:.45;cursor:default}",
+  ".aih .aih-foot .rit-btn{min-width:88px;justify-content:center;padding:6px 18px;border-color:var(--accent);color:var(--accent)}",
+  ".aih .aih-foot .rit-btn:disabled{border-color:var(--border-light);color:var(--text-secondary)}",
+  ".aih-foot{display:flex;justify-content:flex-end;align-items:center;gap:8px;border-top:1px solid var(--border);padding-top:8px}",
+  ".aih table{width:100%;border-collapse:collapse;font-size:12px}",
+  ".aih th,.aih td{text-align:left;padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.25)}",
+  ".aih-row .config-input{width:auto}",
+  ".aih-row .aih-grow{flex:1;min-width:200px}",
+  ".aih-err{color:#d9534f;font-size:12px;margin:0}",
+  ".aih-hint{opacity:.7;font-size:12px;margin:0}",
+  ".aih-ok{color:#4caf50;font-size:12px;margin:0}",
+  ".aih-card{border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:8px;font-size:12px}",
+  ".aih-field{display:flex;flex-direction:column;gap:4px;font-size:12px}",
+  ".aih-id{cursor:pointer;text-decoration:underline dotted}",
+  ".aih-x{background:none;border:0;cursor:pointer;color:inherit}",
+].join("");
+
+function makeState(api) {
+  const { ref, reactive } = api.vue;
+  return {
+    shown: ref(false),
+    tab: ref("models"),
+    site: ref("global"),
+    hasToken: ref(true),
+    saved: ref({}),
+    copied: ref(null),
+    keys: reactive({ china: "", global: "" }),
+    checks: ref({}),
+    dir: ref(""),
+    savedDir: ref(""),
+    savedOk: ref(false),
+    devices: ref([]),
+    tasks: ref([]),
+    deviceFilter: reactive({ q: "", page: 1 }),
+    taskPage: ref({ page: 1, pages: 1, total: 0, active: false }),
+    taskFilter: reactive({ q: "", page: 1 }),
+    error: ref(""),
+    busy: ref(false),
+    list: ref(null),
+    filter: reactive({ q: "", type: "", intermediate: false, page: 1 }),
+    form: reactive({ model: "", device: "", name: "", runtime: "qnn_dlc", specs: "" }),
+  };
+}
+
+function makeActions(api, state) {
+  async function call(path, body) {
+    const init = body ? { method: "POST", body: JSON.stringify(body) } : {};
+    return api.http.json(BASE + path, init);
+  }
+
+  async function guard(work) {
+    state.error.value = "";
+    state.busy.value = true;
+    try {
+      await work();
+    } catch (err) {
+      state.error.value = (err && err.message) || String(err);
+    } finally {
+      state.busy.value = false;
+    }
+  }
+
+  async function loadHost() {
+    const host = await call("/host");
+    state.site.value = host.default_site;
+    state.hasToken.value = !!host.has_token[host.default_site];
+    state.saved.value = host.has_token;
+    state.savedDir.value = host.download_dir;
+    state.dir.value = host.download_dir;
+  }
+
+  async function loadModels(refresh) {
+    const f = state.filter;
+    const query = new URLSearchParams({
+      site: state.site.value, q: f.q, type: f.type,
+      show_intermediate: f.intermediate, page: f.page, page_size: 10, refresh: !!refresh,
+    });
+    await guard(async () => { state.list.value = await call("/models?" + query.toString()); });
+  }
+
+  async function loadDevices() {
+    await guard(async () => {
+      const result = await call("/devices?site=" + state.site.value);
+      state.devices.value = result.devices;
+      if (!result.devices.some((d) => d.name === state.form.device)) state.form.device = "";
+    });
+  }
+
+  async function loadTasks() {
+    try {
+      const query = new URLSearchParams({ site: state.site.value, ...state.taskFilter });
+      const result = await call("/tasks?" + query.toString());
+      state.tasks.value = result.items;
+      state.taskPage.value = result;
+      state.taskFilter.page = result.page;
+    } catch (err) {
+      state.error.value = (err && err.message) || String(err);
+    }
+  }
+
+  // id of one task, or nothing to delete every finished one
+  async function removeTasks(id) {
+    if (!window.confirm(api.i18n.t(PREFIX + (id ? "confirmRemove" : "confirmClear")))) return;
+    await guard(async () => {
+      await api.http.json(BASE + "/tasks" + (id ? "/" + id : "?site=" + state.site.value), { method: "DELETE" });
+      await loadTasks();
+    });
+  }
+
+  async function saveReport(task) {
+    await guard(async () => {
+      const report = await call("/tasks/" + task.id + "/report");
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (task.title || task.id) + "-profile.json";
+      link.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  async function show(tab) {
+    state.tab.value = tab;
+    state.error.value = "";
+    state.savedOk.value = false;
+    await guard(loadHost);
+    if (tab === "tasks") return loadTasks();
+    if (tab === "settings") {
+      state.checks.value = {};
+      return verifyKeys(["china", "global"].filter((s) => state.saved.value[s]));
+    }
+    if (!state.hasToken.value) return undefined;
+    if (tab === "models") return loadModels(true);
+    return loadDevices();
+  }
+
+  async function setSite(site) {
+    await guard(async () => {
+      await api.http.json("/api/extensions/ai-hub/config", {
+        method: "PUT", body: JSON.stringify({ values: { default_site: site } }),
+      });
+    });
+    state.list.value = null;
+    state.devices.value = [];
+    state.tasks.value = [];
+    state.taskFilter.page = 1;
+    state.deviceFilter.page = 1;
+    state.filter.page = 1;
+    state.filter.type = "";
+    await show(state.tab.value);
+  }
+
+  // one request per site: "" means the key works, otherwise why it does not
+  async function verifyKeys(sites) {
+    for (const site of sites) {
+      let problem = "";
+      try {
+        await call("/check?site=" + site);
+      } catch (err) {
+        problem = (err && err.message) || String(err);
+      }
+      state.checks.value = Object.assign({}, state.checks.value, { [site]: problem });
+    }
+  }
+
+  async function deleteKey(site) {
+    if (!window.confirm(api.i18n.t(PREFIX + "confirmDelKey"))) return;
+    await guard(async () => {
+      await api.http.json("/api/extensions/ai-hub/config", {
+        method: "PUT", body: JSON.stringify({ values: { ["api_token_" + site]: null } }),
+      });
+      state.checks.value = Object.assign({}, state.checks.value, { [site]: undefined });
+      state.list.value = null;
+      state.devices.value = [];
+      await loadHost();
+    });
+  }
+
+  // only what changed is written; each new key is then tried against its site
+  async function saveSettings() {
+    const entered = ["china", "global"].filter((site) => state.keys[site].trim());
+    const values = {};
+    entered.forEach((site) => { values["api_token_" + site] = state.keys[site].trim(); });
+    const dir = state.dir.value.trim();
+    if (dir !== state.savedDir.value) {
+      // a relative folder would depend on where the server was started
+      const full = !dir || dir.startsWith("/") || dir.startsWith(String.fromCharCode(92, 92)) || dir.charAt(1) === ":";
+      if (!full) {
+        state.error.value = api.i18n.t(PREFIX + "dirInvalid");
+        return;
+      }
+      values.download_dir = dir || null;
+    }
+    state.checks.value = {};
+    state.savedOk.value = false;
+    await guard(async () => {
+      await api.http.json("/api/extensions/ai-hub/config", { method: "PUT", body: JSON.stringify({ values: values }) });
+      entered.forEach((site) => { state.keys[site] = ""; });
+      await loadHost();
+      state.savedOk.value = true;
+      await verifyKeys(["china", "global"].filter((s) => entered.includes(s) || state.saved.value[s]));
+      state.list.value = null;
+      state.devices.value = [];
+    });
+  }
+
+  async function showNewTask() {
+    state.taskFilter.q = "";
+    state.taskFilter.page = 1;
+    state.tab.value = "tasks";
+    await loadTasks();
+  }
+
+  async function submit(kind) {
+    const f = state.form;
+    await guard(async () => {
+      await call("/" + kind, {
+        site: state.site.value, model: f.model, device: f.device, name: f.name,
+        target_runtime: kind === "compile" ? f.runtime : "",
+        input_specs: kind === "compile" ? f.specs : "",
+      });
+      await showNewTask();
+    });
+  }
+
+  async function download(modelId) {
+    await guard(async () => {
+      await call("/downloads", { site: state.site.value, model_id: modelId });
+      await showNewTask();
+    });
+  }
+
+  return { show, setSite, saveSettings, deleteKey, submit, download, loadModels, loadTasks, removeTasks, saveReport };
+}
+
+function makePanel(api, state, actions) {
+  const { h, watch, onUnmounted, defineComponent } = api.vue;
+  const t = (key) => api.i18n.t(PREFIX + key);
+  let timer = null;
+  let searchTimer = null;
+  let copiedTimer = null;
+
+  const button = (label, onClick, extra) =>
+    h("button", Object.assign({ type: "button", class: "rit-btn", onClick: onClick }, extra || {}), label);
+  const field = (label, control) => h("label", { class: "aih-field" }, [h("span", label), control]);
+  const input = (value, onInput, extra) =>
+    h("input", Object.assign({ class: "config-input", value: value, onInput: (e) => onInput(e.target.value) }, extra || {}));
+  const select = (value, options, onChange, testid) =>
+    h("select", { class: "config-input", value: value, "data-testid": testid, onChange: (e) => onChange(e.target.value) },
+      options.map((o) => h("option", { value: o[0], selected: o[0] === value }, o[1])));
+
+  function search(patch, delay) {
+    Object.assign(state.filter, patch);
+    if (!("page" in patch)) state.filter.page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => actions.loadModels(false), delay || 0);
+  }
+
+  // the clipboard is only available on https and localhost
+  async function copy(id) {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(id);
+      ok = true;
+    } catch (err) {
+      ok = false;
+    }
+    state.copied.value = { id: id, ok: ok };
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { state.copied.value = null; }, 2500);
+  }
+
+  function modelId(id) {
+    const copied = state.copied.value;
+    return [
+      h("code", {
+        class: "aih-id", title: t("copy"), role: "button", tabindex: 0, "data-testid": "aih-id",
+        onClick: () => copy(id), onKeydown: (e) => { if (e.key === "Enter") copy(id); },
+      }, id),
+      copied && copied.id === id
+        ? h("span", { class: copied.ok ? "aih-ok" : "aih-err", "data-testid": "aih-copied" }, " " + t(copied.ok ? "copied" : "copyFailed"))
+        : null,
+    ];
+  }
+
+  // open the compile or profile form for a model, on the device it was built for
+  function openForm(tab, model, device) {
+    Object.assign(state.form, { model: model, device: device || "", name: "" });
+    actions.show(tab);
+  }
+
+  function modelRow(row) {
+    const device = row.origin === "unknown" ? t("unknown") : row.device || "None";
+    return h("tr", { key: row.model_id }, [
+      h("td", modelId(row.model_id)),
+      h("td", row.name),
+      h("td", row.type + (row.intermediate ? " (" + t("middle") + ")" : "")),
+      h("td", device),
+      h("td", [
+        row.origin === "compiled" ? button(t("download"), () => actions.download(row.model_id), { "data-testid": "aih-download" }) : null,
+        COMPILABLE.includes(row.type)
+          ? button(t("compile"), () => openForm("compile", row.model_id, row.device), { "data-testid": "aih-compile" })
+          : null,
+        button(t("use"), () => openForm("profile", row.model_id, row.device)),
+      ]),
+    ]);
+  }
+
+  function modelsTab() {
+    const f = state.filter;
+    const list = state.list.value;
+    const types = [["", t("allTypes")]].concat(((list && list.types) || []).map((v) => [v, v]));
+    return [
+      h("div", { class: "aih-row" }, [
+        input(f.q, (v) => search({ q: v }, 250), { class: "config-input aih-grow", placeholder: t("search"), "data-testid": "aih-search" }),
+        select(f.type, types, (v) => search({ type: v }), "aih-type"),
+        h("label", { class: "aih-hint" }, [
+          h("input", { type: "checkbox", checked: f.intermediate, onChange: (e) => search({ intermediate: e.target.checked }) }),
+          " " + t("intermediate"),
+        ]),
+        button(t("refresh"), () => actions.loadModels(true)),
+      ]),
+      list && list.items.length
+        ? h("table", [
+          h("thead", h("tr", [t("colId"), t("colName"), t("colType"), t("colDevice"), ""].map((c) => h("th", c)))),
+          h("tbody", list.items.map(modelRow)),
+        ])
+        : list ? h("p", { class: "aih-hint" }, t("empty")) : null,
+      list
+        ? h("div", { class: "aih-row aih-pager" }, [
+          button(t("prev"), () => search({ page: list.page - 1 }), { disabled: list.page <= 1 }),
+          h("span", { class: "aih-hint", "data-testid": "aih-pages" }, list.page + " | " + list.pages + " (" + list.total + " " + t("total") + ")"),
+          button(t("next"), () => search({ page: list.page + 1 }), { disabled: list.page >= list.pages }),
+        ])
+        : null,
+    ];
+  }
+
+  // the whole list is already loaded, so search and paging happen here
+  function devicesTab() {
+    const f = state.deviceFilter;
+    // spaces, "_" and "-" do not count; the extension loader refuses regular expressions
+    const plain = (text) => [" ", "_", "-"].reduce((s, c) => s.split(c).join(""), String(text || "").toLowerCase());
+    const found = state.devices.value.filter((d) => plain([d.name, d.system, d.htp, d.chipset].join(" ")).includes(plain(f.q)));
+    // the loader refuses division; the small offset keeps 30 * 0.1 from becoming 4 pages
+    const pages = Math.max(Math.ceil(found.length * 0.1 - 1e-9), 1);
+    const page = Math.min(f.page, pages);
+    const turn = (to) => { f.page = to; };
+    return [
+      h("div", { class: "aih-row" }, [
+        input(f.q, (v) => { f.q = v; f.page = 1; }, { class: "config-input aih-grow", placeholder: t("searchDevices"), "data-testid": "aih-device-search" }),
+        button(t("refresh"), () => actions.show("devices")),
+      ]),
+      found.length
+        ? h("table", [
+          h("thead", h("tr", [t("device"), t("colSystem"), "HTP", t("colChip"), ""].map((c) => h("th", c)))),
+          h("tbody", found.slice((page - 1) * 10, page * 10).map((d) => h("tr", { key: d.name + d.os }, [
+            h("td", d.name),
+            h("td", d.system),
+            h("td", d.htp),
+            h("td", d.chipset),
+            h("td", [
+              button(t("compile"), () => openForm("compile", state.form.model, d.name), { "data-testid": "aih-device-compile" }),
+              button(t("use"), () => openForm("profile", state.form.model, d.name), { "data-testid": "aih-device-profile" }),
+            ]),
+          ]))),
+        ])
+        : state.busy.value ? null : h("p", { class: "aih-hint" }, t("noDevices")),
+      h("div", { class: "aih-row aih-pager" }, [
+        button(t("prev"), () => turn(page - 1), { disabled: page <= 1 }),
+        h("span", { class: "aih-hint", "data-testid": "aih-device-pages" }, page + " | " + pages + " (" + found.length + " " + t("total") + ")"),
+        button(t("next"), () => turn(page + 1), { disabled: page >= pages, "data-testid": "aih-device-next" }),
+      ]),
+    ];
+  }
+
+  function jobTab(kind) {
+    const f = state.form;
+    const devices = [["", t("chooseDevice")]].concat(state.devices.value.map((d) => [d.name, d.name]));
+    return [
+      field(t("model"), input(f.model, (v) => { f.model = v; }, { "data-testid": "aih-model" })),
+      field(t("device"), select(f.device, devices, (v) => { f.device = v; }, "aih-device")),
+      field(t("name"), input(f.name, (v) => { f.name = v; })),
+      kind === "compile"
+        ? field(t("runtime"), select(f.runtime, RUNTIMES.map((r) => [r, r || t("auto")]), (v) => { f.runtime = v; }, "aih-runtime"))
+        : null,
+      kind === "compile" ? field(t("specs"), input(f.specs, (v) => { f.specs = v; })) : null,
+      h("p", { class: "aih-hint" }, t("upload")),
+    ];
+  }
+
+  function taskOutput(task) {
+    const out = task.output;
+    if (!out) return null;
+    if (out.file) return h("div", t("saved") + ": " + out.file);
+    if (out.model_id) {
+      return h("div", [
+        out.type + " ", h("code", out.model_id), " ",
+        button(t("download"), () => actions.download(out.model_id)),
+        button(t("use"), () => openForm("profile", out.model_id, task.input.device)),
+      ]);
+    }
+    const units = Object.entries(out.layers_by_unit || {}).map((e) => e[0] + " " + e[1]).join(", ");
+    return h("div", [
+      h("div", t("inference") + ": " + out.inference_ms + " ms (" + out.throughput_fps + " FPS)"),
+      h("div", t("memory") + ": " + out.peak_memory_mb + " MB"),
+      h("div", t("load") + ": " + out.first_load_ms + " | " + out.warm_load_ms + " ms"),
+      h("div", t("layers") + ": " + units),
+      h("div", button(t("report"), () => actions.saveReport(task), { "data-testid": "aih-report" })),
+    ]);
+  }
+
+  function searchTasks(patch, delay) {
+    Object.assign(state.taskFilter, patch);
+    if (!("page" in patch)) state.taskFilter.page = 1;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => actions.loadTasks(), delay || 0);
+  }
+
+  const finished = (task) => ["done", "failed", "canceled"].includes(task.state);
+
+  function taskCard(task) {
+    return h("div", { class: "aih-card", key: task.id, "data-testid": "aih-task" }, [
+      h("div", { class: "aih-head" }, [
+        h("div", { class: "aih-row" }, [
+          h("strong", task.title || task.input.name || task.input.model),
+          h("span", t(task.kind === "download" ? "download" : task.kind)),
+          h("span", t("s_" + task.state)),
+          task.url ? h("a", { href: task.url, target: "_blank", rel: "noreferrer" }, t("openWeb")) : null,
+        ]),
+        finished(task) ? button(t("remove"), () => actions.removeTasks(task.id), { "data-testid": "aih-remove" }) : null,
+      ]),
+      task.error ? h("p", { class: "aih-err" }, task.error) : null,
+      taskOutput(task),
+    ]);
+  }
+
+  function tasksTab() {
+    const f = state.taskFilter;
+    const list = state.taskPage.value;
+    const cards = state.tasks.value.length
+      ? state.tasks.value.map(taskCard)
+      : [h("p", { class: "aih-hint" }, t(f.q.trim() ? "noMatch" : "noTasks"))];
+    return [
+      h("p", { class: "aih-hint", "data-testid": "aih-task-site" }, t("tasksHint") + " " + t("site") + ": " + t(state.site.value)),
+      h("div", { class: "aih-row" }, [
+        input(f.q, (v) => searchTasks({ q: v }, 250), { class: "config-input aih-grow", placeholder: t("searchTasks"), "data-testid": "aih-task-search" }),
+        button(t("clear"), () => actions.removeTasks(), { "data-testid": "aih-clear" }),
+      ]),
+    ].concat(cards, [
+      h("div", { class: "aih-row aih-pager" }, [
+        button(t("prev"), () => searchTasks({ page: list.page - 1 }), { disabled: list.page <= 1, "data-testid": "aih-task-prev" }),
+        h("span", { class: "aih-hint", "data-testid": "aih-task-pages" }, list.page + " | " + list.pages + " (" + list.total + " " + t("total") + ")"),
+        button(t("next"), () => searchTasks({ page: list.page + 1 }), { disabled: list.page >= list.pages, "data-testid": "aih-task-next" }),
+      ]),
+    ]);
+  }
+
+  function settingsTab() {
+    const rows = [["china", t("keyChina"), "https://workbench.aihub.qualcomm.cn/account/"],
+      ["global", t("keyGlobal"), "https://workbench.aihub.qualcomm.com/account/"]];
+    return [h("strong", t("apiKeys")), h("p", { class: "aih-hint" }, t("keyHint"))].concat(rows.map((row) => {
+      const site = row[0];
+      const problem = state.checks.value[site];
+      return h("div", { class: "aih-card aih-field", key: site }, [
+        h("div", { class: "aih-head" }, [h("strong", row[1]), h("a", { href: row[2], target: "_blank", rel: "noreferrer" }, t("getKey"))]),
+        input(state.keys[site], (v) => { state.keys[site] = v; }, {
+          type: "password", autocomplete: "off", "data-testid": "aih-key-" + site,
+          placeholder: t(state.saved.value[site] ? "keySaved" : "keyUnset"),
+        }),
+        h("div", { class: "aih-head" }, [
+          problem === "" ? h("p", { class: "aih-ok", "data-testid": "aih-ok-" + site }, t("keyOk"))
+            : problem ? h("p", { class: "aih-err", "data-testid": "aih-bad-" + site }, problem)
+              : h("p", { class: "aih-hint", "data-testid": "aih-state-" + site }, t(state.saved.value[site] ? "checking" : "keyUnset")),
+          state.saved.value[site]
+            ? button(t("delKey"), () => actions.deleteKey(site), { "data-testid": "aih-del-" + site })
+            : null,
+        ]),
+      ]);
+    }), [
+      h("strong", t("downloadDir")),
+      input(state.dir.value, (v) => { state.dir.value = v; state.savedOk.value = false; }, { "data-testid": "aih-dir" }),
+      h("p", { class: "aih-hint" }, t("dirHint")),
+    ]);
+  }
+
+  // the action of a form tab, kept at the bottom of the window
+  function footer(tab) {
+    if (tab === "compile" || tab === "profile") {
+      const f = state.form;
+      return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
+        button(t("submit"), () => actions.submit(tab), {
+          disabled: state.busy.value || !f.model.trim() || !f.device, "data-testid": "aih-submit",
+        }),
+      ]);
+    }
+    if (tab !== "settings") return null;
+    const changed = state.keys.china.trim() || state.keys.global.trim() || state.dir.value.trim() !== state.savedDir.value;
+    return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
+      state.savedOk.value ? h("span", { class: "aih-ok" }, t("savedOk")) : null,
+      button(t("save"), () => actions.saveSettings(), {
+        disabled: state.busy.value || !changed, "data-testid": "aih-save",
+      }),
+    ]);
+  }
+
+  return defineComponent({
+    props: { open: Boolean, shell: String },
+    emits: ["close"],
+    setup(props, ctx) {
+      const stop = () => { clearInterval(timer); timer = null; };
+      // poll only while the tasks tab is visible and something is unfinished
+      watch(
+        () => props.open && state.tab.value === "tasks",
+        (visible) => {
+          stop();
+          if (visible) {
+            timer = setInterval(() => {
+              if (state.taskPage.value.active) actions.loadTasks();
+            }, 8000);
+          }
+        },
+        { immediate: true },
+      );
+      watch(() => props.open, (open) => { state.shown.value = !!open; }, { immediate: true });
+      onUnmounted(() => { stop(); clearTimeout(searchTimer); clearTimeout(copiedTimer); });
+
+      return () => {
+        if (!props.open) return null;
+        const tab = state.tab.value;
+        return h("div", { class: "rename-dialog aih", role: "dialog", "data-testid": "aih-panel" }, [
+          h("style", CSS),
+          h("div", { class: "aih-head aih-bar" }, [
+            h("div", { class: "aih-tabs", role: "tablist" }, TABS.map((id) =>
+              button(t(id), () => actions.show(id), {
+                class: "aih-tab" + (tab === id ? " aih-tab--active" : ""), role: "tab",
+                "aria-selected": String(tab === id), "data-testid": "aih-tab-" + id,
+              }))),
+            h("span", { class: "aih-hint aih-busy", "data-testid": "aih-busy" }, state.busy.value ? t("loading") : ""),
+            h("button", { type: "button", class: "aih-x", title: t("close"), "aria-label": t("close"), onClick: () => ctx.emit("close") }, "✕"),
+          ]),
+          state.hasToken.value || tab === "settings" ? null : h("p", { class: "aih-err", "data-testid": "aih-no-token" }, t("noToken")),
+          state.error.value ? h("p", { class: "aih-err", "data-testid": "aih-error" }, state.error.value) : null,
+          // keyed by tab: no element or scroll position is carried over to another tab
+          h("div", { class: "aih-body", key: tab },
+            tab === "models" ? modelsTab() : tab === "tasks" ? tasksTab() : tab === "settings" ? settingsTab() : tab === "devices" ? devicesTab() : jobTab(tab)),
+          footer(tab),
+        ]);
+      };
+    },
+  });
+}
+
+function makeToolbar(api, state, actions) {
+  const { h, onMounted, defineComponent } = api.vue;
+  const t = (key) => api.i18n.t(PREFIX + key);
+  return defineComponent({
+    props: { tab: null, shell: String, exitable: Boolean, exit: null, fillPrompt: null },
+    setup(props) {
+      onMounted(async () => {
+        try {
+          state.site.value = (await api.http.json(BASE + "/host")).default_site;
+        } catch (err) {
+          state.error.value = (err && err.message) || String(err);
+        }
+      });
+      return () => h("div", { class: "rit-left", "data-testid": "mode-frame-ai-hub" }, [
+        props.exitable
+          ? h("button", { type: "button", class: "rit-mode-badge", "data-testid": "mode-frame-exit", onClick: () => props.exit() },
+            [h("span", t("mode")), h("span", { class: "rit-close" }, "✕")])
+          : null,
+        h("span", { class: "rit-sep" }),
+        h("select", {
+          class: "rit-btn", value: state.site.value, title: t("site"), "data-testid": "aih-site",
+          onChange: (e) => actions.setSite(e.target.value),
+        }, ["china", "global"].map((s) => h("option", { value: s, selected: s === state.site.value }, t(s)))),
+        h("button", {
+          type: "button", class: "rit-btn" + (state.shown.value ? " aih-open--active" : ""), "data-testid": "aih-open",
+          onClick: () => { api.overlays.open(PANEL, {}); actions.show(state.tab.value); },
+        }, t("open")),
+      ]);
+    },
+  });
+}
+
+export function activate(api) {
+  const wrap = (table) => ({ ext: { ai_hub: table } });
+  api.i18n.merge({ en: wrap(EN), "zh-CN": wrap(ZH_CN), "zh-TW": wrap(ZH_TW) });
+  const state = makeState(api);
+  const actions = makeActions(api, state);
+  api.overlays.register({ id: PANEL, component: makePanel(api, state, actions) });
+  api.modes.register({
+    id: "ai-hub",
+    toolbarKey: "ai_hub",
+    labelKey: PREFIX + "mode",
+    toolbar: { classic: makeToolbar(api, state, actions) },
+  });
+}
