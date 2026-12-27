@@ -20,13 +20,21 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from qai.platform.user_extensions import UserExtensionHost
+from qai.platform.user_extensions import ExtensionContext, UserExtensionHost
 
 ROOT = Path(__file__).resolve().parents[3]
 EXT = ROOT / "factory" / "extensions" / "ai-hub"
 sys.path.insert(0, str(EXT / "python"))
 
-from qai_ext_ai_hub import library, naming, service as service_module, sites, tools  # noqa: E402
+from qai_ext_ai_hub import (  # noqa: E402
+    file_dialog,
+    library,
+    naming,
+    routes,
+    service as service_module,
+    sites,
+    tools,
+)
 from qai_ext_ai_hub.errors import HubError, from_sdk  # noqa: E402
 from qai_ext_ai_hub.routes import build_router  # noqa: E402
 from qai_ext_ai_hub.tasks import TaskStore  # noqa: E402
@@ -495,3 +503,55 @@ def test_routes_report_errors_without_a_token(ctx, tmp_path):
     assert web.get("/api/ext/ai-hub/tasks").json()["items"] == []
     assert web.get("/api/ext/ai-hub/devices?site=mars").status_code == 400
     service.close()
+
+
+def test_pick_file_route_offers_the_suffixes_of_the_job(svc, monkeypatch):
+    asked = []
+    def fake(suffixes, folder):
+        asked.append(suffixes)
+        return "C:/a.onnx"
+
+    monkeypatch.setattr(routes, "pick_file", fake)
+    app = FastAPI()
+    app.include_router(build_router(svc), prefix="/api/ext/ai-hub")
+    web = TestClient(app)
+    for kind in ("compile", "profile"):
+        reply = web.post("/api/ext/ai-hub/pick-file", json={"kind": kind})
+        assert reply.json() == {"path": "C:/a.onnx"}
+    assert asked == [service_module.COMPILE_SUFFIXES, service_module.PROFILE_SUFFIXES]
+    assert file_dialog.file_filter((".onnx", ".pt")).split("\0")[1] == "*.onnx;*.pt"
+
+
+def test_pick_folder_route_starts_in_an_existing_folder(svc, tmp_path, monkeypatch):
+    asked = []
+
+    def fake(initial):
+        asked.append(initial)
+        return str(tmp_path)
+
+    monkeypatch.setattr(routes, "pick_folder", fake)
+    app = FastAPI()
+    app.include_router(build_router(svc), prefix="/api/ext/ai-hub")
+    web = TestClient(app)
+    reply = web.post("/api/ext/ai-hub/pick-folder", json={"initial": str(tmp_path)})
+    assert reply.json() == {"path": tmp_path.as_posix()}
+    web.post("/api/ext/ai-hub/pick-folder", json={"initial": str(tmp_path / "missing")})
+    assert asked == [str(tmp_path), ""]
+
+
+def test_download_folder_defaults_to_models_in_the_model_workspace(ctx, tmp_path):
+    ctx.settings["download_dir"] = None
+    settings = sites.Settings(ctx)
+    assert settings.download_dir() == Path("C:/WoS_AI/models")
+    ctx.model_workspace = lambda: tmp_path / "ws"
+    assert settings.download_dir() == tmp_path / "ws" / "models"
+    ctx.settings["download_dir"] = str(tmp_path / "mine")
+    assert settings.download_dir() == tmp_path / "mine"
+
+
+def test_context_reports_the_model_workspace(tmp_path):
+    manifest = SimpleNamespace(name="ai-hub")
+    folder = str(tmp_path)
+    context = ExtensionContext(manifest, data_root=tmp_path, model_workspace=lambda: folder)
+    assert context.model_workspace() == tmp_path
+    assert ExtensionContext(manifest, data_root=tmp_path).model_workspace() is None

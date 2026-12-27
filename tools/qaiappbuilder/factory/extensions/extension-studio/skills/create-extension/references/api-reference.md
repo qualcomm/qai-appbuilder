@@ -153,6 +153,7 @@
 | `proxy_url()` | 任意 | 代理地址（可能含账号密码，不要写日志） |
 | `ssl_verify` | 任意 | TLS 校验开关 |
 | `host_settings()` | 任意 | 非密钥设置的当前值（已存值、缺省值或 `None`） |
+| `model_workspace()` | 任意 | 应用设置里的模型工作区目录（`Path`，取不到时为 `None`）；仅 AppBuilder，不是会话自己的工作目录 |
 | `register_chat_tool(name, handler, schema=None)` | WIRE | 见 §5.3 |
 | `register_router(factory, prefix=...)` | BUILD / WIRE | 前缀须为 `/api/ext/<name>` 或其子路径；不支持公开路径和免 CSRF |
 | `register_action(action_id, handler)` | WIRE | 绑定 `ui.actions` |

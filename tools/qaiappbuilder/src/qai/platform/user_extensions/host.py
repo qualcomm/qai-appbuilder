@@ -481,8 +481,10 @@ class ExtensionContext:
         mcp_apply: Callable[[], Awaitable[None]] | None = None,
         on_mcp_changed: Callable[[str], None] | None = None,
         on_availability: Callable[[str, bool, str], None] | None = None,
+        model_workspace: Callable[[], str] | None = None,
     ) -> None:
         self._manifest = manifest
+        self._model_workspace = model_workspace
         self._data_root = data_root
         self._secret_store = secret_store
         self._proxy_url = proxy_url or (lambda: None)
@@ -573,6 +575,12 @@ class ExtensionContext:
     def ssl_verify(self) -> bool:
         """The app's current TLS-verification setting; read it per request."""
         return self._ssl_verify()
+
+    def model_workspace(self) -> Path | None:
+        """appbuilder only: the model workspace folder chosen in the app's settings, read
+        live (not a chat session's own working directory); ``None`` when unknown."""
+        value = self._model_workspace() if self._model_workspace is not None else ""
+        return Path(value) if value else None
 
     def host_settings(self) -> dict[str, Any]:
         """appbuilder only: the non-secret ``settings_schema`` values (stored, else default,
@@ -804,6 +812,7 @@ class UserExtensionHost:
         config_values: ConfigValuesLike | None = None,
         edition: str = "internal",
         requirement_checker: Callable[[str], str | None] | None = None,
+        model_workspace: Callable[[], str] | None = None,
     ) -> None:
         """``requirement_checker(req)``: ``None`` when the PEP 508 requirement is
         satisfied, else the reason (default: :func:`check_requirement`)."""
@@ -821,6 +830,7 @@ class UserExtensionHost:
         self._secret_store = secret_store
         self._proxy_url = proxy_url
         self._ssl_verify = ssl_verify
+        self._model_workspace = model_workspace
         self._config_values: ConfigValuesLike = config_values or JsonConfigValues(
             data_root.joinpath(*CONFIG_DIRNAME)
         )
@@ -1157,6 +1167,7 @@ class UserExtensionHost:
             mcp_apply=self._apply_mcp,
             on_mcp_changed=self._mcp_changed,
             on_availability=self._set_availability,
+            model_workspace=self._model_workspace,
         )
         loaded.ctx = ctx
         try:

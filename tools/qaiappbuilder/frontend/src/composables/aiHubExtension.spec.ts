@@ -16,6 +16,8 @@ const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
   if (path.endsWith("/host")) return { default_site: "china", download_dir: "C:/WoS_AI", has_token: { china: true, global: false } };
   if (path.includes("/models?")) return { items: rows, total: 41, page: 1, pages: 3, types: ["ONNX", "QNN DLC"] };
   if (path.includes("/devices")) return { devices: [{ name: "Snapdragon X Elite CRD", system: "Windows", htp: "v73" }] };
+  if (path.endsWith("/pick-file")) return { path: "C:/m/net.onnx" };
+  if (path.endsWith("/pick-folder")) return { path: "E:/picked" };
   if (path.endsWith("/report")) return { execution_summary: {} };
   if (path.includes("/tasks?")) {
     const page = Number(new URL("http://x" + path).searchParams.get("page"));
@@ -131,6 +133,12 @@ describe("ai-hub panel", () => {
     await flushPromises();
     expect(JSON.stringify(puts()[1]![2])).toContain("D:/models");
     expect(JSON.stringify(puts()[1]![2])).not.toContain("api_token");
+    // the folder dialog only fills the field; Save stores it
+    await w.get('[data-testid="aih-browse-dir"]').trigger("click");
+    await flushPromises();
+    expect((w.get('[data-testid="aih-dir"]').element as HTMLInputElement).value).toBe("E:/picked");
+    expect(puts()).toHaveLength(2);
+    expect(w.get('[data-testid="aih-save"]').attributes("disabled")).toBeUndefined();
     // devices: searched locally, and a row carries its device to the form
     await w.get('[data-testid="aih-tab-devices"]').trigger("click");
     await flushPromises();
@@ -143,6 +151,28 @@ describe("ai-hub panel", () => {
     await w.get('[data-testid="aih-device-profile"]').trigger("click");
     await flushPromises();
     expect((w.get('[data-testid="aih-device"]').element as HTMLSelectElement).value).toBe("Snapdragon X Elite CRD");
+
+    // a local file: picked by the backend's dialog, and only an accepted type can be submitted
+    const value = (id: string) => (w.get(`[data-testid="${id}"]`).element as HTMLInputElement).value;
+    const submit = () => w.get('[data-testid="aih-submit"]').attributes("disabled");
+    await w.get('[data-testid="aih-source"]').setValue("file");
+    await w.get('[data-testid="aih-model"]').setValue("C:/m/net.txt");
+    expect(submit()).toBeDefined();
+    expect(w.get('[data-testid="aih-accepts"]').classes()).toContain("aih-err");
+    await w.get('[data-testid="aih-browse"]').trigger("click");
+    await flushPromises();
+    expect(value("aih-model")).toBe("C:/m/net.onnx");
+    expect(submit()).toBeUndefined();
+    // each source keeps its own value
+    await w.get('[data-testid="aih-source"]').setValue("id");
+    expect(value("aih-model")).toBe("m3");
+    expect(w.find('[data-testid="aih-browse"]').exists()).toBe(false);
+    // another extension hands over a file
+    await w.setProps({ request: { tab: "compile", file: "D:/hub/resnet50.onnx" } } as any);
+    await flushPromises();
+    expect(selected()).toEqual(["aih-tab-compile"]);
+    expect(value("aih-source")).toBe("file");
+    expect(value("aih-model")).toBe("D:/hub/resnet50.onnx");
 
     // tasks: paging, search, report download, delete and clear
     const calls = (start: string) => apiJson.mock.calls.filter((c) => c[1].startsWith("/api/ext/ai-hub/tasks" + start));

@@ -12,15 +12,20 @@ const RUNTIMES = ["", "qnn_dlc", "qnn_context_binary", "tflite", "onnx", "precom
 // source formats that AI Hub can compile
 const COMPILABLE = ["ONNX", "AIMET ONNX", "TorchScript", "Torch exported program"];
 const TABS = ["models", "devices", "compile", "profile", "tasks", "settings"];
+// local files each job accepts; the server checks the same lists
+const SUFFIXES = {
+  compile: [".onnx", ".pt", ".pt2", ".onnx.zip"],
+  profile: [".onnx", ".onnx.zip", ".tflite", ".dlc", ".bin"],
+};
 
 const EN = {
-  mode: "AI Hub", open: "Open panel", site: "Site", china: "China", global: "Global",
+  mode: "AI Hub", open: "Work panel", site: "Site", china: "China", global: "Global",
   models: "Models", compile: "Compile", profile: "Profile", tasks: "Tasks", close: "Close",
   noToken: "No API key for this site. Add it on the Settings tab.",
   settings: "Settings", devices: "Devices", colSystem: "System", colChip: "Chipset", searchDevices: "Search name, system, HTP or chipset", noDevices: "No matching devices.", keyChina: "China site (aihub.qualcomm.cn)", keyGlobal: "Global site (aihub.qualcomm.com)",
   keySaved: "Saved. Enter a new key to replace it.", checking: "Checking the saved key...",
   delKey: "Delete key", confirmDelKey: "Delete the saved API key of this site?", keyUnset: "Not set", save: "Save", apiKeys: "API keys", downloadDir: "Download folder", savedOk: "Saved",
-  dirHint: "Downloads are saved here. Chat can only upload model files from this folder. Empty restores the default.",
+  dirHint: "Downloads are saved here. Chat can only upload model files from this folder. Empty uses the models folder in the model workspace.",
   dirInvalid: "Enter a full path, such as C:/WoS_AI",
   keyOk: "Key verified", keyHint: "Copy the key from your AI Hub account page.", getKey: "Open account page",
   search: "Search model ID, name or device", allTypes: "All types", intermediate: "Show intermediate files",
@@ -28,7 +33,7 @@ const EN = {
   colId: "Model ID", colName: "Model name", colType: "Type", colDevice: "Target device",
   unknown: "Unknown", middle: "intermediate", copy: "Click to copy", copied: "Copied", copyFailed: "Cannot copy here, select the ID by hand", download: "Download", use: "Profile",
   total: "total", prev: "Previous", next: "Next",
-  model: "Model: file path or model ID", device: "Device", chooseDevice: "Choose a device",
+  source: "Model source", fromFile: "Local file", fromCloud: "AI Hub model", filePath: "Model file (full path)", browse: "Browse...", accepts: "Accepted", cloudId: "Model ID", device: "Device", chooseDevice: "Choose a device",
   name: "Model name (optional)", runtime: "Target runtime", auto: "Platform default",
   specs: "Input shapes (e.g. image:1,3,224,224)", submit: "Submit",
   upload: "A local file is uploaded to AI Hub.",
@@ -42,13 +47,13 @@ const EN = {
 };
 
 const ZH_CN = {
-  mode: "AI Hub", open: "打开面板", site: "站点", china: "中国站", global: "全球站",
+  mode: "AI Hub", open: "工作面板", site: "站点", china: "中国站", global: "全球站",
   models: "模型", compile: "编译", profile: "测速", tasks: "任务", close: "关闭",
   noToken: "该站点还没有 API Key,请在“设置”页签填写。",
   settings: "设置", devices: "设备", colSystem: "系统", colChip: "芯片", searchDevices: "搜索名称、系统、HTP 或芯片", noDevices: "没有匹配的设备。", keyChina: "中国站(aihub.qualcomm.cn)", keyGlobal: "全球站(aihub.qualcomm.com)",
   keySaved: "已保存。输入新的 Key 可替换。", checking: "正在验证已保存的 Key...",
   delKey: "删除 Key", confirmDelKey: "删除该站点已保存的 API Key?", keyUnset: "未设置", save: "保存", apiKeys: "API Key", downloadDir: "下载目录", savedOk: "已保存",
-  dirHint: "下载的模型保存在这里;聊天里也只能上传该目录下的模型文件。留空恢复默认值。",
+  dirHint: "下载的模型保存在这里;聊天里也只能上传该目录下的模型文件。留空则使用工作区目录下的 models 文件夹。",
   dirInvalid: "请输入完整路径,例如 C:/WoS_AI",
   keyOk: "Key 验证通过", keyHint: "Key 在 AI Hub 账号页面复制。", getKey: "打开账号页面",
   search: "搜索 Model ID、模型名称或设备", allTypes: "全部类型", intermediate: "显示中间文件",
@@ -56,7 +61,7 @@ const ZH_CN = {
   colId: "Model ID", colName: "模型名称", colType: "类型", colDevice: "目标设备",
   unknown: "未知", middle: "中间", copy: "点击复制", copied: "已复制", copyFailed: "无法自动复制,请手动选中", download: "下载", use: "测速",
   total: "条", prev: "上一页", next: "下一页",
-  model: "模型:文件路径或 Model ID", device: "设备", chooseDevice: "请选择设备",
+  source: "模型来源", fromFile: "本地文件", fromCloud: "AI Hub 云端模型", filePath: "模型文件(完整路径)", browse: "浏览...", accepts: "支持", cloudId: "Model ID", device: "设备", chooseDevice: "请选择设备",
   name: "模型名称(可选)", runtime: "目标运行时", auto: "平台默认",
   specs: "输入尺寸(如 image:1,3,224,224)", submit: "提交",
   upload: "本地文件会上传到 AI Hub。",
@@ -70,13 +75,13 @@ const ZH_CN = {
 };
 
 const ZH_TW = {
-  mode: "AI Hub", open: "開啟面板", site: "站點", china: "中國站", global: "全球站",
+  mode: "AI Hub", open: "工作面板", site: "站點", china: "中國站", global: "全球站",
   models: "模型", compile: "編譯", profile: "測速", tasks: "任務", close: "關閉",
   noToken: "該站點尚無 API Key,請在「設定」分頁填寫。",
   settings: "設定", devices: "裝置", colSystem: "系統", colChip: "晶片", searchDevices: "搜尋名稱、系統、HTP 或晶片", noDevices: "沒有符合的裝置。", keyChina: "中國站(aihub.qualcomm.cn)", keyGlobal: "全球站(aihub.qualcomm.com)",
   keySaved: "已儲存。輸入新的 Key 可取代。", checking: "正在驗證已儲存的 Key...",
   delKey: "刪除 Key", confirmDelKey: "刪除該站點已儲存的 API Key?", keyUnset: "未設定", save: "儲存", apiKeys: "API Key", downloadDir: "下載目錄", savedOk: "已儲存",
-  dirHint: "下載的模型儲存在這裡;聊天中也只能上傳該目錄下的模型檔案。留空恢復預設值。",
+  dirHint: "下載的模型儲存在這裡;聊天中也只能上傳該目錄下的模型檔案。留空則使用工作區目錄下的 models 資料夾。",
   dirInvalid: "請輸入完整路徑,例如 C:/WoS_AI",
   keyOk: "Key 驗證通過", keyHint: "Key 在 AI Hub 帳號頁面複製。", getKey: "開啟帳號頁面",
   search: "搜尋 Model ID、模型名稱或裝置", allTypes: "全部類型", intermediate: "顯示中間檔案",
@@ -84,7 +89,7 @@ const ZH_TW = {
   colId: "Model ID", colName: "模型名稱", colType: "類型", colDevice: "目標裝置",
   unknown: "未知", middle: "中間", copy: "點擊複製", copied: "已複製", copyFailed: "無法自動複製,請手動選取", download: "下載", use: "測速",
   total: "筆", prev: "上一頁", next: "下一頁",
-  model: "模型:檔案路徑或 Model ID", device: "裝置", chooseDevice: "請選擇裝置",
+  source: "模型來源", fromFile: "本機檔案", fromCloud: "AI Hub 雲端模型", filePath: "模型檔案(完整路徑)", browse: "瀏覽...", accepts: "支援", cloudId: "Model ID", device: "裝置", chooseDevice: "請選擇裝置",
   name: "模型名稱(選填)", runtime: "目標執行環境", auto: "平台預設",
   specs: "輸入尺寸(如 image:1,3,224,224)", submit: "提交",
   upload: "本機檔案會上傳到 AI Hub。",
@@ -127,6 +132,14 @@ const CSS = [
   ".aih-card{border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:8px;font-size:12px}",
   ".aih-field{display:flex;flex-direction:column;gap:4px;font-size:12px}",
   ".aih-id{cursor:pointer;text-decoration:underline dotted}",
+  // compile and profile: label beside its control, so the form fits without scrolling
+  ".aih-form .aih-field{flex-direction:row;align-items:center;gap:8px}",
+  ".aih-form .aih-field>span{width:150px;flex-shrink:0}",
+  ".aih-form .aih-field>.config-input,.aih-form .aih-field>.aih-row{flex:1;min-width:0}",
+  ".aih-form .config-input{padding-top:5px;padding-bottom:5px}",
+  ".aih-form .aih-field>[data-testid=aih-source]{flex:0 0 220px}",
+  ".aih-form>p{margin-left:158px}",
+  ".aih-foot>.aih-err{margin-right:auto}",
   ".aih-x{background:none;border:0;cursor:pointer;color:inherit}",
 ].join("");
 
@@ -153,9 +166,13 @@ function makeState(api) {
     busy: ref(false),
     list: ref(null),
     filter: reactive({ q: "", type: "", intermediate: false, page: 1 }),
-    form: reactive({ model: "", device: "", name: "", runtime: "qnn_dlc", specs: "" }),
+    form: reactive({ source: "file", file: "", id: "", device: "", name: "", runtime: "qnn_dlc", specs: "" }),
   };
 }
+
+// "Copy as path" in Explorer adds quotes, which a Windows path cannot contain
+const modelOf = (form) => (form.source === "file" ? form.file.split('"').join("") : form.id).trim();
+const accepted = (form, kind) => form.source !== "file" || SUFFIXES[kind].some((s) => modelOf(form).toLowerCase().endsWith(s));
 
 function makeActions(api, state) {
   async function call(path, body) {
@@ -330,11 +347,30 @@ function makeActions(api, state) {
     const f = state.form;
     await guard(async () => {
       await call("/" + kind, {
-        site: state.site.value, model: f.model, device: f.device, name: f.name,
+        site: state.site.value, model: modelOf(f), device: f.device, name: f.name,
         target_runtime: kind === "compile" ? f.runtime : "",
         input_specs: kind === "compile" ? f.specs : "",
       });
       await showNewTask();
+    });
+  }
+
+  // the dialog is opened by the backend: a browser file input does not give the full path
+  async function browse(kind) {
+    await guard(async () => {
+      const picked = await call("/pick-file", { kind: kind });
+      if (picked.path) state.form.file = picked.path;
+    });
+  }
+
+  // only fills the field; Save stores it
+  async function browseDir() {
+    await guard(async () => {
+      const picked = await call("/pick-folder", { initial: state.dir.value.trim() });
+      if (picked.path) {
+        state.dir.value = picked.path;
+        state.savedOk.value = false;
+      }
     });
   }
 
@@ -345,7 +381,7 @@ function makeActions(api, state) {
     });
   }
 
-  return { show, setSite, saveSettings, deleteKey, submit, download, loadModels, loadTasks, removeTasks, saveReport };
+  return { show, setSite, saveSettings, deleteKey, submit, browse, browseDir, download, loadModels, loadTasks, removeTasks, saveReport };
 }
 
 function makePanel(api, state, actions) {
@@ -398,9 +434,15 @@ function makePanel(api, state, actions) {
     ];
   }
 
-  // open the compile or profile form for a model, on the device it was built for
+  // open the compile or profile form for a cloud model, on the device it was built for
   function openForm(tab, model, device) {
-    Object.assign(state.form, { model: model, device: device || "", name: "" });
+    Object.assign(state.form, { source: "id", id: model, device: device || "", name: "" });
+    actions.show(tab);
+  }
+
+  // from the device list: the model already entered stays
+  function openDevice(tab, device) {
+    state.form.device = device;
     actions.show(tab);
   }
 
@@ -475,8 +517,8 @@ function makePanel(api, state, actions) {
             h("td", d.htp),
             h("td", d.chipset),
             h("td", [
-              button(t("compile"), () => openForm("compile", state.form.model, d.name), { "data-testid": "aih-device-compile" }),
-              button(t("use"), () => openForm("profile", state.form.model, d.name), { "data-testid": "aih-device-profile" }),
+              button(t("compile"), () => openDevice("compile", d.name), { "data-testid": "aih-device-compile" }),
+              button(t("use"), () => openDevice("profile", d.name), { "data-testid": "aih-device-profile" }),
             ]),
           ]))),
         ])
@@ -493,14 +535,23 @@ function makePanel(api, state, actions) {
     const f = state.form;
     const devices = [["", t("chooseDevice")]].concat(state.devices.value.map((d) => [d.name, d.name]));
     return [
-      field(t("model"), input(f.model, (v) => { f.model = v; }, { "data-testid": "aih-model" })),
+      field(t("source"), select(f.source, [["file", t("fromFile")], ["id", t("fromCloud")]], (v) => { f.source = v; }, "aih-source")),
+      f.source === "file"
+        ? field(t("filePath"), h("div", { class: "aih-row" }, [
+          input(f.file, (v) => { f.file = v; }, { class: "config-input aih-grow", "data-testid": "aih-model" }),
+          button(t("browse"), () => actions.browse(kind), { disabled: state.busy.value, "data-testid": "aih-browse" }),
+        ]))
+        : field(t("cloudId"), input(f.id, (v) => { f.id = v; }, { "data-testid": "aih-model" })),
+      f.source === "file"
+        ? h("p", { class: modelOf(f) && !accepted(f, kind) ? "aih-err" : "aih-hint", "data-testid": "aih-accepts" }, t("accepts") + ": " + SUFFIXES[kind].join(" "))
+        : null,
       field(t("device"), select(f.device, devices, (v) => { f.device = v; }, "aih-device")),
       field(t("name"), input(f.name, (v) => { f.name = v; })),
       kind === "compile"
         ? field(t("runtime"), select(f.runtime, RUNTIMES.map((r) => [r, r || t("auto")]), (v) => { f.runtime = v; }, "aih-runtime"))
         : null,
       kind === "compile" ? field(t("specs"), input(f.specs, (v) => { f.specs = v; })) : null,
-      h("p", { class: "aih-hint" }, t("upload")),
+      f.source === "file" ? h("p", { class: "aih-hint" }, t("upload")) : null,
     ];
   }
 
@@ -594,24 +645,34 @@ function makePanel(api, state, actions) {
       ]);
     }), [
       h("strong", t("downloadDir")),
-      input(state.dir.value, (v) => { state.dir.value = v; state.savedOk.value = false; }, { "data-testid": "aih-dir" }),
+      h("div", { class: "aih-row" }, [
+        input(state.dir.value, (v) => { state.dir.value = v; state.savedOk.value = false; }, { class: "config-input aih-grow", "data-testid": "aih-dir" }),
+        button(t("browse"), () => actions.browseDir(), { disabled: state.busy.value, "data-testid": "aih-browse-dir" }),
+      ]),
       h("p", { class: "aih-hint" }, t("dirHint")),
     ]);
   }
 
-  // the action of a form tab, kept at the bottom of the window
+  const errorLine = () =>
+    state.error.value ? h("p", { class: "aih-err", "data-testid": "aih-error" }, state.error.value) : null;
+
+  // the action of a form tab, kept at the bottom of the window; its errors show here,
+  // where appearing does not push the form down
+  const hasFooter = (tab) => ["compile", "profile", "settings"].includes(tab);
   function footer(tab) {
     if (tab === "compile" || tab === "profile") {
       const f = state.form;
       return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
+        errorLine(),
         button(t("submit"), () => actions.submit(tab), {
-          disabled: state.busy.value || !f.model.trim() || !f.device, "data-testid": "aih-submit",
+          disabled: state.busy.value || !modelOf(f) || !accepted(f, tab) || !f.device, "data-testid": "aih-submit",
         }),
       ]);
     }
     if (tab !== "settings") return null;
     const changed = state.keys.china.trim() || state.keys.global.trim() || state.dir.value.trim() !== state.savedDir.value;
     return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
+      errorLine(),
       state.savedOk.value ? h("span", { class: "aih-ok" }, t("savedOk")) : null,
       button(t("save"), () => actions.saveSettings(), {
         disabled: state.busy.value || !changed, "data-testid": "aih-save",
@@ -620,9 +681,16 @@ function makePanel(api, state, actions) {
   }
 
   return defineComponent({
-    props: { open: Boolean, shell: String },
+    // request: how another extension hands over a local file,
+    // api.overlays.open("ai-hub:panel", { request: { tab: "compile", file: path } })
+    props: { open: Boolean, shell: String, request: Object },
     emits: ["close"],
     setup(props, ctx) {
+      watch(() => props.request, (request) => {
+        if (!request || !request.file) return;
+        Object.assign(state.form, { source: "file", file: String(request.file), device: "", name: "" });
+        actions.show(request.tab === "profile" ? "profile" : "compile");
+      }, { immediate: true });
       const stop = () => { clearInterval(timer); timer = null; };
       // poll only while the tasks tab is visible and something is unfinished
       watch(
@@ -655,9 +723,9 @@ function makePanel(api, state, actions) {
             h("button", { type: "button", class: "aih-x", title: t("close"), "aria-label": t("close"), onClick: () => ctx.emit("close") }, "✕"),
           ]),
           state.hasToken.value || tab === "settings" ? null : h("p", { class: "aih-err", "data-testid": "aih-no-token" }, t("noToken")),
-          state.error.value ? h("p", { class: "aih-err", "data-testid": "aih-error" }, state.error.value) : null,
+          hasFooter(tab) ? null : errorLine(),
           // keyed by tab: no element or scroll position is carried over to another tab
-          h("div", { class: "aih-body", key: tab },
+          h("div", { class: "aih-body" + (tab === "compile" || tab === "profile" ? " aih-form" : ""), key: tab },
             tab === "models" ? modelsTab() : tab === "tasks" ? tasksTab() : tab === "settings" ? settingsTab() : tab === "devices" ? devicesTab() : jobTab(tab)),
           footer(tab),
         ]);

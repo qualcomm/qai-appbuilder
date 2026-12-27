@@ -63,6 +63,7 @@ from qai.platform.user_extensions import (
 )
 
 from ._global_proxy import build_global_proxy_provider, build_ssl_verify_provider
+from ._workspace_resolver import resolve_workspace_root
 
 __all__ = [
     "BUILTIN_EXTENSIONS_DIR",
@@ -155,6 +156,7 @@ def build_user_extension_host(
     proxy_url: Callable[[], str | None] | None = None,
     ssl_verify: Callable[[], bool] | None = None,
     edition: str = "internal",
+    model_workspace: Callable[[], str] | None = None,
 ) -> UserExtensionHost:
     """``app_skill_dirs``: the app's own skill roots; their ids are taken."""
     dirs = list(app_skill_dirs or [])
@@ -179,6 +181,7 @@ def build_user_extension_host(
         proxy_url=proxy_url,
         ssl_verify=ssl_verify,
         edition=edition,
+        model_workspace=model_workspace,
     )
 
 
@@ -393,6 +396,7 @@ def wire_user_extensions_into_chat(*, chat: Any, container: Any) -> UserExtensio
             secret_store=getattr(container, "secret_store", None),
             proxy_url=_live_provider(container, build_global_proxy_provider),
             ssl_verify=_live_provider(container, build_ssl_verify_provider),
+            model_workspace=_live_provider(container, _model_workspace_provider),
             edition=str(
                 getattr(getattr(container, "settings", None), "edition", "internal") or "internal"
             ),
@@ -563,6 +567,10 @@ def _live_provider(
     if getattr(container, "settings", None) is None:
         return None
     return factory(container)
+
+
+def _model_workspace_provider(container: Any) -> Callable[[], str]:
+    return lambda: resolve_workspace_root(container)
 
 
 def _app_skill_dirs(container: Any) -> list[Path]:

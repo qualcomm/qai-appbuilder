@@ -26,7 +26,8 @@ SITES: dict[str, tuple[str, str, str]] = {
     ),
     "global": ("https://workbench.aihub.qualcomm.com", "AIHUB_API_TOKEN", "aihub_config.json"),
 }
-DEFAULT_DOWNLOAD_DIR = "C:/WoS_AI"
+# used when the host does not say where its model workspace is
+FALLBACK_WORKSPACE = "C:/WoS_AI"
 
 
 class Settings:
@@ -45,7 +46,12 @@ class Settings:
         return site
 
     def download_dir(self) -> Path:
-        return Path(self._value("download_dir") or DEFAULT_DOWNLOAD_DIR)
+        """The configured folder, else ``models`` in the app's model workspace."""
+        configured = self._value("download_dir")
+        if configured:
+            return Path(configured)
+        workspace = getattr(self._ctx, "model_workspace", None)
+        return ((workspace() if workspace else None) or Path(FALLBACK_WORKSPACE)) / "models"
 
     def token(self, site: str) -> str:
         env = os.environ.get(SITES[site][1])

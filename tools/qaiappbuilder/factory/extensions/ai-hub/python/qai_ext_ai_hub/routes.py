@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import platform
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
@@ -16,7 +17,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .errors import HubError
-from .service import Service
+from .file_dialog import pick_file, pick_folder
+from .service import COMPILE_SUFFIXES, PROFILE_SUFFIXES, Service
 from .sites import SITES
 
 
@@ -32,6 +34,14 @@ class JobRequest(BaseModel):
 class DownloadRequest(BaseModel):
     model_id: str
     site: str | None = None
+
+
+class PickRequest(BaseModel):
+    kind: str
+
+
+class FolderRequest(BaseModel):
+    initial: str = ""
 
 
 def _reply(work: Callable[[], Any]) -> Any:
@@ -83,6 +93,25 @@ def build_router(service: Service) -> APIRouter:
                 page_size=page_size,
             )
         )
+
+    @router.post("/pick-file")
+    def pick(body: PickRequest) -> Any:
+        suffixes = COMPILE_SUFFIXES if body.kind == "compile" else PROFILE_SUFFIXES
+        folder = service.settings.download_dir()
+        return _reply(
+            lambda: {"path": pick_file(suffixes, str(folder) if folder.is_dir() else "")}
+        )
+
+    @router.post("/pick-folder")
+    def pick_dir(body: FolderRequest) -> Any:
+        current = Path(body.initial) if body.initial else service.settings.download_dir()
+        initial = str(current) if current.is_dir() else ""
+
+        def work() -> dict[str, str]:
+            chosen = pick_folder(initial)
+            return {"path": Path(chosen).as_posix() if chosen else ""}
+
+        return _reply(work)
 
     @router.post("/compile")
     def compile_model(body: JobRequest) -> Any:
