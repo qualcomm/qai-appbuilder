@@ -19,8 +19,11 @@ yourself: that cannot see the token or the selected site.
    `qnn_dlc`, `qnn_context_binary`, `tflite`, `onnx` or `precompiled_qnn_onnx`.
    PyTorch models also need `input_specs`.
 4. Follow the task: `aihub_query` `what=task` `task_id=...` `wait_seconds=60`.
-   Compiling takes minutes and profiling can take ten minutes or more. After a
-   few waits, tell the user the task id and stop; it keeps running.
+   Compiling takes minutes and profiling can take ten minutes or more. Wait at
+   most twice for one task in one answer (a third identical call ends your turn),
+   then tell the user the task id and stop; it keeps running. The app shows a
+   popup when it ends, but nothing calls you back and this chat gets no message:
+   never say you will report the result by yourself. The user can ask here later.
 5. Profile: `aihub_run` `action=profile` with the compiled `output.model_id`.
 6. To get the file: `aihub_download` `model_id=...`, then follow that task.
 

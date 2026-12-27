@@ -18,6 +18,11 @@ from .service import TARGET_RUNTIMES, Service, looks_like_path
 from .tasks import FINISHED
 
 MAX_WAIT_S = 60
+#: the app ends the turn at the third identical call in a row, whatever it returns
+STILL_RUNNING = (
+    "Still running. You may wait ONCE more in this answer; a third identical call "
+    "ends your turn. After that, give the user the task id and stop."
+)
 _SITE = {
     "type": "string",
     "enum": ["china", "global"],
@@ -132,8 +137,10 @@ def _query(service: Service, args: dict[str, Any]) -> Any:
         deadline = time.monotonic() + min(max(int(args.get("wait_seconds") or 0), 0), MAX_WAIT_S)
         while True:
             task = service.task(str(args.get("task_id") or ""))
-            if task["state"] in FINISHED or time.monotonic() >= deadline:
+            if task["state"] in FINISHED:
                 return task
+            if time.monotonic() >= deadline:
+                return {**task, "next": STILL_RUNNING}
             time.sleep(min(5.0, max(deadline - time.monotonic(), 0.1)))
     raise HubError("invalid_request", "what must be devices, models, tasks or task.")
 

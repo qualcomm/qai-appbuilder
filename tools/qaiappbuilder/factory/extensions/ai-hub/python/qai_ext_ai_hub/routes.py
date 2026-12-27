@@ -126,8 +126,12 @@ def build_router(service: Service) -> APIRouter:
         return _reply(lambda: service.download(body.site, body.model_id))
 
     @router.get("/tasks")
-    def tasks(site: str | None = None, q: str = "", page: int = 1, page_size: int = 10) -> Any:
-        return _reply(lambda: service.task_list(site, q=q, page=page, page_size=page_size))
+    def tasks(
+        site: str | None = None, q: str = "", kind: str = "", page: int = 1, page_size: int = 10
+    ) -> Any:
+        return _reply(
+            lambda: service.task_list(site, q=q, kind=kind, page=page, page_size=page_size)
+        )
 
     @router.delete("/tasks")
     def clear_tasks(site: str | None = None) -> Any:
@@ -136,6 +140,10 @@ def build_router(service: Service) -> APIRouter:
     @router.delete("/tasks/{task_id}")
     def delete_task(task_id: str) -> Any:
         return _reply(lambda: service.delete_tasks(task_id))
+
+    @router.post("/tasks/notices")
+    def notices() -> Any:
+        return _reply(service.notices)
 
     @router.get("/tasks/{task_id}/report")
     def report(task_id: str) -> Any:

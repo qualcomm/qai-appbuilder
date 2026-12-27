@@ -20,8 +20,9 @@ web pages or build download addresses yourself.
      `model-builder`), or for a CPU comparison.
    - `tflite`: for the TensorFlow Lite runtime.
 4. `what=task` `task_id=...` `wait_seconds=60` until it finishes. The result has
-   `folder` and `files`. Large packages take a while; after a few waits, give the
-   user the task id and stop.
+   `folder` and `files`. Large packages take a while: wait at most twice in one
+   answer (a third identical call ends your turn), then give the user the task id
+   and stop.
 
 ## Notes
 

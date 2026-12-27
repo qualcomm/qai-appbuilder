@@ -37,8 +37,8 @@ const EN = {
   name: "Model name (optional)", runtime: "Target runtime", auto: "Platform default",
   specs: "Input shapes (e.g. image:1,3,224,224)", submit: "Submit",
   upload: "A local file is uploaded to AI Hub.",
-  noTasks: "No tasks yet.", searchTasks: "Search name, device, model ID or state", noMatch: "No matching tasks.",
-  remove: "Delete", clear: "Clear finished", report: "Download report",
+  noTasks: "No tasks yet.", searchTasks: "Search name, device, model ID or state", noMatch: "No matching tasks.", allKinds: "All tasks", startedOn: "started", noticeDone: "done", noticeFailed: "failed",
+  remove: "Delete", clear: "Clear finished", report: "Download report", view: "View result", back: "Back to tasks", loadAgain: "Subsequent load", metrics: "Inference metrics", minTime: "Minimum inference time", peakMem: "Peak memory", units: "Compute units (layers)", details: "Detailed metrics", stage: "Stage", time: "Time", memoryCol: "Memory", compileStage: "Compilation", firstStage: "First app load", warmStage: "Subsequent app load", inferStage: "Inference", minimum: "min", median: "median", runs: "runs",
   confirmRemove: "Delete this task record? Its profile report is deleted too.",
   confirmClear: "Delete all finished task records of this site and their profile reports? Downloaded models are kept.", tasksHint: "Compile, profile and download jobs, submitted here or from chat.", openWeb: "Open in AI Hub", inference: "Inference", memory: "Peak memory",
   load: "First / warm load", layers: "Layers", saved: "Saved to",
@@ -65,8 +65,8 @@ const ZH_CN = {
   name: "模型名称(可选)", runtime: "目标运行时", auto: "平台默认",
   specs: "输入尺寸(如 image:1,3,224,224)", submit: "提交",
   upload: "本地文件会上传到 AI Hub。",
-  noTasks: "还没有任务。", searchTasks: "搜索名称、设备、Model ID 或状态", noMatch: "没有匹配的任务。",
-  remove: "删除", clear: "清空已结束", report: "下载报告",
+  noTasks: "还没有任务。", searchTasks: "搜索名称、设备、Model ID 或状态", noMatch: "没有匹配的任务。", allKinds: "全部任务", startedOn: "启动于", noticeDone: "完成", noticeFailed: "失败",
+  remove: "删除", clear: "清空已结束", report: "下载报告", view: "查看结果", back: "返回任务列表", loadAgain: "再次加载", metrics: "推理指标", minTime: "最短推理耗时", peakMem: "峰值内存", units: "计算单元(层数)", details: "详细指标", stage: "阶段", time: "耗时", memoryCol: "内存", compileStage: "编译", firstStage: "首次加载", warmStage: "再次加载", inferStage: "推理", minimum: "最小", median: "中位数", runs: "次",
   confirmRemove: "删除这条任务记录?它的测速报告会一起删除。",
   confirmClear: "删除当前站点所有已结束的任务记录和测速报告?已下载的模型会保留。", tasksHint: "这里是编译、测速和下载任务的记录(界面和聊天里提交的都在内)。", openWeb: "在 AI Hub 中查看", inference: "推理耗时", memory: "峰值内存",
   load: "首次 / 再次加载", layers: "运行单元层数", saved: "已保存到",
@@ -93,8 +93,8 @@ const ZH_TW = {
   name: "模型名稱(選填)", runtime: "目標執行環境", auto: "平台預設",
   specs: "輸入尺寸(如 image:1,3,224,224)", submit: "提交",
   upload: "本機檔案會上傳到 AI Hub。",
-  noTasks: "尚無任務。", searchTasks: "搜尋名稱、裝置、Model ID 或狀態", noMatch: "沒有符合的任務。",
-  remove: "刪除", clear: "清空已結束", report: "下載報告",
+  noTasks: "尚無任務。", searchTasks: "搜尋名稱、裝置、Model ID 或狀態", noMatch: "沒有符合的任務。", allKinds: "全部任務", startedOn: "啟動於", noticeDone: "完成", noticeFailed: "失敗",
+  remove: "刪除", clear: "清空已結束", report: "下載報告", view: "查看結果", back: "返回任務清單", loadAgain: "再次載入", metrics: "推論指標", minTime: "最短推論耗時", peakMem: "峰值記憶體", units: "運算單元(層數)", details: "詳細指標", stage: "階段", time: "耗時", memoryCol: "記憶體", compileStage: "編譯", firstStage: "首次載入", warmStage: "再次載入", inferStage: "推論", minimum: "最小", median: "中位數", runs: "次",
   confirmRemove: "刪除這筆任務紀錄?它的測速報告會一併刪除。",
   confirmClear: "刪除目前站點所有已結束的任務紀錄和測速報告?已下載的模型會保留。", tasksHint: "這裡是編譯、測速和下載任務的紀錄(介面和聊天中提交的都包含在內)。", openWeb: "在 AI Hub 中查看", inference: "推理耗時", memory: "峰值記憶體",
   load: "首次 / 再次載入", layers: "執行單元層數", saved: "已儲存到",
@@ -109,12 +109,22 @@ const CSS = [
   ".aih-head,.aih-row,.aih-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
   ".aih-head{justify-content:space-between}",
   ".aih-task{display:flex;gap:8px;align-items:flex-start}",
-  ".aih-task-main{flex:1;min-width:0}",
-  ".aih-actions{display:flex;flex-direction:column;gap:6px;align-items:flex-end}",
+  // text lines are as high as the icon rows and equally spaced, so the two sides line up
+  ".aih-task-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;line-height:24px}",
+  ".aih-task-main>.aih-row{min-height:24px}",
+  ".aih-actions{display:flex;flex-direction:column;gap:8px;align-items:flex-end}",
   ".aih-actions-row{display:flex;gap:6px}",
+  ".aih-cell{justify-content:flex-end}",
+  ".aih-result{display:flex;flex-wrap:wrap;column-gap:24px}",
+  ".aih-metrics{display:flex;flex-wrap:wrap;gap:8px}",
+  ".aih-metric{flex:1;min-width:150px;display:flex;flex-direction:column;align-items:center;gap:4px;border:1px solid var(--border);border-radius:6px;padding:10px}",
+  ".aih-metric strong{font-size:20px}",
+  ".aih-chart{display:block;color:var(--accent)}",
   // .rit-btn in the selector: its padding would otherwise win and squeeze the icon
-  ".aih .rit-btn.aih-icon{display:inline-flex;align-items:center;justify-content:center;width:34px;height:30px;padding:0;color:inherit}",
+  ".aih .rit-btn.aih-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:24px;box-sizing:border-box;padding:0;color:inherit}",
   ".aih-icon svg{flex-shrink:0}",
+  // beside the search box: a square as high as a text button
+  ".aih .rit-btn.aih-icon.aih-tool{width:27px;height:27px;flex-shrink:0}",
   ".aih-bar{border-bottom:1px solid var(--border);flex-wrap:nowrap}",
   ".aih .aih-tabs{gap:2px}",
   ".aih .aih-tab{background:none;border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;padding:6px 12px;cursor:pointer;color:var(--text-secondary)}",
@@ -124,6 +134,7 @@ const CSS = [
   ".aih-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px}",
   ".aih-body>*{flex-shrink:0}",
   ".aih .aih-pager{margin-top:auto}",
+  ".aih-sticky{position:sticky;top:0;z-index:1;display:flex;flex-direction:column;gap:8px;background:var(--bg-secondary);padding-bottom:4px}",
   ".aih .aih-busy{margin-left:auto}",
   ".aih .rit-btn{border:1px solid var(--border-light);border-radius:6px;padding:3px 10px;cursor:pointer}",
   ".aih .rit-btn:hover:not(:disabled){border-color:var(--accent);background:var(--accent-muted)}",
@@ -166,7 +177,26 @@ const ICONS = {
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
   profile: "M4 18a8 8 0 1 1 16 0M12 18l4-5",
   report: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14l3 3 3-3",
+  view: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  compile: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",
+  refresh: "M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5",
+  clear: "M20 4l-8 8M9 9l6 6M9 9c-1 2-3 3-6 3l9 9c0-3 1-5 3-6M7 15l3-2M10 18l2-3",
   remove: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+};
+
+// the report counts microseconds and bytes
+const millis = (us) => (Number.isFinite(us) ? (us * 0.001).toFixed(1) + " ms" : "-");
+const BYTES_TO_MB = 9.5367431640625e-7;
+const memoryRange = (range) => {
+  if (!range || range.length !== 2) return "-";
+  const low = Math.round(range[0] * BYTES_TO_MB);
+  const high = Math.round(range[1] * BYTES_TO_MB);
+  return low === high ? high + " MB" : low + " - " + high + " MB";
+};
+const median = (values) => {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) * 0.5;
 };
 
 function makeState(api) {
@@ -187,7 +217,8 @@ function makeState(api) {
     tasks: ref([]),
     deviceFilter: reactive({ q: "", page: 1 }),
     taskPage: ref({ page: 1, pages: 1, total: 0, active: false }),
-    taskFilter: reactive({ q: "", page: 1 }),
+    taskFilter: reactive({ kind: "", q: "", page: 1 }),
+    detail: ref(null), // the profile report shown instead of the task list
     error: ref(""),
     busy: ref(false),
     list: ref(null),
@@ -277,7 +308,15 @@ function makeActions(api, state) {
     });
   }
 
+  async function viewReport(task) {
+    await guard(async () => {
+      const report = await call("/tasks/" + task.id + "/report");
+      state.detail.value = { task: task, report: report };
+    });
+  }
+
   async function show(tab) {
+    state.detail.value = null;
     state.tab.value = tab;
     state.error.value = "";
     state.savedOk.value = false;
@@ -364,6 +403,7 @@ function makeActions(api, state) {
 
   async function showNewTask() {
     state.taskFilter.q = "";
+    state.taskFilter.kind = "";
     state.taskFilter.page = 1;
     state.tab.value = "tasks";
     await loadTasks();
@@ -407,7 +447,7 @@ function makeActions(api, state) {
     });
   }
 
-  return { show, setSite, saveSettings, deleteKey, submit, browse, browseDir, download, loadModels, loadTasks, removeTasks, saveReport };
+  return { show, setSite, saveSettings, deleteKey, submit, browse, browseDir, download, loadModels, loadTasks, removeTasks, saveReport, viewReport };
 }
 
 function makePanel(api, state, actions) {
@@ -479,13 +519,13 @@ function makePanel(api, state, actions) {
       h("td", row.name),
       h("td", row.type + (row.intermediate ? " (" + t("middle") + ")" : "")),
       h("td", device),
-      h("td", [
-        row.origin === "compiled" ? button(t("download"), () => actions.download(row.model_id), { "data-testid": "aih-download" }) : null,
+      h("td", h("div", { class: "aih-actions-row aih-cell" }, [
+        row.origin === "compiled" ? iconButton("download", t("download"), () => actions.download(row.model_id), "aih-download") : null,
         COMPILABLE.includes(row.type)
-          ? button(t("compile"), () => openForm("compile", row.model_id, row.device), { "data-testid": "aih-compile" })
+          ? iconButton("compile", t("compile"), () => openForm("compile", row.model_id, row.device), "aih-compile")
           : null,
-        button(t("use"), () => openForm("profile", row.model_id, row.device)),
-      ]),
+        iconButton("profile", t("use"), () => openForm("profile", row.model_id, row.device), "aih-use"),
+      ])),
     ]);
   }
 
@@ -501,7 +541,7 @@ function makePanel(api, state, actions) {
           h("input", { type: "checkbox", checked: f.intermediate, onChange: (e) => search({ intermediate: e.target.checked }) }),
           " " + t("intermediate"),
         ]),
-        button(t("refresh"), () => actions.loadModels(true)),
+        iconButton("refresh", t("refresh"), () => actions.loadModels(true), "aih-refresh", "aih-tool"),
       ]),
       list && list.items.length
         ? h("table", [
@@ -532,7 +572,7 @@ function makePanel(api, state, actions) {
     return [
       h("div", { class: "aih-row" }, [
         input(f.q, (v) => { f.q = v; f.page = 1; }, { class: "config-input aih-grow", placeholder: t("searchDevices"), "data-testid": "aih-device-search" }),
-        button(t("refresh"), () => actions.show("devices")),
+        iconButton("refresh", t("refresh"), () => actions.show("devices"), "aih-device-refresh", "aih-tool"),
       ]),
       found.length
         ? h("table", [
@@ -542,10 +582,10 @@ function makePanel(api, state, actions) {
             h("td", d.system),
             h("td", d.htp),
             h("td", d.chipset),
-            h("td", [
-              button(t("compile"), () => openDevice("compile", d.name), { "data-testid": "aih-device-compile" }),
-              button(t("use"), () => openDevice("profile", d.name), { "data-testid": "aih-device-profile" }),
-            ]),
+            h("td", h("div", { class: "aih-actions-row aih-cell" }, [
+              iconButton("compile", t("compile"), () => openDevice("compile", d.name), "aih-device-compile"),
+              iconButton("profile", t("use"), () => openDevice("profile", d.name), "aih-device-profile"),
+            ])),
           ]))),
         ])
         : state.busy.value ? null : h("p", { class: "aih-hint" }, t("noDevices")),
@@ -582,12 +622,12 @@ function makePanel(api, state, actions) {
   }
 
   const svg = (name) => h("svg", {
-    viewBox: "0 0 24 24", width: 20, height: 20, fill: "none", stroke: "currentColor",
+    viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor",
     "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
   }, [h("path", { d: ICONS[name] })]);
   // the label is the tooltip and the accessible name of an icon
-  const iconButton = (name, label, onClick, testid) =>
-    h("button", { type: "button", class: "rit-btn aih-icon", title: label, "aria-label": label, "data-testid": testid, onClick: onClick }, [svg(name)]);
+  const iconButton = (name, label, onClick, testid, extra) =>
+    h("button", { type: "button", class: "rit-btn aih-icon" + (extra ? " " + extra : ""), title: label, "aria-label": label, "data-testid": testid, onClick: onClick }, [svg(name)]);
 
   // first row: what every task has; second row: what can be done with this task's result
   function taskActions(task) {
@@ -605,6 +645,7 @@ function makePanel(api, state, actions) {
         ? h("div", { class: "aih-actions-row", "data-testid": "aih-actions-result" }, [
           made ? iconButton("download", t("download"), () => actions.download(out.model_id), "aih-task-download") : null,
           made ? iconButton("profile", t("use"), () => openForm("profile", out.model_id, task.input.device), "aih-task-profile") : null,
+          measured ? iconButton("view", t("view"), () => actions.viewReport(task), "aih-view") : null,
           measured ? iconButton("report", t("report"), () => actions.saveReport(task), "aih-report") : null,
         ])
         : null,
@@ -615,13 +656,16 @@ function makePanel(api, state, actions) {
     const out = task.output;
     if (!out) return null;
     if (out.file) return h("div", t("saved") + ": " + out.file);
-    if (out.model_id) return h("div", [out.type + " ", h("code", out.model_id)]);
-    const units = Object.entries(out.layers_by_unit || {}).map((e) => e[0] + " " + e[1]).join(", ");
-    return h("div", [
-      h("div", t("inference") + ": " + out.inference_ms + " ms (" + out.throughput_fps + " FPS)"),
-      h("div", t("memory") + ": " + out.peak_memory_mb + " MB"),
-      h("div", t("load") + ": " + out.first_load_ms + " | " + out.warm_load_ms + " ms"),
-      h("div", t("layers") + ": " + units),
+    // side by side, on two lines when the card is too narrow
+    if (out.model_id) {
+      return h("div", { class: "aih-result", "data-testid": "aih-result" }, [
+        h("span", "Model ID: " + out.model_id),
+        h("span", "Model Type: " + out.type),
+      ]);
+    }
+    return h("div", { class: "aih-result", "data-testid": "aih-result" }, [
+      h("span", t("inference") + ": " + out.inference_ms + " ms"),
+      h("span", t("loadAgain") + ": " + out.warm_load_ms + " ms"),
     ]);
   }
 
@@ -650,18 +694,75 @@ function makePanel(api, state, actions) {
     ]);
   }
 
+  // the times of every run, the way AI Hub draws them
+  function runsChart(times) {
+    if (times.length < 2) return null;
+    const high = Math.max.apply(null, times);
+    const low = Math.min.apply(null, times);
+    const points = times.map((v, i) => {
+      const x = (i * 200 * Math.pow(times.length - 1, -1)).toFixed(1);
+      const y = (46 - (v - low) * 42 * Math.pow(high - low || 1, -1)).toFixed(1);
+      return x + "," + y;
+    });
+    return h("svg", { class: "aih-chart", viewBox: "0 0 200 50", width: 200, height: 50, "data-testid": "aih-chart" }, [
+      h("title", times.length + " " + t("runs") + ": " + millis(low) + " ~ " + millis(high)),
+      h("polyline", { points: points.join(" "), fill: "none", stroke: "currentColor", "stroke-width": 1.5 }),
+    ]);
+  }
+
+  function reportView() {
+    const task = state.detail.value.task;
+    const summary = state.detail.value.report.execution_summary || {};
+    const times = summary.all_inference_times || [];
+    const units = {};
+    for (const layer of state.detail.value.report.execution_detail || []) {
+      units[layer.compute_unit] = (units[layer.compute_unit] || 0) + 1;
+    }
+    const metric = (label, value) => h("div", { class: "aih-metric" }, [h("span", { class: "aih-hint" }, label), h("strong", value)]);
+    const stage = (label, time, memory) => h("tr", [h("td", label), h("td", time), h("td", memoryRange(summary[memory]))]);
+    const inference = [h("div", t("minimum") + " " + millis(summary.estimated_inference_time))];
+    if (times.length) inference.push(h("div", t("median") + " " + millis(median(times))), runsChart(times));
+    return [
+      h("div", { class: "aih-row" }, [
+        button(t("back"), () => { state.detail.value = null; }, { "data-testid": "aih-back" }),
+        h("strong", task.title || task.input.name || task.input.model),
+        h("span", { class: "aih-hint" }, startedAt(task.created_at)),
+      ]),
+      h("strong", t("metrics")),
+      h("div", { class: "aih-metrics", "data-testid": "aih-metrics" }, [
+        metric(t("minTime"), millis(summary.estimated_inference_time)),
+        metric(t("peakMem"), memoryRange(summary.inference_memory_peak_range)),
+        metric(t("units"), Object.keys(units).map((u) => u + " " + units[u]).join(", ") || "-"),
+      ]),
+      h("strong", t("details")),
+      h("table", { "data-testid": "aih-stages" }, [
+        h("thead", h("tr", [t("stage"), t("time"), t("memoryCol")].map((c) => h("th", c)))),
+        h("tbody", [
+          stage(t("compileStage"), millis(summary.compile_time), "compile_memory_peak_range"),
+          stage(t("firstStage"), millis(summary.first_load_time), "first_load_memory_peak_range"),
+          stage(t("warmStage"), millis(summary.warm_load_time), "warm_load_memory_peak_range"),
+          stage(t("inferStage"), inference, "inference_memory_peak_range"),
+        ]),
+      ]),
+    ];
+  }
+
   function tasksTab() {
+    if (state.detail.value) return reportView();
     const f = state.taskFilter;
     const list = state.taskPage.value;
     const cards = state.tasks.value.length
       ? state.tasks.value.map(taskCard)
-      : [h("p", { class: "aih-hint" }, t(f.q.trim() ? "noMatch" : "noTasks"))];
+      : [h("p", { class: "aih-hint" }, t(f.q.trim() || f.kind ? "noMatch" : "noTasks"))];
     return [
-      h("p", { class: "aih-hint", "data-testid": "aih-task-site" }, t("tasksHint") + " " + t("site") + ": " + t(state.site.value)),
+      // stays at the top while the cards scroll
+      h("div", { class: "aih-sticky", "data-testid": "aih-task-head" }, [h("p", { class: "aih-hint", "data-testid": "aih-task-site" }, t("tasksHint") + " " + t("site") + ": " + t(state.site.value)),
       h("div", { class: "aih-row" }, [
         input(f.q, (v) => searchTasks({ q: v }, 250), { class: "config-input aih-grow", placeholder: t("searchTasks"), "data-testid": "aih-task-search" }),
-        button(t("clear"), () => actions.removeTasks(), { "data-testid": "aih-clear" }),
-      ]),
+        select(f.kind, [["", t("allKinds")], ["compile", t("compile")], ["profile", t("profile")], ["download", t("download")]],
+          (v) => searchTasks({ kind: v }), "aih-task-kind"),
+        iconButton("clear", t("clear"), () => actions.removeTasks(), "aih-clear", "aih-tool"),
+      ])]),
     ].concat(cards, [
       h("div", { class: "aih-row aih-pager" }, [
         button(t("prev"), () => searchTasks({ page: list.page - 1 }), { disabled: list.page <= 1, "data-testid": "aih-task-prev" }),
@@ -774,7 +875,7 @@ function makePanel(api, state, actions) {
           state.hasToken.value || tab === "settings" ? null : h("p", { class: "aih-err", "data-testid": "aih-no-token" }, t("noToken")),
           hasFooter(tab) ? null : errorLine(),
           // keyed by tab: no element or scroll position is carried over to another tab
-          h("div", { class: "aih-body" + (tab === "compile" || tab === "profile" ? " aih-form" : ""), key: tab },
+          h("div", { class: "aih-body" + (tab === "compile" || tab === "profile" ? " aih-form" : ""), key: tab + (tab === "tasks" && state.detail.value ? "-report" : "") },
             tab === "models" ? modelsTab() : tab === "tasks" ? tasksTab() : tab === "settings" ? settingsTab() : tab === "devices" ? devicesTab() : jobTab(tab)),
           footer(tab),
         ]);
@@ -815,12 +916,46 @@ function makeToolbar(api, state, actions) {
   });
 }
 
+// Toasts for jobs that ended, whatever page is open. Jobs that ended while the app
+// was closed are announced at the next start.
+function watchTasks(api) {
+  const t = (key) => api.i18n.t(PREFIX + key);
+
+  function announce(task) {
+    const failed = task.state === "failed";
+    const parts = [
+      "AI Hub " + t(task.kind === "download" ? "download" : task.kind) + t(failed ? "noticeFailed" : "noticeDone"),
+      task.title || task.input.name || task.input.model,
+    ];
+    if (failed && task.error) parts.push(task.error);
+    if (!failed && task.kind === "profile" && task.output) parts.push(t("inference") + " " + task.output.inference_ms + " ms");
+    parts.push(t("startedOn") + " " + startedAt(task.created_at));
+    const toast = api.components.useToast();
+    // 0: stays until the user closes it
+    toast[failed ? "error" : "success"](parts.join(" · "), 0);
+  }
+
+  async function poll() {
+    let active = false;
+    try {
+      const reply = await api.http.json(BASE + "/tasks/notices", { method: "POST" });
+      active = !!reply.active;
+      (reply.items || []).forEach(announce);
+    } catch (err) {
+      // the server is restarting or the extension is off: ask again later
+    }
+    setTimeout(poll, active ? 15000 : 60000);
+  }
+
+  poll();
+}
+
 export function activate(api) {
   const wrap = (table) => ({ ext: { ai_hub: table } });
   api.i18n.merge({ en: wrap(EN), "zh-CN": wrap(ZH_CN), "zh-TW": wrap(ZH_TW) });
   const state = makeState(api);
   const actions = makeActions(api, state);
-  api.overlays.register({ id: PANEL, component: makePanel(api, state, actions) });
+  api.overlays.register({ id: PANEL, component: makePanel(api, state, actions), onAppMounted: () => watchTasks(api) });
   api.modes.register({
     id: "ai-hub",
     toolbarKey: "ai_hub",

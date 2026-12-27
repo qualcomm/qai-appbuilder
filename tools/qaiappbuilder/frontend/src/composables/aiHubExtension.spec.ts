@@ -18,7 +18,20 @@ const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
   if (path.includes("/devices")) return { devices: [{ name: "Snapdragon X Elite CRD", system: "Windows", htp: "v73" }] };
   if (path.endsWith("/pick-file")) return { path: "C:/m/net.onnx" };
   if (path.endsWith("/pick-folder")) return { path: "E:/picked" };
-  if (path.endsWith("/report")) return { execution_summary: {} };
+  if (path.endsWith("/tasks/notices")) {
+    const base = { kind: "profile", input: {}, created_at: new Date(2026, 11, 27, 9, 5).getTime() / 1000 };
+    const done = { ...base, state: "done", title: "net-Device", output: { inference_ms: 1.4 } };
+    return { items: [done, { ...base, state: "failed", title: "bad", error: "no memory" }], active: true };
+  }
+  if (path.endsWith("/report")) {
+    const summary = {
+      estimated_inference_time: 1423,
+      warm_load_time: 158736,
+      inference_memory_peak_range: [303104, 2750496],
+      all_inference_times: [1763, 1505, 1423],
+    };
+    return { execution_summary: summary, execution_detail: [{ compute_unit: "NPU" }, { compute_unit: "NPU" }] };
+  }
   if (path.includes("/tasks?")) {
     const page = Number(new URL("http://x" + path).searchParams.get("page"));
     const task = { id: "t1", kind: "profile", state: "done", created_at: new Date(2026, 11, 27, 9, 5).getTime() / 1000, title: "net-Device", input: {}, output: { layers_by_unit: {} } };
@@ -29,7 +42,8 @@ const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
 vi.mock("@/api/http", () => ({ apiJson: (m: string, p: string, b?: unknown) => apiJson(m, p, b), apiUpload: vi.fn() }));
 vi.mock("@/api/sse", () => ({ apiSSE: vi.fn() }));
 vi.mock("@/composables/chat/usePendingChatSubmit", () => ({ enqueueChatFill: vi.fn(), enqueueChatSubmit: vi.fn() }));
-vi.mock("@/composables/useToast", () => ({ useToast: () => ({}) }));
+const toast = { success: vi.fn(), error: vi.fn() };
+vi.mock("@/composables/useToast", () => ({ useToast: () => toast }));
 vi.mock("@/stores/ui", () => ({ useUiStore: () => ({ locale: "zh-CN" }) }));
 vi.mock("@/locales", () => ({ getAppI18nGlobal: () => ({ mergeLocaleMessage: vi.fn(), t: (k: string) => k }) }));
 
@@ -65,6 +79,9 @@ describe("ai-hub panel", () => {
 
     // only a source model offers Compile; clicking an id copies it
     expect(w.findAll('[data-testid="aih-compile"]')).toHaveLength(1);
+    // row actions are icons with the text as their tooltip
+    const compile = w.get('[data-testid="aih-compile"]');
+    expect([compile.text(), compile.attributes("title")]).toEqual(["", "ext.ai_hub.compile"]);
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     await w.findAll('[data-testid="aih-id"]')[1]!.trigger("click");
@@ -179,6 +196,12 @@ describe("ai-hub panel", () => {
     await w.get('[data-testid="aih-tab-tasks"]').trigger("click");
     await flushPromises();
     expect(selected()).toEqual(["aih-tab-tasks"]);
+    expect(w.get('[data-testid="aih-task-head"]').find('[data-testid="aih-task-search"]').exists()).toBe(true);
+    await w.get('[data-testid="aih-task-kind"]').setValue("compile");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(apiJson.mock.calls.at(-1)![1]).toContain("kind=compile");
+    await w.get('[data-testid="aih-task-kind"]').setValue("");
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(w.get('[data-testid="aih-task-time"]').text()).toBe("2026-12-27 09:05");
     // the actions are icons: the text is their tooltip
     const report = w.get('[data-testid="aih-report"]');
@@ -201,9 +224,19 @@ describe("ai-hub panel", () => {
     URL.createObjectURL = vi.fn(() => "blob:x");
     URL.revokeObjectURL = vi.fn();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await w.get('[data-testid="aih-view"]').trigger("click");
+    await flushPromises();
+    const metrics = w.get('[data-testid="aih-metrics"]').text();
+    expect(metrics).toContain("1.4 ms");
+    expect(metrics).toContain("0 - 3 MB");
+    expect(metrics).toContain("NPU 2");
+    expect(w.get('[data-testid="aih-stages"]').text()).toContain("158.7 ms");
+    expect(w.get('[data-testid="aih-stages"]').text()).toContain("1.5 ms");
+    expect(w.find('[data-testid="aih-chart"]').exists()).toBe(true);
+    await w.get('[data-testid="aih-back"]').trigger("click");
     await w.get('[data-testid="aih-report"]').trigger("click");
     await flushPromises();
-    expect(calls("/t1/report")).toHaveLength(1);
+    expect(calls("/t1/report")).toHaveLength(2);
     expect(click).toHaveBeenCalledOnce();
 
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
@@ -219,5 +252,13 @@ describe("ai-hub panel", () => {
     expect(deletes()).toEqual(["/api/ext/ai-hub/tasks/t1", "/api/ext/ai-hub/tasks?site=china"]);
     w.unmount();
     bar.unmount();
+
+    // jobs that ended are announced with sticky toasts, from the start of the app
+    await visibleOverlays(null)[0]!.onAppMounted!();
+    await flushPromises();
+    expect(toast.success.mock.calls[0]![0]).toContain("net-Device");
+    expect(toast.success.mock.calls[0]![0]).toContain("1.4 ms");
+    expect(toast.success.mock.calls[0]![1]).toBe(0);
+    expect(toast.error.mock.calls[0]![0]).toContain("no memory");
   });
 });

@@ -38,6 +38,7 @@ from qai_ext_ai_hub import (  # noqa: E402
 from qai_ext_ai_hub.errors import HubError, from_sdk  # noqa: E402
 from qai_ext_ai_hub.routes import build_router  # noqa: E402
 from qai_ext_ai_hub.tasks import TaskStore  # noqa: E402
+from qai_ext_ai_hub.tools import _query  # noqa: E402
 
 
 class Secrets:
@@ -438,6 +439,10 @@ def test_tasks_are_searched_paged_and_deleted(svc, tmp_path):
         == 12
     )
 
+    for kind, total in (("compile", 1), ("profile", 12), ("download", 0)):
+        params = {"site": "china", "kind": kind}
+        assert web.get("/api/ext/ai-hub/tasks", params=params).json()["total"] == total
+
     done = found["items"][0]["id"]
     report = tmp_path / "data" / "reports" / f"{done}.json"
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -450,6 +455,29 @@ def test_tasks_are_searched_paged_and_deleted(svc, tmp_path):
     assert web.delete(f"/api/ext/ai-hub/tasks/{done}").status_code == 404
     assert web.delete("/api/ext/ai-hub/tasks", params={"site": "china"}).json() == {"deleted": 11}
     assert [t["id"] for t in TaskStore(tmp_path / "data" / "tasks.json").list()] == [running, other]
+
+
+def test_a_wait_that_runs_out_tells_the_model_to_stop(svc):
+    task = svc.tasks.create("profile", site="china", input={})["id"]
+    args = {"what": "task", "task_id": task, "wait_seconds": 0}
+    assert "third identical call" in _query(svc, args)["next"]
+    svc.tasks.update(task, state="done")
+    assert "next" not in _query(svc, args)
+
+
+def test_ended_tasks_are_announced_once(svc):
+    app = FastAPI()
+    app.include_router(build_router(svc), prefix="/api/ext/ai-hub")
+    web = TestClient(app)
+    old = svc.tasks.create("profile", site="china", input={})["id"]
+    svc.tasks.update(old, state="done", notify=False)  # from before notices existed
+    new = svc.tasks.create("profile", site="global", input={})["id"]
+    url = "/api/ext/ai-hub/tasks/notices"
+    assert web.post(url).json() == {"items": [], "active": True}
+    svc.tasks.update(new, state="done")
+    first = web.post(url).json()
+    assert ([t["id"] for t in first["items"]], first["active"]) == ([new], False)
+    assert web.post(url).json()["items"] == []
 
 
 def test_interrupted_tasks_fail_but_cloud_jobs_are_kept(tmp_path):
