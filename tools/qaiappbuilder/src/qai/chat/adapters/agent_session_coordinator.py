@@ -175,6 +175,8 @@ class _TabState:
         field(default_factory=OrderedDict)
     )
     headless_task: asyncio.Task[None] | None = None
+    headless_conv: ConversationId | None = None
+    """Conversation the current (or last) headless follow-up runs for."""
     pending_futures: dict[str, asyncio.Future[None]] = field(
         default_factory=dict
     )
@@ -207,6 +209,8 @@ class AgentSessionCoordinator:
         "_is_tab_streaming",
         "_monotonic",
         "_states",
+        "_stopped_conversations",
+        "_suspended",
     )
 
     def __init__(
@@ -236,6 +240,48 @@ class AgentSessionCoordinator:
         self._is_tab_streaming = is_tab_streaming
         self._monotonic = monotonic
         self._states: dict[TabId, _TabState] = {}
+        #: Conversations the user stopped: no automatic turn until they send again.
+        self._stopped_conversations: set[ConversationId] = set()
+        self._suspended = False
+
+    # ------------------------------------------------------------------
+    # Holding automatic turns back
+    # ------------------------------------------------------------------
+    def stop_conversation(self, conversation_id: ConversationId) -> None:
+        """The user pressed Stop: drop pending work and start nothing for it.
+
+        The notice rows stay in the history, so the model reads them on the next
+        turn the user starts (:meth:`resume_conversation`).
+        """
+        self._stopped_conversations.add(conversation_id)
+        for state in self._states.values():
+            for key, (conv_id, _) in list(state.pending_keys.items()):
+                if conv_id == conversation_id:
+                    state.pending_keys.pop(key, None)
+                    state.pending_futures.pop(key, None)
+
+    def resume_conversation(self, conversation_id: ConversationId) -> None:
+        """The user started a turn again: automatic follow-ups are allowed."""
+        self._stopped_conversations.discard(conversation_id)
+
+    def suspend(self) -> None:
+        """The application is shutting down: start no more turns."""
+        self._suspended = True
+
+    def _held(self, conversation_id: ConversationId) -> bool:
+        return self._suspended or conversation_id in self._stopped_conversations
+
+    def _tab_running_for(self, conversation_id: ConversationId) -> TabId | None:
+        """The tab whose headless follow-up is running for this conversation."""
+        for tab_id, state in self._states.items():
+            task = state.headless_task
+            if (
+                task is not None
+                and not task.done()
+                and state.headless_conv == conversation_id
+            ):
+                return tab_id
+        return None
 
     # ------------------------------------------------------------------
     # Producer side — a background job or any other out-of-band
@@ -273,6 +319,16 @@ class AgentSessionCoordinator:
             model_hint: Passed through to :attr:`_headless_runner`
                 unchanged.  ``None`` means "let the runner resolve".
         """
+        if self._held(conversation_id):
+            _log.info(
+                "coord.notify.held",
+                tab_id=str(tab_id),
+                dedup_key=dedup_key,
+            )
+            return
+        # One headless follow-up per conversation: hand the work to the tab
+        # already running one, instead of starting a second loop beside it.
+        tab_id = self._tab_running_for(conversation_id) or tab_id
         state = self._states.setdefault(tab_id, _TabState())
         if dedup_key in state.pending_keys:
             _log.debug(
@@ -307,6 +363,7 @@ class AgentSessionCoordinator:
             tab_id=str(tab_id),
             dedup_key=dedup_key,
         )
+        state.headless_conv = conversation_id
         state.headless_task = asyncio.create_task(
             self._run_one(tab_id, conversation_id, model_hint),
             name=f"agent-coord-headless-{tab_id}",
@@ -353,12 +410,15 @@ class AgentSessionCoordinator:
         # into the wire).
         first_key = next(iter(st.pending_keys))
         conv_id, model_hint = st.pending_keys[first_key]
+        if self._held(conv_id) or self._tab_running_for(conv_id) is not None:
+            return
         _log.info(
             "coord.on_tab_idle.starting_headless_followup",
             tab_id=str(tab_id),
             dedup_key=first_key,
             pending=len(st.pending_keys),
         )
+        st.headless_conv = conv_id
         st.headless_task = asyncio.create_task(
             self._run_one(tab_id, conv_id, model_hint),
             name=f"agent-coord-headless-{tab_id}",

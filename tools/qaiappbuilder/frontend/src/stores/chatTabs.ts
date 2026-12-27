@@ -48,6 +48,7 @@
  * confirmation (invariant 4).
  */
 import { defineStore } from "pinia";
+import { apiJson } from "@/api";
 import type { ApiError } from "@/api";
 import type { ChatStreamFrame } from "@/types/streaming";
 // Internal aliases for the types/consts now living in _chatTabsTypes.ts.
@@ -1179,6 +1180,12 @@ export const useChatTabsStore = defineStore("chatTabs", {
       // Re-resolve `idx` AFTER the cascade above so the active-fallback
       // selection below picks a neighbour from the POST-cascade `this.tabs`.
       const idxNow = this.tabs.findIndex((t) => t.id === tabId);
+      // Tell the backend too, or its tab list only ever grows. A tab whose turn
+      // is still running is refused there and stays, which is what we want.
+      if (closingTab !== undefined && closingTab.kind !== "subagent") {
+        void apiJson("DELETE", `/api/chat/tabs/${encodeURIComponent(tabId)}`)
+          .catch(() => undefined);
+      }
       this.tabs = this.tabs.filter((t) => t.id !== tabId);
       if (this.activeTabId === tabId) {
         const fallback =

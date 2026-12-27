@@ -88,6 +88,9 @@ from qai.chat.application.use_cases.participant_management import (
     UpdateImplementationPlanInput,
     UpdateParticipantInput,
 )
+from qai.chat.application.use_cases.stop_conversation import (
+    StopConversationUseCase,
+)
 from qai.chat.application.use_cases.streaming import StopChatInput
 from qai.chat.application.use_cases.streaming import CancelToolInput
 from qai.chat.application.use_cases.tab_management import (
@@ -551,6 +554,14 @@ class StopChatResponse(BaseModel):
 
     aborted: bool
     reason: str
+
+
+class StopConversationResponse(BaseModel):
+    """Outcome of ``POST /api/chat/conversations/{id}/stop`` — idempotent."""
+
+    tab_ids: list[str]
+    subagent_ids: list[str]
+    process_ids: list[str]
 
 
 class CancelToolRequest(BaseModel):
@@ -2049,6 +2060,34 @@ def build_router(*, container: "Container") -> APIRouter:
         if engine is not None:
             engine.invalidate(conv_id.value)
         return CompactClearResponse(cleared=True)
+
+    @router.post(
+        "/conversations/{conversation_id}/stop",
+        response_model=StopConversationResponse,
+    )
+    async def stop_conversation(conversation_id: str) -> StopConversationResponse:
+        # Everything running for THIS conversation: every turn (also the ones
+        # under other tab ids), sub-agents and background processes.
+        chat = container.chat
+        background = getattr(container, "background_process", None)
+        use_case = StopConversationUseCase(
+            stop_chat=chat.stop_chat_use_case,
+            abort_registry=chat.abort_registry,
+            broadcaster=chat.chat_stream_broadcaster,
+            tabs=chat.tabs,
+            coordinator=chat.agent_session_coordinator,
+            subagent_abort_registry=chat.subagent_abort_registry,
+            subagent_sessions=chat.subagent_sessions,
+            sub_agent_bridge=chat.sub_agent_bridge,
+            process_manager=getattr(background, "manager", None),
+            dispatcher=chat.background_job_dispatcher,
+        )
+        result = await use_case.execute(ConversationId.of(conversation_id))
+        return StopConversationResponse(
+            tab_ids=list(result.tab_ids),
+            subagent_ids=list(result.subagent_ids),
+            process_ids=list(result.process_ids),
+        )
 
     @router.post(
         "/stop",

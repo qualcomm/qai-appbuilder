@@ -2696,6 +2696,12 @@ class StreamChatUseCase:
         by the caller; each yielded frame has already been persisted as
         an event before reaching the caller.
         """
+        # A turn the user (or a schedule / channel) starts lifts the hold that
+        # Stop put on this conversation's automatic follow-ups.
+        if not request.headless and self._agent_session_coordinator is not None:
+            self._agent_session_coordinator.resume_conversation(
+                request.conversation_id
+            )
         return self._run_in_log_context(request)
 
     async def _run_in_log_context(
@@ -6799,9 +6805,7 @@ class StreamChatUseCase:
             # threaded through another parameter.  This is the LAST assistant
             # message the follow-up produces and the row that
             # ``conv.append_message`` + ``_save_parent_conv`` below actually
-            # commit — so its ``position`` is a sound "everything below is
-            # already integrated" boundary for
-            # ``PendingStateRebuilder.rebuild_from_db``.
+            # commit.
             headless_followup=bool(request.headless),
         )
         # Tail-append the keystone last-round figures to the persisted usage so

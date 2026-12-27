@@ -259,15 +259,6 @@ def make_lifespan(
         # all such tabs to ``idle`` so users aren't permanently locked out.
         await _recover_streaming_tabs(container)
 
-        # §N.43 — re-derive the coordinator's pending-SYSTEM_NOTICE state
-        # from the durable transcript.  The coordinator's map is in-process,
-        # so a restart between "sub-agent's notice row committed" and "the
-        # follow-up turn integrated it" would strand that notice forever.
-        # Runs AFTER ``_recover_streaming_tabs`` (so no tab still looks
-        # ``streaming`` when the coordinator evaluates its notify path) and
-        # before requests are accepted, exactly once per process.
-        await _rebuild_pending_state(container)
-
         # One-shot user-Pack relocation (Sub-E). Before Sub-C wired the
         # ``DataPaths.app_builder_user_pack_root`` split, user-imported
         # App Builder Packs were committed to
@@ -999,6 +990,13 @@ def make_lifespan(
             yield None
         finally:
             _log.info("lifespan.shutting_down")
+            # Killing the background processes below makes each report that it
+            # ended; none of those reports may start a turn now.
+            _coordinator = getattr(
+                getattr(container, "chat", None), "agent_session_coordinator", None
+            )
+            if _coordinator is not None:
+                _coordinator.suspend()
             # Stop the stall monitor first: the teardown below may block
             # synchronously for a while and must not be reported as a stall.
             if _lag_task is not None and not _lag_task.done():
@@ -2054,43 +2052,6 @@ async def _recover_streaming_tabs(container: Container) -> None:
             )
     except Exception:  # noqa: BLE001 — recovery must never abort startup
         _log.warning("lifespan.streaming_tabs_recovery_failed", exc_info=True)
-
-
-async def _rebuild_pending_state(container: Container) -> None:
-    """Re-derive un-integrated ``SYSTEM_NOTICE`` pending work at startup.
-
-    The :class:`AgentSessionCoordinator` pending map lives in memory, but
-    the notices it tracks are durable rows written by the background-job
-    dispatcher BEFORE any follow-up turn ran. A restart in that window
-    would otherwise strand a finished sub-agent's result forever: the row
-    sits on the conversation and nothing remembers a summary is owed.
-
-    :class:`PendingStateRebuilder` derives the missing state from the
-    transcript (notice rows above the last ``meta.headless_followup``
-    assistant message) and replays them through the coordinator's public
-    ``notify``.
-
-    Best-effort: recovery is an optimisation, NOT a boot prerequisite, so
-    any failure logs a warning and startup proceeds. No-op when the
-    coordinator is not wired (minimal container compositions).
-    """
-    coordinator = getattr(container.chat, "agent_session_coordinator", None)
-    if coordinator is None:
-        return
-    try:
-        from qai.chat.adapters.pending_state_rebuilder import (
-            PendingStateRebuilder,
-        )
-
-        rebuilder = PendingStateRebuilder(
-            tab_store=container.chat.tabs,
-            coordinator=coordinator,
-            db=container.database,
-        )
-        restored = await rebuilder.rebuild_from_db()
-        _log.info("lifespan.pending_state_rebuild_done", restored=restored)
-    except Exception:  # noqa: BLE001 — recovery must never abort startup
-        _log.warning("lifespan.pending_state_rebuild_failed", exc_info=True)
 
 
 def _resolve_native_guard_trust_token(container: Container) -> str | None:
