@@ -10,9 +10,10 @@
 #define LLAMA_CPP_H
 
 #include "context_base.h"
+#include "fast_hash.h"
 
 #include <atomic>
-#include <unordered_map>
+#include <vector>
 
 class TargetWeightsLoadError : public std::runtime_error
 {
@@ -24,7 +25,8 @@ bool LlamaCppHasHtpDevice();
 
 void EnsureGgmlBackendsLoaded();
 
-void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices);
+void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices,
+                                            const std::string &model_dir);
 
 class LLAMACppBuilder : public ContextBase
 {
@@ -39,6 +41,8 @@ public:
     bool Stop() override;
 
     size_t TokenLength(const std::string &text) override;
+
+    bool CanSplitTokenLength(const std::string &head, const std::string &tail) const override;
 
     json HandleProfile() override;
 
@@ -75,8 +79,10 @@ private:
     std::atomic<bool> stopped_by_output_limit_{false};
     std::atomic<bool> stopped_by_repeat_guard_{false};
     std::mutex token_length_mutex_;
-    std::unordered_map<std::string, size_t> token_length_cache_;
+    ankerl::unordered_dense::map<std::string, size_t, Xxh3StringHash> token_length_cache_;
     size_t token_length_cache_bytes_ = 0;
+    std::string pretokenized_text_;
+    std::vector<int32_t> pretokenized_;
 };
 
 #endif

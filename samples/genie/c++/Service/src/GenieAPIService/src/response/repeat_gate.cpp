@@ -7,8 +7,10 @@
 //==============================================================================
 
 #include "repeat_gate.h"
+#include "fast_hash.h"
 
 #include <deque>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -80,6 +82,49 @@ namespace
     }
 }
 
+namespace
+{
+    std::string NormalizeArgumentsLiteral(const std::string& literal)
+    {
+        constexpr size_t kCacheBudgetBytes = 4u << 20;
+        static std::mutex cache_mutex;
+        static ankerl::unordered_dense::map<std::string, std::string, Xxh3StringHash> cache;
+        static size_t cache_bytes = 0;
+
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            const auto it = cache.find(literal);
+            if (it != cache.end())
+                return it->second;
+        }
+
+        std::string normalized;
+        try
+        {
+            normalized = Json::parse(literal).dump();
+        }
+        catch (...)
+        {
+
+            normalized = literal;
+        }
+
+        const size_t entry_bytes = literal.size() + normalized.size() + 64;
+        if (entry_bytes <= kCacheBudgetBytes)
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            if (cache_bytes + entry_bytes > kCacheBudgetBytes)
+            {
+                cache.clear();
+                cache_bytes = 0;
+            }
+            if (cache.emplace(literal, normalized).second)
+                cache_bytes += entry_bytes;
+        }
+        return normalized;
+    }
+}
+
 std::string MakeSignature(const Json& function_obj)
 {
     if (!function_obj.is_object())
@@ -97,16 +142,7 @@ std::string MakeSignature(const Json& function_obj)
         const auto& raw = function_obj.at("arguments");
         if (raw.is_string())
         {
-            const auto& literal = raw.get_ref<const std::string&>();
-            try
-            {
-                args = Json::parse(literal).dump();
-            }
-            catch (...)
-            {
-
-                args = literal;
-            }
+            args = NormalizeArgumentsLiteral(raw.get_ref<const std::string&>());
         }
         else if (raw.is_object() || raw.is_array())
         {

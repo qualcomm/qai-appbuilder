@@ -19,21 +19,68 @@ constexpr size_t kMaxHighSignalLines = 10;
 
 constexpr size_t kMinViableChars = 200;
 
+bool IsAsciiSpace(char c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+bool IsAsciiDigit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+bool IsPathChar(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || IsAsciiDigit(c)
+        || c == '_' || c == '.' || c == '/' || c == '\\' || c == '-';
+}
+
+bool HasPathLineReference(const std::string& line)
+{
+    for (size_t pos = line.find(':', 1); pos != std::string::npos && pos + 1 < line.size(); pos = line.find(':', pos + 1)) {
+        if (IsAsciiDigit(line[pos + 1]) && IsPathChar(line[pos - 1])) return true;
+    }
+    return false;
+}
+
+bool IsBareNumberLine(const std::string& line)
+{
+    size_t i = 0;
+    while (i < line.size() && IsAsciiSpace(line[i])) ++i;
+    if (i < line.size() && line[i] == '-') ++i;
+    const size_t digits_begin = i;
+    while (i < line.size() && IsAsciiDigit(line[i])) ++i;
+    if (i == digits_begin) return false;
+    while (i < line.size() && IsAsciiSpace(line[i])) ++i;
+    return i == line.size();
+}
+
+bool IsHighSignalLine(const std::string& line, std::string& lowered)
+{
+    static const char* const kKeywords[] = {
+        "error", "exception", "failed", "fatal", "traceback", "exit code", "warning", "错误", "失败", "异常"};
+    lowered = line;
+    for (char& c : lowered) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    for (const char* keyword : kKeywords) {
+        if (lowered.find(keyword) != std::string::npos) return true;
+    }
+    return HasPathLineReference(line) || IsBareNumberLine(line);
+}
+
 }
 
 std::vector<std::string> ContentCondenser::ExtractHighSignalLines(const std::string& text, size_t max_lines)
 {
-    static const std::regex kHighSignalPattern(
-        R"(error|exception|failed|fatal|traceback|exit code|warning|错误|失败|异常|[\w./\\-]+:\d+|^\s*-?\d+\s*$)",
-        std::regex::icase);
-
     std::vector<std::string> result;
     std::unordered_set<std::string> seen;
     std::istringstream iss(text);
     std::string line;
+    std::string lowered;
     while (result.size() < max_lines && std::getline(iss, line)) {
         if (line.empty()) continue;
-        if (!std::regex_search(line, kHighSignalPattern)) continue;
+        if (!IsHighSignalLine(line, lowered)) continue;
         if (seen.insert(line).second) {
             result.push_back(line);
         }

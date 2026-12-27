@@ -256,7 +256,7 @@ void ReadTensorBreakdown(gguf_context *ctx, ModelShape &shape)
         }
         const size_t bytes = gguf_get_tensor_size(ctx, i);
         const std::string tensor_name = name;
-        if (tensor_name.rfind("token_embd", 0) == 0)
+        if (tensor_name.rfind("token_embd", 0) == 0 || tensor_name.rfind("per_layer_token_embd", 0) == 0)
         {
             shape.embedding_bytes += bytes;
             continue;

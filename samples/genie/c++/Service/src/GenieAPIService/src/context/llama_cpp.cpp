@@ -18,8 +18,11 @@
 #include "llama_speculative_config.h"
 #include "llama_placement.h"
 #include "llama_moe_placement.h"
+#include "llama_mem_report.h"
 #include "degenerate_repeat_guard.h"
 #include "think_budget_floor.h"
+#include "think_tag_latch.h"
+#include "token_split_boundary.h"
 #include "watermark_provider_host.h"
 #include "llama_watermark_sampler.h"
 #include <filesystem>
@@ -244,7 +247,7 @@ void EnsureGgmlBackendsLoaded()
     });
 }
 
-static void SetDefaultEnv(const char *name, const char *value)
+static void SetDefaultEnv(const char *name, const char *value, const char *reason = nullptr)
 {
     if (std::getenv(name) != nullptr)
     {
@@ -255,7 +258,8 @@ static void SetDefaultEnv(const char *name, const char *value)
 #else
     setenv(name, value, 1);
 #endif
-    My_Log{} << "[Env] " << name << "=" << value << " set\n";
+    My_Log{} << "[Env] " << name << "=" << value << " set"
+             << (reason ? std::string(" (") + reason + ")" : std::string()) << "\n";
 }
 
 static bool ExtraArgsSelectHtp(const std::vector<std::string> &extra_args)
@@ -263,6 +267,15 @@ static bool ExtraArgsSelectHtp(const std::vector<std::string> &extra_args)
     return std::any_of(extra_args.begin(), extra_args.end(), [](const std::string &arg)
     {
         return arg.rfind("HTP", 0) == 0 || arg.find(",HTP") != std::string::npos;
+    });
+}
+
+static bool ExtraArgsHasFlag(const std::vector<std::string> &extra_args, const char *short_flag, const char *long_flag)
+{
+    return std::any_of(extra_args.begin(), extra_args.end(), [&](const std::string &arg)
+    {
+        const std::string flag = arg.substr(0, arg.find('='));
+        return flag == short_flag || flag == long_flag;
     });
 }
 
@@ -310,17 +323,56 @@ static void ApplyHtpSpeculativeEnvDefaults()
 #endif
 }
 
-void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices)
+static void ApplyConfiguredEnv(const json &model_json)
 {
-    if (!model_json.is_object() || std::find(devices.begin(), devices.end(), "npu") != devices.end())
+    if (!model_json.contains("llama") || !model_json["llama"].is_object() ||
+        !model_json["llama"].contains("env") || !model_json["llama"]["env"].is_object())
     {
         return;
     }
-    const llama_spec::SpecMode spec_mode = llama_speculative::DraftModelConfig::ParseFrom(model_json).mode();
-    if (!spec_mode.draft_file && !spec_mode.draft_free)
+    for (const auto &item: model_json["llama"]["env"].items())
     {
-        return;
+        const std::string &name = item.key();
+        if (!item.value().is_string() || (name.rfind("GGML_", 0) != 0 && name.rfind("LLAMA_", 0) != 0))
+        {
+            My_Log{My_Log::Level::kWarning} << "[Env] llama.env entry ignored: " << name << "\n";
+            continue;
+        }
+        SetDefaultEnv(name.c_str(), item.value().get<std::string>().c_str());
     }
+}
+
+static std::string ReadGgufArchitecture(const std::string &gguf_path)
+{
+    if (gguf_path.empty())
+    {
+        return {};
+    }
+    gguf_init_params params{true, nullptr};
+    gguf_context *ctx = gguf_init_from_file(gguf_path.c_str(), params);
+    if (!ctx)
+    {
+        return {};
+    }
+    std::string arch;
+    const int64_t key = gguf_find_key(ctx, "general.architecture");
+    if (key >= 0 && gguf_get_kv_type(ctx, key) == GGUF_TYPE_STRING)
+    {
+        arch = gguf_get_val_str(ctx, key);
+    }
+    gguf_free(ctx);
+    return arch;
+}
+
+static bool EnvConfiguredByModel(const json &model_json, const char *name)
+{
+    return model_json.contains("llama") && model_json["llama"].is_object() &&
+           model_json["llama"].contains("env") && model_json["llama"]["env"].is_object() &&
+           model_json["llama"]["env"].contains(name) && model_json["llama"]["env"][name].is_string();
+}
+
+static std::vector<std::string> ReadConfiguredExtraArgs(const json &model_json)
+{
     std::vector<std::string> extra_args;
     if (model_json.contains("llama") && model_json["llama"].is_object() &&
         model_json["llama"].contains("extra_args") && model_json["llama"]["extra_args"].is_array())
@@ -332,6 +384,193 @@ void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::v
                 extra_args.push_back(arg.get<std::string>());
             }
         }
+    }
+    return extra_args;
+}
+
+static constexpr int32_t kQwen4expHtpThreads = 6;
+static constexpr int32_t kQwen4expHtpThreadsBatch = 18;
+
+static bool HtpRequested(const std::vector<std::string> &extra_args, const std::vector<std::string> &devices)
+{
+    return ExtraArgsSelectHtp(extra_args) || std::find(devices.begin(), devices.end(), "npu") != devices.end();
+}
+
+static bool IsQwen4expOnHtp(const std::vector<std::string> &extra_args, const std::vector<std::string> &devices,
+                            const std::string &gguf_path)
+{
+    return HtpRequested(extra_args, devices) && ReadGgufArchitecture(gguf_path) == "qwen4exp";
+}
+
+static bool ExtraArgsHasAffinityFlag(const std::vector<std::string> &extra_args)
+{
+    static const char *const flags[] = {"-C", "--cpu-mask", "-Cr", "--cpu-range", "-Cb", "--cpu-mask-batch", "-Crb",
+                                        "--cpu-range-batch", "--cpu-strict", "--cpu-strict-batch", "--prio",
+                                        "--prio-batch", "--poll", "--poll-batch"};
+    return std::any_of(std::begin(flags), std::end(flags), [&](const char *flag)
+    {
+        return ExtraArgsHasFlag(extra_args, flag, flag);
+    });
+}
+
+#if defined(_WIN32)
+static constexpr int32_t kWindowsAffinityCpus = 64;
+
+struct DecodeCores
+{
+    std::vector<int32_t> cores;
+    int32_t efficiency_class{};
+    int32_t class_count{};
+};
+
+static const char *SelectDecodeCores(int32_t n_threads, DecodeCores &out)
+{
+    ULONG length = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &length, GetCurrentProcess(), 0);
+    if (length == 0)
+    {
+        return "cpu set information unavailable";
+    }
+    std::vector<uint8_t> buffer(length);
+    if (!GetSystemCpuSetInformation(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buffer.data()), length, &length,
+                                    GetCurrentProcess(), 0))
+    {
+        return "cpu set information unavailable";
+    }
+    std::vector<std::pair<int32_t, int32_t>> cpus;
+    for (ULONG offset = 0; offset < length;)
+    {
+        const auto *info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION *>(buffer.data() + offset);
+        if (info->Size == 0)
+        {
+            break;
+        }
+        if (info->Type == CpuSetInformation && info->CpuSet.Group == 0 &&
+            info->CpuSet.LogicalProcessorIndex < kWindowsAffinityCpus)
+        {
+            cpus.emplace_back(info->CpuSet.EfficiencyClass, info->CpuSet.LogicalProcessorIndex);
+        }
+        offset += info->Size;
+    }
+    std::sort(cpus.begin(), cpus.end());
+    int32_t class_count = cpus.empty() ? 0 : 1;
+    for (size_t i = 1; i < cpus.size(); ++i)
+    {
+        class_count += cpus[i].first != cpus[i - 1].first ? 1 : 0;
+    }
+    if (class_count < 2)
+    {
+        return "no efficiency classes to tell cores apart";
+    }
+    const int32_t top_class = cpus.back().first;
+    std::vector<int32_t> top_cores;
+    for (const auto &cpu: cpus)
+    {
+        if (cpu.first == top_class)
+        {
+            top_cores.push_back(cpu.second);
+        }
+    }
+    if (n_threads <= 0 || top_cores.size() < static_cast<size_t>(n_threads))
+    {
+        return "top efficiency class has too few cores";
+    }
+    out.cores.assign(top_cores.end() - n_threads, top_cores.end());
+    out.efficiency_class = top_class;
+    out.class_count = class_count;
+    return nullptr;
+}
+
+static std::string FormatCoreRanges(const std::vector<int32_t> &cores)
+{
+    std::string text;
+    for (size_t i = 0; i < cores.size();)
+    {
+        size_t last = i;
+        while (last + 1 < cores.size() && cores[last + 1] == cores[last] + 1)
+        {
+            ++last;
+        }
+        text += (text.empty() ? "" : ",") + std::to_string(cores[i]);
+        if (last > i)
+        {
+            text += "-" + std::to_string(cores[last]);
+        }
+        i = last + 1;
+    }
+    return text;
+}
+
+static void ApplyDecodeAffinity(common_params &params)
+{
+    DecodeCores selected;
+    if (const char *reason = SelectDecodeCores(params.cpuparams.n_threads, selected))
+    {
+        My_Log{} << "[Affinity] decode pool not pinned (qwen4exp default): " << reason << "\n";
+        return;
+    }
+    std::fill(std::begin(params.cpuparams.cpumask), std::end(params.cpuparams.cpumask), false);
+    for (const int32_t core: selected.cores)
+    {
+        params.cpuparams.cpumask[core] = true;
+    }
+    params.cpuparams.mask_valid = true;
+    params.cpuparams.strict_cpu = true;
+    params.cpuparams.poll = 0;
+    My_Log{} << "[Affinity] decode pool pinned to cores " << FormatCoreRanges(selected.cores)
+             << " (efficiency class " << selected.efficiency_class << " of " << selected.class_count
+             << "), strict, poll=0 (qwen4exp default)\n";
+}
+#endif
+
+static void ApplyArchEnvDefaults(const json &model_json, const std::vector<std::string> &devices,
+                                 const std::vector<std::string> &extra_args, const std::string &model_dir,
+                                 const std::string &draft_relative_path)
+{
+    if (model_dir.empty() || std::getenv("GGML_HEXAGON_NHVX") != nullptr ||
+        EnvConfiguredByModel(model_json, "GGML_HEXAGON_NHVX"))
+    {
+        return;
+    }
+    if (!HtpRequested(extra_args, devices))
+    {
+        return;
+    }
+    const std::string draft_gguf_path =
+            draft_relative_path.empty() ? std::string() : (fs::path(model_dir) / draft_relative_path).string();
+    if (ReadGgufArchitecture(llama_speculative::FindMainGguf(model_dir, draft_gguf_path)) != "qwen4exp")
+    {
+        return;
+    }
+    if (g_ggml_backends_loaded.load())
+    {
+        My_Log{My_Log::Level::kWarning}
+            << "[Env] GGML_HEXAGON_NHVX=7 not applied (qwen4exp default): the Hexagon backend reads it once when "
+               "the ggml backends are registered, and that already happened\n";
+        return;
+    }
+    SetDefaultEnv("GGML_HEXAGON_NHVX", "7", "qwen4exp default");
+}
+
+void LlamaCppApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices,
+                                            const std::string &model_dir)
+{
+    if (!model_json.is_object())
+    {
+        return;
+    }
+    ApplyConfiguredEnv(model_json);
+    const std::vector<std::string> extra_args = ReadConfiguredExtraArgs(model_json);
+    const llama_speculative::DraftModelConfig draft_config = llama_speculative::DraftModelConfig::ParseFrom(model_json);
+    ApplyArchEnvDefaults(model_json, devices, extra_args, model_dir, draft_config.path);
+    if (std::find(devices.begin(), devices.end(), "npu") != devices.end())
+    {
+        return;
+    }
+    const llama_spec::SpecMode spec_mode = draft_config.mode();
+    if (!spec_mode.draft_file && !spec_mode.draft_free)
+    {
+        return;
     }
     if (ExtraArgsSelectHtp(extra_args))
     {
@@ -443,6 +682,8 @@ public:
     explicit Impl(common_params &&params, llama_flash_attn_type draft_flash_attn = LLAMA_FLASH_ATTN_TYPE_AUTO)
             : params_{std::move(params)}, draft_flash_attn_{draft_flash_attn}
     {
+        mem_buffers_.Begin();
+
         params_.warmup = false;
 
         if (params_.embedding)
@@ -481,6 +722,7 @@ public:
         }
 
         vocab = llama_model_get_vocab(model);
+        split_boundary_ = TokenSplitBoundary::Build(model);
 
         const auto harmony_start_tokens = common_tokenize(ctx, "<|start|>", false, true);
         if (harmony_start_tokens.size() == 1)
@@ -763,7 +1005,16 @@ public:
         const int n_ctx = llama_n_ctx(ctx);
 
         const bool add_bos = llama_vocab_get_add_bos(vocab) && !params_.use_jinja;
-        embd_inp = common_tokenize(ctx, prompt, true, true);
+        if (!pretokenized_.empty() && llama_vocab_type(vocab) == LLAMA_VOCAB_TYPE_BPE
+            && !llama_vocab_get_add_bos(vocab) && !llama_vocab_get_add_eos(vocab))
+        {
+            embd_inp = std::move(pretokenized_);
+        }
+        else
+        {
+            embd_inp = common_tokenize(ctx, prompt, true, true);
+        }
+        pretokenized_.clear();
 
         if (embd_inp.empty())
         {
@@ -1011,6 +1262,8 @@ public:
         }
 
         size_t last_piece_chars = 0;
+        think_tag_latch::Latch think_open_tag{"<think>"};
+        think_tag_latch::Latch think_close_tag{"</think>"};
         auto emit_generated_token = [&](llama_token id) -> bool
         {
             std::string token_str = common_token_to_piece(ctx, id, params_.special);
@@ -1033,13 +1286,13 @@ public:
             {
                 if (!think_in_progress)
                 {
-                    if (generated_text_buf.find("<think>") != std::string::npos)
+                    if (think_open_tag.Seen(generated_text_buf))
                     {
                         think_in_progress = true;
                         think_token_start = n_generated;
                     }
                 }
-                else if (generated_text_buf.find("</think>") != std::string::npos)
+                else if (think_close_tag.Seen(generated_text_buf))
                 {
                     think_in_progress = false;
                 }
@@ -1564,6 +1817,16 @@ public:
                  << (stopped_by_repeat_guard_ ? " | degenerate_repeat_guard=1" : "")
                  << "\n";
 
+        My_Log{My_Log::Level::kInfo}
+            << llama_mem::FormatReport("query_done", std::string("type=") + query_type +
+                                                         " gen_tokens=" + std::to_string(n_generated) +
+                                                         " prefill_tokens=" + std::to_string(total_prefill_tokens))
+            << "\n";
+        if (!is_aux_inference && embd_trimmer_.ready())
+        {
+            TrimEmbdPages();
+        }
+
         if (is_aux_inference && !generated_text_buf.empty()) {
             My_Log{} << "[LLAMACpp] " << query_type
                      << " Full generated text: \"" << generated_text_buf << "\"\n";
@@ -1628,6 +1891,55 @@ public:
         return true;
     }
 
+    void EnableEmbdTrim(const std::string &gguf_path)
+    {
+        uint64_t tensor_offset = 0;
+        uint64_t tensor_size = 0;
+        if (!llama_mem::LocateGgufTensor(gguf_path, "per_layer_token_embd.weight", tensor_offset, tensor_size))
+        {
+            My_Log{My_Log::Level::kWarning}
+                << "[Mem] trim_embd_pages disabled: tensor per_layer_token_embd.weight not found in " << gguf_path
+                << std::endl;
+            return;
+        }
+        std::error_code size_ec;
+        const uint64_t file_size = fs::file_size(gguf_path, size_ec);
+        if (size_ec)
+        {
+            My_Log{My_Log::Level::kWarning}
+                << "[Mem] trim_embd_pages disabled: cannot read file size of " << gguf_path << std::endl;
+            return;
+        }
+        std::string note;
+        if (!embd_trimmer_.Init(file_size, tensor_offset, tensor_size, note))
+        {
+            My_Log{My_Log::Level::kWarning} << "[Mem] trim_embd_pages disabled: " << note << std::endl;
+            return;
+        }
+        My_Log{My_Log::Level::kInfo}
+            << "[Mem] trim_embd_pages enabled: range=" << (embd_trimmer_.range_bytes() >> 20) << "MiB"
+            << (note.empty() ? std::string() : " note=" + note) << "\n";
+    }
+
+    void TrimEmbdPages()
+    {
+        const llama_mem::ProcessCounters before = llama_mem::ReadProcessCounters();
+        const llama_mem::EmbdTrimmer::Result trimmed = embd_trimmer_.Trim();
+        std::ostringstream extra;
+        extra << "ok=" << (trimmed.ok ? 1 : 0) << " range=" << (trimmed.bytes >> 20) << "MiB ms=" << std::fixed
+              << std::setprecision(2) << trimmed.ms << " ws_before=" << (before.working_set >> 20)
+              << "MiB error=" << trimmed.error;
+        const std::string line = llama_mem::FormatReport("trim_embd", extra.str());
+        if (trimmed.ok)
+        {
+            My_Log{My_Log::Level::kInfo} << line << "\n";
+        }
+        else
+        {
+            My_Log{My_Log::Level::kWarning} << line << std::endl;
+        }
+    }
+
     ~Impl()
     {
         {
@@ -1664,6 +1976,7 @@ public:
     }
 
     LlamaBackendRef backend_ref_;
+    llama_mem::InstanceBuffers mem_buffers_;
     common_params params_;
     llama_flash_attn_type draft_flash_attn_ = LLAMA_FLASH_ATTN_TYPE_AUTO;
     common_init_result_ptr llama_init;
@@ -1671,12 +1984,15 @@ public:
     common_speculative_init_result_ptr draft_init_;
     common_speculative_ptr spec_;
     bool is_speculative_ = false;
+    llama_mem::EmbdTrimmer embd_trimmer_;
 
     ggml_threadpool *(*ggml_threadpool_new_fn)(ggml_threadpool_params *){};
 
     void (*ggml_threadpool_free_fn)(ggml_threadpool *){};
 
     const llama_vocab *vocab = nullptr;
+    std::vector<llama_token> pretokenized_;
+    TokenSplitBoundary split_boundary_;
     llama_token harmony_start_token_ = LLAMA_TOKEN_NULL;
     common_sampler *smpl = nullptr;
     ggml_threadpool *threadpool_batch{};
@@ -2283,6 +2599,7 @@ private:
                                 mapped_level = My_Log::Level::kInfo;
                                 break;
                         }
+                        llama_mem::ObserveLogLine(text);
                         My_Log{mapped_level} << text;
                     }, nullptr);
     }
@@ -2358,6 +2675,21 @@ int PlanMoeCpuLayers(const std::string &gguf_path, int n_ctx, int n_ubatch, int 
 }
 }
 
+static void ApplyConfiguredMemoryLimit(double limit_gib)
+{
+    const llama_mem::WorkingSetLimitResult result = llama_mem::ApplyWorkingSetLimit(limit_gib);
+    for (const auto &warning: result.warnings)
+    {
+        My_Log{My_Log::Level::kWarning} << "[Mem] ws_limit warning: " << warning << std::endl;
+    }
+    std::ostringstream extra;
+    extra << "applied=" << (result.applied ? 1 : 0) << " requested_max=" << (result.max_bytes >> 20)
+          << "MiB requested_min=" << (result.min_bytes >> 20) << "MiB effective_max="
+          << (result.effective_max_bytes >> 20) << "MiB effective_min=" << (result.effective_min_bytes >> 20)
+          << "MiB hard_max=" << (result.hard_max_enabled ? 1 : 0) << " error=" << result.error;
+    My_Log{My_Log::Level::kInfo} << llama_mem::FormatReport("ws_limit", extra.str()) << "\n";
+}
+
 LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
         ContextBase{config}
 {
@@ -2374,6 +2706,9 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     int configured_n_batch = 0;
     int configured_n_ubatch = 0;
     std::vector<std::string> configured_extra_args;
+    bool configured_repack = false;
+    double configured_memory_limit_gib = 0.0;
+    bool configured_trim_embd_pages = false;
     int configured_moe_cpu_layers = -1;
     int configured_moe_safety_mib = -1;
     std::string configured_moe_placement;
@@ -2412,6 +2747,18 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
                     {
                         configured_moe_placement = moe_block["placement"].get<std::string>();
                     }
+                }
+                if (llama_block.contains("repack") && llama_block["repack"].is_boolean())
+                {
+                    configured_repack = llama_block["repack"].get<bool>();
+                }
+                if (llama_block.contains("memory_limit_gib") && llama_block["memory_limit_gib"].is_number())
+                {
+                    configured_memory_limit_gib = llama_block["memory_limit_gib"].get<double>();
+                }
+                if (llama_block.contains("trim_embd_pages") && llama_block["trim_embd_pages"].is_boolean())
+                {
+                    configured_trim_embd_pages = llama_block["trim_embd_pages"].get<bool>();
                 }
                 if (llama_block.contains("extra_args") && llama_block["extra_args"].is_array())
                 {
@@ -2488,7 +2835,18 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
         speculative_requested = false;
         htp_draft_dropped = true;
     }
-    if (draft_free_requested && want_npu)
+    const char *ngram_npu_env = std::getenv("GENIE_NGRAM_NPU");
+    const bool pure_ngram_spec = draft_config.spec_type.rfind("ngram", 0) == 0 &&
+                                 draft_config.spec_type.find("mtp") == std::string::npos &&
+                                 draft_config.spec_type.find("dflash") == std::string::npos &&
+                                 draft_config.spec_type.find("eagle") == std::string::npos;
+    const bool ngram_npu_allowed = draft_free_requested && want_npu && pure_ngram_spec &&
+                                   ngram_npu_env != nullptr && std::atoi(ngram_npu_env) != 0;
+    if (ngram_npu_allowed)
+    {
+        My_Log{} << "[LLAMACppBuilder] pure ngram speculation enabled on HTP0" << std::endl;
+    }
+    if (draft_free_requested && want_npu && !ngram_npu_allowed)
     {
         My_Log{My_Log::Level::kWarning}
             << "[LLAMACppBuilder] speculative decoding without a draft file is not enabled on HTP0; "
@@ -2837,7 +3195,7 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
             arg_strings.insert(arg_strings.end(), {"-ts", tensor_split});
         }
         arg_strings.insert(arg_strings.end(), {"--load-mode", "none"});
-        if (moe_whole_layer_ngl <= 0)
+        if (moe_whole_layer_ngl <= 0 && !configured_repack)
         {
             arg_strings.emplace_back("--no-repack");
         }
@@ -2923,14 +3281,60 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
     else
     {
         const auto hw_threads = static_cast<int32_t>(std::thread::hardware_concurrency());
-        params.cpuparams.n_threads = hw_threads > 0 ? hw_threads : 4;
-        if (speculative_requested && draft_config.n_threads > 0)
+        const int32_t usable_threads = hw_threads > 0 ? hw_threads : 4;
+        const bool draft_threads = speculative_requested && draft_config.n_threads > 0;
+        const bool draft_threads_batch = speculative_requested && draft_config.n_threads_batch > 0;
+        const bool set_threads = !ExtraArgsHasFlag(configured_extra_args, "-t", "--threads");
+        const bool set_threads_batch = !ExtraArgsHasFlag(configured_extra_args, "-tb", "--threads-batch");
+#if defined(_WIN32)
+        const bool set_affinity = !ExtraArgsHasAffinityFlag(configured_extra_args);
+#else
+        const bool set_affinity = false;
+#endif
+        const bool qwen4exp_htp = ((set_threads && !draft_threads) || (set_threads_batch && !draft_threads_batch) ||
+                                   set_affinity) &&
+                                  IsQwen4expOnHtp(configured_extra_args, configured_devices, gguf_path);
+        const bool arch_threads = qwen4exp_htp && set_threads && !draft_threads;
+        const bool arch_threads_batch = qwen4exp_htp && set_threads_batch && !draft_threads_batch;
+        if (set_threads)
         {
-            params.cpuparams.n_threads = draft_config.n_threads;
+            params.cpuparams.n_threads = usable_threads;
+            if (draft_threads)
+            {
+                params.cpuparams.n_threads = draft_config.n_threads;
+            }
+            else if (arch_threads)
+            {
+                params.cpuparams.n_threads = std::min(kQwen4expHtpThreads, usable_threads);
+            }
         }
-        params.cpuparams_batch.n_threads = (speculative_requested && draft_config.n_threads_batch > 0)
-                                               ? draft_config.n_threads_batch
-                                               : params.cpuparams.n_threads;
+        if (set_threads_batch)
+        {
+            params.cpuparams_batch.n_threads = params.cpuparams.n_threads;
+            if (draft_threads_batch)
+            {
+                params.cpuparams_batch.n_threads = draft_config.n_threads_batch;
+            }
+            else if (arch_threads_batch)
+            {
+                params.cpuparams_batch.n_threads = std::min(kQwen4expHtpThreadsBatch, usable_threads);
+            }
+        }
+        if (arch_threads || arch_threads_batch)
+        {
+            My_Log{} << "[Threads] n_threads=" << params.cpuparams.n_threads
+                     << " n_threads_batch=" << params.cpuparams_batch.n_threads << " (qwen4exp default"
+                     << (arch_threads && arch_threads_batch ? ""
+                                                            : (arch_threads ? ", n_threads only"
+                                                                            : ", n_threads_batch only"))
+                     << ")\n";
+        }
+#if defined(_WIN32)
+        if (qwen4exp_htp && set_affinity)
+        {
+            ApplyDecodeAffinity(params);
+        }
+#endif
     }
 
     params.n_predict = -1;
@@ -2972,6 +3376,17 @@ LLAMACppBuilder::LLAMACppBuilder(const ModelInstanceConfig &config) :
              << "\n";
 
     impl_ = new Impl{std::move(params), draft_flash_attn};
+
+    My_Log{My_Log::Level::kInfo}
+        << llama_mem::FormatReport("load_done", "bufs=" + llama_mem::DescribeDeviceBuffers()) << "\n";
+    if (configured_memory_limit_gib > 0.0)
+    {
+        ApplyConfiguredMemoryLimit(configured_memory_limit_gib);
+    }
+    if (configured_trim_embd_pages)
+    {
+        impl_->EnableEmbdTrim(gguf_path);
+    }
 }
 
 int LLAMACppBuilder::SetParams(const std::string &key, const std::string &value)
@@ -3083,6 +3498,15 @@ bool LLAMACppBuilder::Query(const ModelInput &model_input, const Callback& callb
     impl_->think_force_min_floor_ = model_input.think_force_min_floor_;
     impl_->skip_checkpoint_save_ = model_input.skip_checkpoint_save_;
     impl_->prefix_ckpt_hint_bytes_ = model_input.prefix_ckpt_hint_bytes_;
+    {
+        std::lock_guard<std::mutex> cache_lock(token_length_mutex_);
+        impl_->pretokenized_.clear();
+        if (pretokenized_text_ == prompt)
+        {
+            impl_->pretokenized_.swap(pretokenized_);
+            pretokenized_text_.clear();
+        }
+    }
     bool result = impl_->Query(prompt, callback, prefill_heartbeat,
                                 query_type_bracketed.c_str(), is_aux_inference,
                                 stop_epoch_, query_scope.epoch());
@@ -3247,6 +3671,11 @@ json LLAMACppBuilder::HandleProfile()
     return result;
 }
 
+bool LLAMACppBuilder::CanSplitTokenLength(const std::string &head, const std::string &tail) const
+{
+    return impl_ != nullptr && impl_->split_boundary_.CanSplit(head, tail);
+}
+
 size_t LLAMACppBuilder::TokenLength(const std::string &text)
 {
     {
@@ -3265,7 +3694,7 @@ size_t LLAMACppBuilder::TokenLength(const std::string &text)
         return 0;
     }
 
-    const auto tokens = common_tokenize(ctx, text, /* add_special = */ false, /* parse_special = */ true);
+    auto tokens = common_tokenize(ctx, text, /* add_special = */ false, /* parse_special = */ true);
 
     constexpr size_t kCacheBudgetBytes = 8u << 20;
     const size_t entry_bytes = text.size() + 64;
@@ -3282,5 +3711,13 @@ size_t LLAMACppBuilder::TokenLength(const std::string &text)
             token_length_cache_bytes_ += entry_bytes;
         }
     }
-    return tokens.size();
+    const size_t token_count = tokens.size();
+    constexpr size_t kReuseMinBytes = 4096;
+    if (text.size() >= kReuseMinBytes)
+    {
+        std::lock_guard<std::mutex> cache_lock(token_length_mutex_);
+        pretokenized_text_ = text;
+        pretokenized_ = std::move(tokens);
+    }
+    return token_count;
 }

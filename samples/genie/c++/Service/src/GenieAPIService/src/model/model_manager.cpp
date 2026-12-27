@@ -177,13 +177,15 @@ static bool HtpAvailable()
 #endif
 }
 
-static void ApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices)
+static void ApplyHtpSpeculativeEnvDefaults(const json &model_json, const std::vector<std::string> &devices,
+                                           const std::string &model_dir)
 {
 #ifdef USE_GGUF
-    LlamaCppApplyHtpSpeculativeEnvDefaults(model_json, devices);
+    LlamaCppApplyHtpSpeculativeEnvDefaults(model_json, devices, model_dir);
 #else
     (void) model_json;
     (void) devices;
+    (void) model_dir;
 #endif
 }
 
@@ -749,7 +751,7 @@ struct ModelManager::ModeVerifier
                 return nullptr;
             }
             config_->set_devices(devices);
-            ApplyHtpSpeculativeEnvDefaults(j, devices);
+            ApplyHtpSpeculativeEnvDefaults(j, devices, config_->get_model_path());
             const std::string primary = devices.front();
             if (primary == "npu" && !HtpAvailable())
             {
@@ -2761,7 +2763,7 @@ std::vector<std::string> ModelManager::ResolveTentativeFamilies(const std::strin
     }
     if (cfg_parsed)
     {
-        ApplyHtpSpeculativeEnvDefaults(cfg, devices);
+        ApplyHtpSpeculativeEnvDefaults(cfg, devices, model_path);
     }
     const std::string primary = devices.front();
     if (primary == "npu" && !HtpAvailable())

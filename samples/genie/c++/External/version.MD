@@ -10,3 +10,5 @@
 | libsamplerate | https://github.com/libsndfile/libsamplerate.git     | master      |
 | dr_libs       | https://github.com/mackron/dr_libs.git              | master      |
 | LibrosaCpp    | https://github.com/ewan-xu/LibrosaCpp.git           | main        |
+| unordered_dense | https://github.com/martinus/unordered_dense/tree/v4.8.1     | v4.8.1      |
+| xxhash        | https://github.com/Cyan4973/xxHash/tree/v0.8.3      | v0.8.3      |

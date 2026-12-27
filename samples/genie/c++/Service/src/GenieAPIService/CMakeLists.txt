@@ -87,6 +87,7 @@ if (MSVC AND USE_GGUF)
     add_definitions(-DUSE_GGUF)
     list(APPEND SERVICE_SOURCES
             src/context/llama_cpp.cpp
+            src/context/llama_mem_report.cpp
             src/context/llama_watermark_sampler.cpp
     )
 endif ()

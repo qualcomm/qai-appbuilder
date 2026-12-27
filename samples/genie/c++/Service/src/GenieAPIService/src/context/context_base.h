@@ -53,6 +53,8 @@ public:
 
     virtual size_t TokenLength(const std::string &text);
 
+    virtual bool CanSplitTokenLength(const std::string &head, const std::string &tail) const { return false; }
+
     virtual void Reset();
 
     virtual void ClearConversationState() {}

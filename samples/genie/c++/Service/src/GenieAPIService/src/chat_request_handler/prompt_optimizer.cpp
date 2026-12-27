@@ -1452,16 +1452,18 @@ std::string PromptOptimizer::OptimizeToolsPrompt(
             }
 
             result = wrap(optimized_tools);
+            size_t result_tokens = CountTokens(result);
 
-            if (CountTokens(result) > token_budget) {
+            if (result_tokens > token_budget) {
                 optimized_tools = StripToolCommentLines(optimized_tools);
                 result = wrap(optimized_tools);
+                result_tokens = CountTokens(result);
                 tier = 2;
 
                 My_Log{My_Log::Level::kInfo} << "[Optimizer] Tools still over budget after Tier1, stripped comments" << std::endl;
             }
 
-            if (CountTokens(result) > token_budget) {
+            if (result_tokens > token_budget) {
                 std::string minimal;
                 size_t minimal_kept = 0;
                 for (const auto& tool : tools_array) {
@@ -1473,22 +1475,37 @@ std::string PromptOptimizer::OptimizeToolsPrompt(
                 }
                 optimized_tools = minimal;
                 result = wrap(optimized_tools);
+                result_tokens = CountTokens(result);
                 tier = 3;
                 tools_kept_count = minimal_kept;
                 My_Log{My_Log::Level::kInfo} << "[Optimizer] Tools still over budget after Tier2, degraded to minimal signatures" << std::endl;
             }
 
-            if (CountTokens(result) > token_budget) {
+            if (result_tokens > token_budget) {
                 std::istringstream iss(optimized_tools);
-                std::string line, truncated;
-                size_t truncated_kept = 0;
+                std::string line, joined;
+                std::vector<size_t> line_ends{0};
                 while (std::getline(iss, line)) {
-                    std::string candidate = truncated + line + "\n";
-                    if (CountTokens(wrap(candidate)) > token_budget) break;
-                    truncated = candidate;
-                    truncated_kept++;
+                    joined += line + "\n";
+                    line_ends.push_back(joined.size());
                 }
-                optimized_tools = truncated;
+                auto fits = [&](size_t count) {
+                    return CountTokens(wrap(joined.substr(0, line_ends[count]))) <= token_budget;
+                };
+                size_t truncated_kept = 0;
+                size_t upper = line_ends.size() - 1;
+                while (truncated_kept < upper) {
+                    size_t mid = truncated_kept + (upper - truncated_kept + 1) / 2;
+                    if (fits(mid)) truncated_kept = mid;
+                    else upper = mid - 1;
+                }
+                for (size_t i = truncated_kept > 8 ? truncated_kept - 8 : 1; i < truncated_kept; ++i) {
+                    if (!fits(i)) {
+                        truncated_kept = i - 1;
+                        break;
+                    }
+                }
+                optimized_tools = joined.substr(0, line_ends[truncated_kept]);
                 result = wrap(optimized_tools);
                 tier = 4;
                 tools_kept_count = truncated_kept;
@@ -2030,7 +2047,10 @@ std::string PromptOptimizer::OptimizeInstructions(const std::string& instruction
 
     std::string result;
 
-    result = std::regex_replace(instructions, std::regex(R"(\n{3,})"), "\n\n");
+    static const std::regex kExtraBlankLines(R"(\n{3,})");
+    result = instructions.find("\n\n\n") != std::string::npos
+        ? std::regex_replace(instructions, kExtraBlankLines, "\n\n")
+        : instructions;
 
     static const size_t kSummaryThreshold = 500;
     if (result.length() <= kSummaryThreshold) {

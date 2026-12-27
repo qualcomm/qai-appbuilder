@@ -329,6 +329,16 @@ void GenieService::TriggerGracefulShutdown(int exit_code)
 #if defined(_WIN32) || defined(__WIN32__) || defined(WIN32)
 namespace
 {
+#ifndef GENIEAPI_EXPORTS
+    LPTOP_LEVEL_EXCEPTION_FILTER g_previous_exception_filter = nullptr;
+
+    LONG WINAPI FlushLogsOnCrash(EXCEPTION_POINTERS *info)
+    {
+        My_Log::FlushPending();
+        return g_previous_exception_filter ? g_previous_exception_filter(info) : EXCEPTION_CONTINUE_SEARCH;
+    }
+#endif
+
     BOOL WINAPI ConsoleCtrlHandler(DWORD ctrl_type)
     {
         switch (ctrl_type)
@@ -351,6 +361,10 @@ inline void GenieService::setupSignalHandlers()
 #if defined(_WIN32) || defined(__WIN32__) || defined(WIN32)
     signal(SIGINT, [](int signum) { TriggerGracefulShutdown(signum); });
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+#ifndef GENIEAPI_EXPORTS
+    signal(SIGABRT, [](int) { My_Log::FlushPending(); });
+    g_previous_exception_filter = SetUnhandledExceptionFilter(FlushLogsOnCrash);
+#endif
 #else
     signal(SIGINT, [](int signum) { g_pending_signal = signum; });
     std::thread([]() {

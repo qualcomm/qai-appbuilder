@@ -310,6 +310,20 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
     bool harmony_thinking_status_sent = false;
     auto last_hold_keepalive_at = std::chrono::steady_clock::now();
 
+    size_t tool_call_scan_from = 0;
+    const auto has_tool_call_marker = [&]()
+    {
+        constexpr size_t kOverlap = sizeof("<tool_call>") - 2;
+        const size_t pos = response_buffer.find("<tool_call>", tool_call_scan_from);
+        if (pos != std::string::npos)
+        {
+            tool_call_scan_from = pos;
+            return true;
+        }
+        tool_call_scan_from = response_buffer.size() > kOverlap ? response_buffer.size() - kOverlap : 0;
+        return false;
+    };
+
     auto genie_callback = [&](std::string &message)
     {
 
@@ -327,7 +341,7 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
         }
 
 #ifndef GENIEAPI_EXPORTS
-        My_Log{}.original(true) << message;
+        My_Log{}.original(true).deferred_flush() << message;
 #endif
         if (!skip_stream_normalize)
         {
@@ -381,12 +395,18 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
         }
 
         response_buffer += message;
+        if (response_buffer.size() == message.size())
+        {
+            tool_call_scan_from = 0;
+        }
 
         if (!rethink_used && !model_input_.rethink_text_.empty() && is_tool_
             && GetEffectivePromptType() == PromptType::General && instance_config_)
         {
             const auto &rethink_tools = instance_config_->i_model_config_.GetAdaptiveThinkingConfig().rethink_tools;
-            const auto decision = RethinkGate::Decide(response_buffer, rethink_tools);
+            const auto decision = has_tool_call_marker()
+                ? RethinkGate::Decide(response_buffer, rethink_tools)
+                : RethinkGate::Decision::Pending;
             if (decision != RethinkGate::Decision::Pending)
             {
                 rethink_used = true;
@@ -405,7 +425,7 @@ bool ResponseDispatcher::SendResponse(size_t, httplib::DataSink *sink, httplib::
         {
             ++mimicry_tail_tokens;
             const auto mimicry_action = MimicryRecovery::Decide(
-                mimicry_tail_tokens, mimicry_soft_retry_used, response_buffer.find("<tool_call>") != std::string::npos);
+                mimicry_tail_tokens, mimicry_soft_retry_used, has_tool_call_marker());
             if (mimicry_action == MimicryRecovery::Action::kSoftStop)
             {
                 mimicry_soft_stop = true;

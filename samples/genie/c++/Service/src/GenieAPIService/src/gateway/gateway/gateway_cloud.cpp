@@ -978,16 +978,16 @@ bool GenieRoutingGateway::ExecuteCloudRequest(const json &cloud_request,
                                             const std::string func_args = (func_obj.contains("arguments") && func_obj["arguments"].is_string())
                                                                           ? func_obj["arguments"].get<std::string>() : "";
                                             if (!func_name.empty())
-                                                My_Log{}.original(true) << func_name;
+                                                My_Log{}.original(true).deferred_flush() << func_name;
                                             if (!func_args.empty())
-                                                My_Log{}.original(true) << func_args;
+                                                My_Log{}.original(true).deferred_flush() << func_args;
                                         }
                                     }
                                 } else if (delta.contains("content") && delta["content"].is_string()) {
 
                                     const std::string content = delta["content"].get<std::string>();
                                     if (!content.empty())
-                                        My_Log{}.original(true) << content;
+                                        My_Log{}.original(true).deferred_flush() << content;
                                 }
                             }
                         }

@@ -10,6 +10,7 @@
 #define PROMPT_H
 
 #include "../context/context_base.h"
+#include "../context/segmented_token_counter.h"
 #include "../chat_history/chat_history.h"
 #include "../processor/harmony.h"
 #include <nlohmann/json.hpp>
@@ -622,21 +623,14 @@ private:
         }
         json msg = data["messages"];
 
-        json tools = (data.contains("tools") && data["tools"].is_array())
-                     ? data["tools"] : json::array();
+        static const json kNoTools = json::array();
+        const json &tools = (data.contains("tools") && data["tools"].is_array())
+                     ? data["tools"] : kNoTools;
         model_input_.tool_schema_ = tools.empty()
             ? nullptr
             : std::make_shared<ToolCallXml::ToolSchemaIndex>(ToolCallXml::ToolSchemaIndex::FromTools(tools));
 
         size_t ledger_messages_in = msg.size();
-        std::string ledger_raw_content_concat;
-        for (const auto& ledger_m : msg) {
-            std::string ledger_c = get_json_value(ledger_m, "content", BLANK_STRING);
-            if (!ledger_c.empty()) {
-                ledger_raw_content_concat += ledger_c;
-                ledger_raw_content_concat += "\n";
-            }
-        }
 
         std::string systemDefaultPrompt = "You are a helpful assistant.";
 
@@ -673,8 +667,7 @@ private:
         std::string raw_tools_str;
         PrepareOptimizedSystemAndToolPrompt(tools, contextSize, is_tool, systemDefaultPrompt, raw_tools_str);
 
-        size_t ledger_tokens_in = context_->TokenLength(
-            ledger_system_snapshot + "\n" + ledger_raw_content_concat + raw_tools_str);
+        size_t ledger_tokens_in = CountLedgerTokens(ledger_system_snapshot, msg, raw_tools_str);
 
         bool force_empty_think_prefill = false;
         bool force_open_think_prefill = false;
@@ -1111,18 +1104,11 @@ private:
         }
         json msg = data["messages"];
 
-        json tools = (data.contains("tools") && data["tools"].is_array())
-                     ? data["tools"] : json::array();
+        static const json kNoTools = json::array();
+        const json &tools = (data.contains("tools") && data["tools"].is_array())
+                     ? data["tools"] : kNoTools;
 
         size_t ledger_messages_in = msg.size();
-        std::string ledger_raw_content_concat;
-        for (const auto& ledger_m : msg) {
-            std::string ledger_c = get_json_value(ledger_m, "content", BLANK_STRING);
-            if (!ledger_c.empty()) {
-                ledger_raw_content_concat += ledger_c;
-                ledger_raw_content_concat += "\n";
-            }
-        }
 
         bool has_tools = tools.is_array() && !tools.empty();
         if (has_tools) {
@@ -1148,8 +1134,7 @@ private:
         }
 
         std::string ledger_raw_tools_str = has_tools ? tools.dump() : "";
-        size_t ledger_tokens_in = context_->TokenLength(
-            instructions + "\n" + ledger_raw_content_concat + ledger_raw_tools_str);
+        size_t ledger_tokens_in = CountLedgerTokens(instructions, msg, ledger_raw_tools_str);
 
         std::string system_msg;
         std::string developer_msg;
@@ -1753,8 +1738,7 @@ private:
             size_t system_tokens = context_->TokenLength(system_msg + developer_msg);
             size_t tools_tokens = 0;
             if (tools.is_array() && !tools.empty()) {
-                std::string tools_str = tools.dump();
-                tools_tokens = context_->TokenLength(tools_str);
+                tools_tokens = context_->TokenLength(ledger_raw_tools_str);
             }
             PromptStatsHelper::PrintAfterPreFilterStats(msg, context_, system_tokens, contextSize, tools_tokens, &pre_filter_.GetStats(),
                                                         instance_config_->get_context_size(), /*is_harmony=*/true);
@@ -1768,6 +1752,31 @@ private:
         FillLedger(ledger_tokens_in, ledger_final_tokens, ledger_messages_in, optimized);
 
         return result;
+    }
+
+    size_t CountLedgerTokens(const std::string &system_text, const json &messages, const std::string &tools_text)
+    {
+        SegmentedTokenCounter<ContextBase> counter(*context_);
+        counter.Append(system_text);
+        counter.AppendNewline();
+        for (const auto &message : messages) {
+            const auto it = message.find("content");
+            if (it != message.end() && it->is_string()) {
+                const auto &content = it->get_ref<const std::string &>();
+                if (!content.empty()) {
+                    counter.Append(content);
+                    counter.AppendNewline();
+                }
+            } else {
+                const std::string content = get_json_value(message, "content", BLANK_STRING);
+                if (!content.empty()) {
+                    counter.Append(content);
+                    counter.AppendNewline();
+                }
+            }
+        }
+        counter.Append(tools_text);
+        return counter.Finish();
     }
 
     void FillLedger(size_t tokens_in, size_t tokens_out, size_t messages_in, const OptimizedMessages& optimized)
@@ -2533,7 +2542,7 @@ private:
 
                     if (!token.empty())
                     {
-                        My_Log{}.original(true) << token;
+                        My_Log{}.original(true).deferred_flush() << token;
                     }
                     result += token;
                     if (std::chrono::steady_clock::now() - infer_start_time > kSummarizationInferenceTimeout)

@@ -8,6 +8,7 @@
 
 #include "summary_cache.h"
 #include "log.h"
+#include "fast_hash.h"
 #include <functional>
 
 SummaryCache& SummaryCache::GetInstance()
@@ -33,7 +34,7 @@ void SummaryCache::Configure(const PromptOptimizationConfig::LongTextSummaryCach
 SummaryCache::CacheKey SummaryCache::MakeKey(const std::string& content) const
 {
     CacheKey key;
-    key.hash_val    = std::hash<std::string>{}(content);
+    key.hash_val    = static_cast<size_t>(Xxh3(content));
     key.original_len = content.size();
     return key;
 }

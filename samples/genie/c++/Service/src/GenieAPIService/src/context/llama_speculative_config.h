@@ -65,6 +65,8 @@ struct DraftModelConfig
     }
 };
 
+std::string FindMainGguf(const std::string &model_dir, const std::string &draft_gguf_path);
+
 uint64_t EstimateSpeculativeMemoryRequirement(const std::string &model_dir,
                                                const std::string &draft_relative_path,
                                                uint64_t context_size);

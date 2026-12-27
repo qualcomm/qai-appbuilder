@@ -14,6 +14,7 @@
 #include "../gateway/security/security_utils.h"
 #include <utils.h>
 #include "log.h"
+#include "fast_hash.h"
 #include <map>
 #include <sstream>
 #include <algorithm>
@@ -386,12 +387,34 @@ struct EvictionState {
 std::mutex g_eviction_mutex;
 std::unordered_map<std::string, EvictionState> g_eviction_states;
 
+size_t CombineHash(size_t seed, size_t value)
+{
+    return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
+}
+
+size_t HashJson(const json& value)
+{
+    size_t h = static_cast<size_t>(value.type());
+    if (value.is_string())
+        return CombineHash(h, static_cast<size_t>(Xxh3(value.get_ref<const std::string&>())));
+    if (value.is_array() || value.is_object()) {
+        h = CombineHash(h, value.size());
+        for (auto it = value.begin(); it != value.end(); ++it) {
+            if (value.is_object())
+                h = CombineHash(h, static_cast<size_t>(Xxh3(it.key())));
+            h = CombineHash(h, HashJson(it.value()));
+        }
+        return h;
+    }
+    return CombineHash(h, nlohmann::detail::hash(value));
+}
+
 size_t HashRawPrefix(const json& raw, size_t len, const std::unordered_map<size_t, size_t>& original_hashes = {})
 {
     size_t h = 1469598103934665603ULL;
     for (size_t i = 0; i < len && i < raw.size(); ++i) {
         const auto it = original_hashes.find(i);
-        const size_t msg_hash = it != original_hashes.end() ? it->second : nlohmann::detail::hash(raw[i]);
+        const size_t msg_hash = it != original_hashes.end() ? it->second : HashJson(raw[i]);
         h ^= msg_hash + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     }
     return h;
@@ -602,7 +625,7 @@ void ApplyRepeatResultStubs(json& msg, const std::string& key, const void* model
                 const std::string tail = LastLines(content, kRepeatStubTailLines, kRepeatStubTailMaxBytes);
                 if (!tail.empty()) note += task_memo_scan::kRepeatStubTailHeader + tail;
             }
-            original_hashes[i] = nlohmann::detail::hash(m);
+            original_hashes[i] = HashJson(m);
             m["content"] = note + "]";
         } else {
             if (kh.full_hash != h) kh.repeat_count = 0;
@@ -687,9 +710,9 @@ std::unordered_map<size_t, size_t> g_trunc_floor_chars;
 
 size_t HashTruncKey(const std::string& role, const std::string& original_content)
 {
-    size_t h = std::hash<std::string>()(role);
-    const std::string prefix = original_content.substr(0, std::min<size_t>(256, original_content.size()));
-    h ^= std::hash<std::string>()(prefix) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    size_t h = static_cast<size_t>(Xxh3(role));
+    const std::string_view prefix = std::string_view(original_content).substr(0, 256);
+    h ^= static_cast<size_t>(Xxh3(prefix)) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     h ^= std::hash<size_t>()(original_content.size()) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     return h;
 }

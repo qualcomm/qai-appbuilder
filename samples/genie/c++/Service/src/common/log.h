@@ -17,6 +17,10 @@
 #include <functional>
 #include <chrono>
 #include <ctime>
+#include <condition_variable>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
 
 #if defined(_WIN32) || defined(__WIN32__) || defined(WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 
@@ -165,6 +169,27 @@ public:
         return *this;
     }
 
+    My_Log &deferred_flush()
+    {
+#if defined(_WIN32) && !defined(GENIEAPI_EXPORTS)
+        defer_flush_ = true;
+#endif
+        return *this;
+    }
+
+    static void FlushPending()
+    {
+        fflush(stdout);
+        if (file_mtx_.try_lock())
+        {
+            if (LoggerHelper::kFile_.out_.is_open())
+            {
+                LoggerHelper::kFile_.out_.flush();
+            }
+            file_mtx_.unlock();
+        }
+    }
+
     static std::string GetTimeString()
     {
         auto now = std::chrono::system_clock::now();
@@ -248,6 +273,75 @@ private:
     std::ostringstream os_;
     Level lev_{Level::kWarning};
     char *tag_{const_cast<char *>(LoggerHelper::kConsole_.kDefaultLogTag)};
+    bool defer_flush_{false};
+
+    struct FlushState
+    {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool dirty{false};
+        std::mutex io_mtx;
+        bool stopped{false};
+    };
+
+    static inline FlushState *flush_state_{nullptr};
+
+    static FlushState *StartFlusher()
+    {
+        auto *state = new FlushState();
+        flush_state_ = state;
+        std::atexit([]()
+                    {
+                        std::lock_guard<std::mutex> lock(flush_state_->io_mtx);
+                        flush_state_->stopped = true;
+                    });
+        std::thread([state]()
+                    {
+                        for (;;)
+                        {
+                            {
+                                std::unique_lock<std::mutex> lock(state->mtx);
+                                state->cv.wait(lock, [state]() { return state->dirty; });
+                            }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                            {
+                                std::lock_guard<std::mutex> lock(state->mtx);
+                                state->dirty = false;
+                            }
+                            std::lock_guard<std::mutex> io_lock(state->io_mtx);
+                            if (state->stopped)
+                            {
+                                return;
+                            }
+                            fflush(stdout);
+                            std::lock_guard<std::mutex> lock(file_mtx_);
+                            if (LoggerHelper::kFile_.out_.is_open())
+                            {
+                                LoggerHelper::kFile_.out_.flush();
+                            }
+                        }
+                    }).detach();
+        return state;
+    }
+
+    bool DeferFlush(const char *msg, uint32_t len) const
+    {
+        if (!defer_flush_ || std::memchr(msg, '\n', len) != nullptr)
+        {
+            return false;
+        }
+        static FlushState *state = StartFlusher();
+        {
+            std::lock_guard<std::mutex> lock(state->mtx);
+            if (state->dirty)
+            {
+                return true;
+            }
+            state->dirty = true;
+        }
+        state->cv.notify_one();
+        return true;
+    }
 
     inline void Log(const char *msg, uint32_t len)
     {
@@ -284,7 +378,10 @@ private:
             remaining -= chunk;
         }
 #ifndef __ANDROID__
-        fflush(stdout);
+        if (!DeferFlush(msg, len))
+        {
+            fflush(stdout);
+        }
 #endif
     }
 
@@ -297,7 +394,10 @@ private:
 
         LoggerHelper::kFile_.out_ << get_log_title_();
         LoggerHelper::kFile_.out_.write(msg, len);
-        LoggerHelper::kFile_.out_.flush();
+        if (!DeferFlush(msg, len))
+        {
+            LoggerHelper::kFile_.out_.flush();
+        }
         const auto pos = LoggerHelper::kFile_.out_.tellp();
         const uint64_t file_size = pos < 0 ? 0 : static_cast<uint64_t>(pos);
         if (times >= 20 && file_size >= LoggerHelper::kFile_.kMaxSize_)

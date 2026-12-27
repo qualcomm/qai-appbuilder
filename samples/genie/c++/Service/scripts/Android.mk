@@ -13,6 +13,7 @@ define all-c-files-under
 $(call all-named-files-under,*.c,$(1))
 endef
 #============================ Define Common Variables ===============================================================
+PACKAGE_C_INCLUDES += -I $(LOCAL_PATH)/../../External
 PACKAGE_C_INCLUDES += -I $(LOCAL_PATH)/../../External/cpp-httplib/
 PACKAGE_C_INCLUDES += -I $(LOCAL_PATH)/../../External/json/include/
 PACKAGE_C_INCLUDES += -I $(LOCAL_PATH)/../../External/cli11/include
