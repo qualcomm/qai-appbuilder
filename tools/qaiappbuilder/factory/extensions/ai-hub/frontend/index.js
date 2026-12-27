@@ -103,9 +103,18 @@ const ZH_TW = {
 };
 
 const CSS = [
-  ".aih{width:760px;max-width:92vw;height:640px;max-height:70vh;box-sizing:border-box;display:flex;flex-direction:column;gap:8px}",
+  // centred unless the app anchors it above a toolbar button (its rules win with !important);
+  // without this, a panel opened by another extension lands outside the visible page
+  ".aih{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:900;width:760px;max-width:92vw;height:640px;max-height:70vh;box-sizing:border-box;display:flex;flex-direction:column;gap:8px}",
   ".aih-head,.aih-row,.aih-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
   ".aih-head{justify-content:space-between}",
+  ".aih-task{display:flex;gap:8px;align-items:flex-start}",
+  ".aih-task-main{flex:1;min-width:0}",
+  ".aih-actions{display:flex;flex-direction:column;gap:6px;align-items:flex-end}",
+  ".aih-actions-row{display:flex;gap:6px}",
+  // .rit-btn in the selector: its padding would otherwise win and squeeze the icon
+  ".aih .rit-btn.aih-icon{display:inline-flex;align-items:center;justify-content:center;width:34px;height:30px;padding:0;color:inherit}",
+  ".aih-icon svg{flex-shrink:0}",
   ".aih-bar{border-bottom:1px solid var(--border);flex-wrap:nowrap}",
   ".aih .aih-tabs{gap:2px}",
   ".aih .aih-tab{background:none;border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;padding:6px 12px;cursor:pointer;color:var(--text-secondary)}",
@@ -142,6 +151,23 @@ const CSS = [
   ".aih-foot>.aih-err{margin-right:auto}",
   ".aih-x{background:none;border:0;cursor:pointer;color:inherit}",
 ].join("");
+
+// local time of this computer, such as 2026-12-27 09:05
+const startedAt = (seconds) => {
+  if (!seconds) return "";
+  const d = new Date(seconds * 1000);
+  const two = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes());
+};
+
+// 24x24 outlines, drawn with the text colour
+const ICONS = {
+  open: "M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5",
+  download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  profile: "M4 18a8 8 0 1 1 16 0M12 18l4-5",
+  report: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14l3 3 3-3",
+  remove: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+};
 
 function makeState(api) {
   const { ref, reactive } = api.vue;
@@ -555,24 +581,47 @@ function makePanel(api, state, actions) {
     ];
   }
 
+  const svg = (name) => h("svg", {
+    viewBox: "0 0 24 24", width: 20, height: 20, fill: "none", stroke: "currentColor",
+    "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+  }, [h("path", { d: ICONS[name] })]);
+  // the label is the tooltip and the accessible name of an icon
+  const iconButton = (name, label, onClick, testid) =>
+    h("button", { type: "button", class: "rit-btn aih-icon", title: label, "aria-label": label, "data-testid": testid, onClick: onClick }, [svg(name)]);
+
+  // first row: what every task has; second row: what can be done with this task's result
+  function taskActions(task) {
+    const out = task.output || {};
+    const made = !out.file && out.model_id;
+    const measured = task.output && !out.file && !out.model_id;
+    return h("div", { class: "aih-actions" }, [
+      h("div", { class: "aih-actions-row", "data-testid": "aih-actions-common" }, [
+        task.url
+          ? h("a", { class: "rit-btn aih-icon", href: task.url, target: "_blank", rel: "noreferrer", title: t("openWeb"), "aria-label": t("openWeb"), "data-testid": "aih-web" }, [svg("open")])
+          : null,
+        finished(task) ? iconButton("remove", t("remove"), () => actions.removeTasks(task.id), "aih-remove") : null,
+      ]),
+      made || measured
+        ? h("div", { class: "aih-actions-row", "data-testid": "aih-actions-result" }, [
+          made ? iconButton("download", t("download"), () => actions.download(out.model_id), "aih-task-download") : null,
+          made ? iconButton("profile", t("use"), () => openForm("profile", out.model_id, task.input.device), "aih-task-profile") : null,
+          measured ? iconButton("report", t("report"), () => actions.saveReport(task), "aih-report") : null,
+        ])
+        : null,
+    ]);
+  }
+
   function taskOutput(task) {
     const out = task.output;
     if (!out) return null;
     if (out.file) return h("div", t("saved") + ": " + out.file);
-    if (out.model_id) {
-      return h("div", [
-        out.type + " ", h("code", out.model_id), " ",
-        button(t("download"), () => actions.download(out.model_id)),
-        button(t("use"), () => openForm("profile", out.model_id, task.input.device)),
-      ]);
-    }
+    if (out.model_id) return h("div", [out.type + " ", h("code", out.model_id)]);
     const units = Object.entries(out.layers_by_unit || {}).map((e) => e[0] + " " + e[1]).join(", ");
     return h("div", [
       h("div", t("inference") + ": " + out.inference_ms + " ms (" + out.throughput_fps + " FPS)"),
       h("div", t("memory") + ": " + out.peak_memory_mb + " MB"),
       h("div", t("load") + ": " + out.first_load_ms + " | " + out.warm_load_ms + " ms"),
       h("div", t("layers") + ": " + units),
-      h("div", button(t("report"), () => actions.saveReport(task), { "data-testid": "aih-report" })),
     ]);
   }
 
@@ -586,18 +635,18 @@ function makePanel(api, state, actions) {
   const finished = (task) => ["done", "failed", "canceled"].includes(task.state);
 
   function taskCard(task) {
-    return h("div", { class: "aih-card", key: task.id, "data-testid": "aih-task" }, [
-      h("div", { class: "aih-head" }, [
+    return h("div", { class: "aih-card aih-task", key: task.id, "data-testid": "aih-task" }, [
+      h("div", { class: "aih-task-main" }, [
         h("div", { class: "aih-row" }, [
           h("strong", task.title || task.input.name || task.input.model),
           h("span", t(task.kind === "download" ? "download" : task.kind)),
           h("span", t("s_" + task.state)),
-          task.url ? h("a", { href: task.url, target: "_blank", rel: "noreferrer" }, t("openWeb")) : null,
+          h("span", { class: "aih-hint", "data-testid": "aih-task-time" }, startedAt(task.created_at)),
         ]),
-        finished(task) ? button(t("remove"), () => actions.removeTasks(task.id), { "data-testid": "aih-remove" }) : null,
+        task.error ? h("p", { class: "aih-err" }, task.error) : null,
+        taskOutput(task),
       ]),
-      task.error ? h("p", { class: "aih-err" }, task.error) : null,
-      taskOutput(task),
+      taskActions(task),
     ]);
   }
 

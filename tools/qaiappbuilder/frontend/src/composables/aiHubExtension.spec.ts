@@ -21,7 +21,7 @@ const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
   if (path.endsWith("/report")) return { execution_summary: {} };
   if (path.includes("/tasks?")) {
     const page = Number(new URL("http://x" + path).searchParams.get("page"));
-    const task = { id: "t1", kind: "profile", state: "done", title: "net-Device", input: {}, output: { layers_by_unit: {} } };
+    const task = { id: "t1", kind: "profile", state: "done", created_at: new Date(2026, 11, 27, 9, 5).getTime() / 1000, title: "net-Device", input: {}, output: { layers_by_unit: {} } };
     return { items: [task], total: 11, page, pages: 2, active: false };
   }
   return { id: "t1" };
@@ -179,6 +179,14 @@ describe("ai-hub panel", () => {
     await w.get('[data-testid="aih-tab-tasks"]').trigger("click");
     await flushPromises();
     expect(selected()).toEqual(["aih-tab-tasks"]);
+    expect(w.get('[data-testid="aih-task-time"]').text()).toBe("2026-12-27 09:05");
+    // the actions are icons: the text is their tooltip
+    const report = w.get('[data-testid="aih-report"]');
+    expect(report.element.parentElement!.getAttribute("data-testid")).toBe("aih-actions-result");
+    const common = w.get('[data-testid="aih-actions-common"]');
+    expect(common.find('[data-testid="aih-remove"]').exists()).toBe(true);
+    expect(report.text()).toBe("");
+    expect(report.attributes("title")).toBe("ext.ai_hub.report");
     expect(w.get('[data-testid="aih-task-pages"]').text()).toContain("1 | 2 (11");
     await w.get('[data-testid="aih-task-next"]').trigger("click");
     await new Promise((r) => setTimeout(r, 5));
