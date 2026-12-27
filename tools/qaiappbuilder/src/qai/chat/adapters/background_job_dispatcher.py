@@ -74,7 +74,6 @@ from qai.chat.domain.message import (
     SYSTEM_NOTICE_META_DEDUP_KEY,
     SYSTEM_NOTICE_META_KIND,
     SYSTEM_NOTICE_META_OWNER_AGENT_ID,
-    SYSTEM_NOTICE_META_QUIET,
     SYSTEM_NOTICE_META_SOURCE_ID,
     Message,
 )
@@ -670,7 +669,6 @@ class BackgroundJobDispatcher:
                 kind=kind,
                 source_id=source_id,
                 owner_agent_id=owner_agent_id,
-                quiet=dedup_key in self._user_stopped,
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning(
@@ -1041,7 +1039,6 @@ def _build_system_notice(
     kind: str,
     source_id: str,
     owner_agent_id: str = "main",
-    quiet: bool = False,
 ) -> Message:
     """Construct a frozen :class:`Message` for a background-job notice."""
     from qai.chat.domain.ids import MessageId  # local — avoid cycle
@@ -1056,7 +1053,6 @@ def _build_system_notice(
             SYSTEM_NOTICE_META_KIND: kind,
             SYSTEM_NOTICE_META_SOURCE_ID: source_id,
             SYSTEM_NOTICE_META_OWNER_AGENT_ID: owner_agent_id,
-            **({SYSTEM_NOTICE_META_QUIET: True} if quiet else {}),
         },
     )
 

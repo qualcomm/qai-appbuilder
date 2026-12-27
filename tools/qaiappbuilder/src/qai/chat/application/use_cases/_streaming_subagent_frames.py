@@ -476,12 +476,7 @@ def build_assistant_meta(
     * ``headless_followup`` — §N.41: marks this assistant message as the
       product of a HEADLESS follow-up turn (the coordinator-driven turn that
       exists solely to integrate background SYSTEM_NOTICE rows).  Written
-      ONLY when true, so "absent ⇒ ordinary user-visible turn".  This is the
-      durable watermark
-      :class:`~qai.chat.adapters.pending_state_rebuilder.PendingStateRebuilder`
-      reads at startup: every SYSTEM_NOTICE at a ``position`` ABOVE the last
-      such message is provably un-integrated and must be pushed back into the
-      coordinator's pending map (the in-memory map dies with the process).
+      ONLY when true, so "absent ⇒ ordinary user-visible turn".
 
     Returns ``None`` when the turn carried no extras (so ``meta_json`` stays
     NULL for a plain text turn).
