@@ -57,6 +57,7 @@ class TaskStore:
             "id": uuid.uuid4().hex[:12],
             "kind": kind,
             "state": "preparing",
+            "notify": True,  # the user has not been told how it ended
             "created_at": time.time(),
             **fields,
         }
@@ -71,6 +72,20 @@ class TaskStore:
             task.update(fields)
             self._save()
             return dict(task)
+
+    def claim_notices(self) -> list[dict[str, Any]]:
+        """Tasks that ended and were not announced yet; each is handed out once."""
+        with self._lock:
+            ended = [
+                task
+                for task in self._tasks.values()
+                if task.get("notify") and task["state"] in ("done", "failed")
+            ]
+            for task in ended:
+                task["notify"] = False
+            if ended:
+                write_json(self._path, list(self._tasks.values()))
+            return [dict(task) for task in ended]
 
     def remove(self, task_id: str | None = None, site: str | None = None) -> list[str]:
         """Delete one finished task, or all finished ones (of one site); returns the ids."""

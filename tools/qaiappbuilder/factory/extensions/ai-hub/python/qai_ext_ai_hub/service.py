@@ -151,10 +151,14 @@ class Service:
         self.cache = library.ModelCache()
         self._uploads_path = data_dir / "uploads.json"
         self._upload_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-hub")
+        self.hub: Any = None  # the public model packages (modelhub.service.Service)
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
+        if self.hub:
+            self.hub.close()
 
     # -- lookups ---------------------------------------------------------
 
@@ -323,8 +327,28 @@ class Service:
 
     # -- status ----------------------------------------------------------
 
+    def notices(self) -> dict[str, Any]:
+        """Refresh the running cloud jobs of all sites and hand out what has ended."""
+        for task in self.tasks.list():
+            if task["state"] not in FINISHED and task.get("cloud_job_id"):
+                try:
+                    self.task(task["id"])
+                except HubError as exc:
+                    self.logger.debug("task %s not refreshed: %s", task["id"], exc.code)
+        items = self.tasks.claim_notices()
+        active = any(t["state"] not in FINISHED for t in self.tasks.list())
+        if self.hub:
+            items += self.hub.notices()
+            active = active or self.hub.active()
+        return {"items": items, "active": active}
+
     def task(self, task_id: str) -> dict[str, Any]:
         """One task, refreshed from the cloud if its job is still running."""
+        # the poller, the task page and chat may ask at once: one report download at a time
+        with self._refresh_lock:
+            return self._refreshed(task_id)
+
+    def _refreshed(self, task_id: str) -> dict[str, Any]:
         task = self.tasks.get(task_id)
         if task is None:
             raise HubError("not_found", "Task not found.", 404)
@@ -357,7 +381,13 @@ class Service:
         return self.tasks.update(task_id, state="done", cloud_state=status.code, output=output)
 
     def task_list(
-        self, site: str | None = None, *, q: str = "", page: int = 1, page_size: int = 10
+        self,
+        site: str | None = None,
+        *,
+        q: str = "",
+        kind: str = "",
+        page: int = 1,
+        page_size: int = 10,
     ) -> dict[str, Any]:
         """One page of a site's tasks, newest first; running cloud jobs are refreshed first."""
         site = self.settings.site(site)
@@ -374,7 +404,12 @@ class Service:
         # "active" covers every page: the window keeps polling while it is true
         active = any(t["state"] not in FINISHED for t in tasks)
         needle = library.normalize(q)
-        found = [t for t in tasks if not needle or needle in library.normalize(_search_text(t))]
+        found = [
+            t
+            for t in tasks
+            if (not kind or t.get("kind") == kind)
+            and (not needle or needle in library.normalize(_search_text(t)))
+        ]
         return {**library.paginate(found, page, page_size), "active": active}
 
     def delete_tasks(self, task_id: str | None = None, site: str | None = None) -> dict[str, Any]:

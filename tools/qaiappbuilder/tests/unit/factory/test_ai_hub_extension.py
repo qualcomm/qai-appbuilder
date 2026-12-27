@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from apps.api._user_extensions_http import AppRouterHost
 from qai.platform.user_extensions import ExtensionContext, UserExtensionHost
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,6 +39,7 @@ from qai_ext_ai_hub import (  # noqa: E402
 from qai_ext_ai_hub.errors import HubError, from_sdk  # noqa: E402
 from qai_ext_ai_hub.routes import build_router  # noqa: E402
 from qai_ext_ai_hub.tasks import TaskStore  # noqa: E402
+from qai_ext_ai_hub.tools import _query  # noqa: E402
 
 
 class Secrets:
@@ -112,14 +114,26 @@ def test_the_real_host_loads_the_extension_with_its_tools(tmp_path, monkeypatch)
     before = set(sys.modules)
     sink = Sink()
     host = UserExtensionHost(scan, sink, data_root=tmp_path, builtin_root=builtin)
+    # with the app's route mounting: it refuses what a bare router accepts
+    app = FastAPI()
+    host.bind_router_host(AppRouterHost(app, is_available=lambda name: True))
     host.load_all()
     try:
         status = host.status("ai-hub")
         assert (status.state, status.error, list(status.warnings)) == ("loaded", "", [])
-        assert set(status.tools) == {"aihub_query", "aihub_download", "aihub_run"}
+        assert set(status.tools) == {
+            "aihub_query",
+            "aihub_download",
+            "aihub_run",
+            "modelhub_query",
+            "modelhub_download",
+        }
         assert host.tools["aihub_run"].declaration.group == "command"
         for name, (_handler, schema) in sink.tools.items():
             assert schema["function"]["name"] == name
+        web = TestClient(app)
+        assert web.get("/api/ext/ai-hub/host").status_code == 200
+        assert web.get("/api/ext/ai-hub/hub/tasks").json()["total"] == 0
         # a missing token comes back as a tool error, not an exception
         request = SimpleNamespace(
             arguments={"what": "devices", "site": "china"},
@@ -438,6 +452,10 @@ def test_tasks_are_searched_paged_and_deleted(svc, tmp_path):
         == 12
     )
 
+    for kind, total in (("compile", 1), ("profile", 12), ("download", 0)):
+        params = {"site": "china", "kind": kind}
+        assert web.get("/api/ext/ai-hub/tasks", params=params).json()["total"] == total
+
     done = found["items"][0]["id"]
     report = tmp_path / "data" / "reports" / f"{done}.json"
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -450,6 +468,29 @@ def test_tasks_are_searched_paged_and_deleted(svc, tmp_path):
     assert web.delete(f"/api/ext/ai-hub/tasks/{done}").status_code == 404
     assert web.delete("/api/ext/ai-hub/tasks", params={"site": "china"}).json() == {"deleted": 11}
     assert [t["id"] for t in TaskStore(tmp_path / "data" / "tasks.json").list()] == [running, other]
+
+
+def test_a_wait_that_runs_out_tells_the_model_to_stop(svc):
+    task = svc.tasks.create("profile", site="china", input={})["id"]
+    args = {"what": "task", "task_id": task, "wait_seconds": 0}
+    assert "third identical call" in _query(svc, args)["next"]
+    svc.tasks.update(task, state="done")
+    assert "next" not in _query(svc, args)
+
+
+def test_ended_tasks_are_announced_once(svc):
+    app = FastAPI()
+    app.include_router(build_router(svc), prefix="/api/ext/ai-hub")
+    web = TestClient(app)
+    old = svc.tasks.create("profile", site="china", input={})["id"]
+    svc.tasks.update(old, state="done", notify=False)  # from before notices existed
+    new = svc.tasks.create("profile", site="global", input={})["id"]
+    url = "/api/ext/ai-hub/tasks/notices"
+    assert web.post(url).json() == {"items": [], "active": True}
+    svc.tasks.update(new, state="done")
+    first = web.post(url).json()
+    assert ([t["id"] for t in first["items"]], first["active"]) == ([new], False)
+    assert web.post(url).json()["items"] == []
 
 
 def test_interrupted_tasks_fail_but_cloud_jobs_are_kept(tmp_path):
