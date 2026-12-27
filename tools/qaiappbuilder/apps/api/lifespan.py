@@ -31,6 +31,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apps.api._proactor_reset_fix import install_proactor_reset_fix
 from qai.platform.config import resolve_app_version
 from qai.platform.logging import configure_logging, get_logger
 from qai.platform.persistence import migrate
@@ -212,6 +213,8 @@ def make_lifespan(
         # neutral per AGENTS.md. Ref: https://bugs.python.org/issue39010
         if sys.platform == "win32":
             _install_connection_reset_suppressor()
+            # hiding the log is not enough: the interrupted cleanup must run
+            install_proactor_reset_fix()
 
         await container.database.start()
         # State-Truth-First 铁律5: startup steps that may raise to abort the
