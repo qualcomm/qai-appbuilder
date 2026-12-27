@@ -99,7 +99,7 @@ def hub_client(settings: Settings, site: str) -> Iterator[Any]:
     if not token:
         raise HubError(
             "token_missing",
-            f"No API token for the {site} site. Add it under Settings in the AI Hub toolbar.",
+            f"No API token for the {site} site. Add it under Settings in the Model Center toolbar.",
             401,
         )
     try:

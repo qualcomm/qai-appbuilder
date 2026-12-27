@@ -153,9 +153,12 @@ class Service:
         self._upload_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-hub")
+        self.hub: Any = None  # the public model packages (modelhub.service.Service)
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
+        if self.hub:
+            self.hub.close()
 
     # -- lookups ---------------------------------------------------------
 
@@ -334,6 +337,9 @@ class Service:
                     self.logger.debug("task %s not refreshed: %s", task["id"], exc.code)
         items = self.tasks.claim_notices()
         active = any(t["state"] not in FINISHED for t in self.tasks.list())
+        if self.hub:
+            items += self.hub.notices()
+            active = active or self.hub.active()
         return {"items": items, "active": active}
 
     def task(self, task_id: str) -> dict[str, Any]:

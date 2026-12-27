@@ -18,8 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..errors import HubError
 from . import net
-from .errors import ModelHubError
 
 MAX_JSON_BYTES = 20 * 1024 * 1024
 LATEST_TTL_S = 3600
@@ -35,7 +35,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 def safe_name(value: Any) -> str:
     """A model id or package name that may be used as a folder name."""
     if not isinstance(value, str) or not _SAFE_NAME.match(value) or value.endswith("."):
-        raise ModelHubError("invalid_request", "Invalid model or package name.")
+        raise HubError("invalid_request", "Invalid model or package name.")
     return value
 
 
@@ -75,9 +75,9 @@ def chipset_of(processor: str, cores: int) -> str:
 
 def _check_manifest(manifest: Any) -> None:
     if not isinstance(manifest, dict) or not isinstance(manifest.get("models"), list):
-        raise ModelHubError("bad_manifest", UNREADABLE, 502)
+        raise HubError("bad_manifest", UNREADABLE, 502)
     if not _VERSION.match(str(manifest.get("version") or "")):
-        raise ModelHubError("bad_manifest", "The AI Hub manifest has no version.", 502)
+        raise HubError("bad_manifest", "The AI Hub manifest has no version.", 502)
 
 
 class Catalog:
@@ -95,7 +95,7 @@ class Catalog:
                 return json.loads(raw)
             except ValueError:
                 pass
-        raise ModelHubError("bad_manifest", UNREADABLE, 502)
+        raise HubError("bad_manifest", UNREADABLE, 502)
 
     def _cached(self, url: str, ttl: float, refresh: bool = False) -> Any:
         with self._lock:
@@ -111,14 +111,14 @@ class Catalog:
         """The manifest of one release ("" = latest); the last good copy if offline."""
         wanted = wanted.strip().removeprefix("v")
         if wanted and not _VERSION.match(wanted):
-            raise ModelHubError("invalid_request", "The release must look like 0.70.0.")
+            raise HubError("invalid_request", "The release must look like 0.70.0.")
         label = f"v{wanted}" if wanted else "latest"
         copy = self._dir / f"manifest-{label}.json"
         ttl = float("inf") if wanted else LATEST_TTL_S
         try:
             manifest = self._cached(f"{net.BASE}releases/{label}/manifest.json", ttl, refresh)
             _check_manifest(manifest)
-        except ModelHubError as error:
+        except HubError as error:
             if error.code not in ("upstream_unavailable", "tls_failed") or not copy.is_file():
                 raise
             return json.loads(copy.read_text(encoding="utf-8"))
@@ -133,7 +133,7 @@ class Catalog:
         try:
             data = self._cached(net.VERSIONS_URL, LATEST_TTL_S)
             found = [v for v in data["releases"] if _VERSION.match(v)]
-        except (ModelHubError, KeyError, TypeError):
+        except (HubError, KeyError, TypeError):
             return []
 
         def number(version: str) -> tuple[int, ...]:
@@ -147,14 +147,14 @@ class Catalog:
         try:
             data = self._cached(net.check_url(manifest.get("platform_url")), float("inf"))
             return {c["name"]: c.get("marketing_name") or c["name"] for c in data["chipsets"]}
-        except (ModelHubError, KeyError, TypeError):
+        except (HubError, KeyError, TypeError):
             return {}
 
     def entry(self, manifest: dict[str, Any], model_id: str) -> dict[str, Any]:
         for model in manifest["models"]:
             if model.get("id") == model_id:
                 return model
-        raise ModelHubError("not_found", f"No such model in this release: {model_id}", 404)
+        raise HubError("not_found", f"No such model in this release: {model_id}", 404)
 
     def assets(self, manifest: dict[str, Any], model_id: str) -> list[dict[str, Any]]:
         """The downloadable packages of one model, in the manifest's order."""

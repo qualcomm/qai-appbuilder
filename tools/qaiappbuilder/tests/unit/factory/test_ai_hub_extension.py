@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from apps.api._user_extensions_http import AppRouterHost
 from qai.platform.user_extensions import ExtensionContext, UserExtensionHost
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -113,14 +114,26 @@ def test_the_real_host_loads_the_extension_with_its_tools(tmp_path, monkeypatch)
     before = set(sys.modules)
     sink = Sink()
     host = UserExtensionHost(scan, sink, data_root=tmp_path, builtin_root=builtin)
+    # with the app's route mounting: it refuses what a bare router accepts
+    app = FastAPI()
+    host.bind_router_host(AppRouterHost(app, is_available=lambda name: True))
     host.load_all()
     try:
         status = host.status("ai-hub")
         assert (status.state, status.error, list(status.warnings)) == ("loaded", "", [])
-        assert set(status.tools) == {"aihub_query", "aihub_download", "aihub_run"}
+        assert set(status.tools) == {
+            "aihub_query",
+            "aihub_download",
+            "aihub_run",
+            "modelhub_query",
+            "modelhub_download",
+        }
         assert host.tools["aihub_run"].declaration.group == "command"
         for name, (_handler, schema) in sink.tools.items():
             assert schema["function"]["name"] == name
+        web = TestClient(app)
+        assert web.get("/api/ext/ai-hub/host").status_code == 200
+        assert web.get("/api/ext/ai-hub/hub/tasks").json()["total"] == 0
         # a missing token comes back as a tool error, not an exception
         request = SimpleNamespace(
             arguments={"what": "devices", "site": "china"},

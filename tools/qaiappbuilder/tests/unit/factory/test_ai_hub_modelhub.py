@@ -3,13 +3,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # ---------------------------------------------------------------------
 
-"""Built-in ``public-models``: the catalog, package downloads and routes, with no network."""
+"""Built-in ``ai-hub``, Model Hub part: catalog, package downloads and routes, with no network."""
 
 from __future__ import annotations
 
 import io
 import json
-import shutil
 import sys
 import time
 import zipfile
@@ -17,20 +16,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-from qai.platform.user_extensions import UserExtensionHost
-
 ROOT = Path(__file__).resolve().parents[3]
-EXT = ROOT / "factory" / "extensions" / "public-models"
+EXT = ROOT / "factory" / "extensions" / "ai-hub"
 sys.path.insert(0, str(EXT / "python"))
 
-from qai_ext_public_models import catalog, net  # noqa: E402
-from qai_ext_public_models.errors import ModelHubError  # noqa: E402
-from qai_ext_public_models.routes import build_router  # noqa: E402
-from qai_ext_public_models.service import Service, unpack  # noqa: E402
-from qai_ext_public_models.tasks import TaskStore  # noqa: E402
+from qai_ext_ai_hub.errors import HubError  # noqa: E402
+from qai_ext_ai_hub.modelhub import catalog, net  # noqa: E402
+from qai_ext_ai_hub.modelhub.routes import add_routes  # noqa: E402
+from qai_ext_ai_hub.modelhub.service import Service, unpack  # noqa: E402
+from qai_ext_ai_hub.modelhub.tasks import TaskStore  # noqa: E402
 
 CHIP = "qualcomm-snapdragon-x-elite"
 DLC = "net-qnn_dlc-float.zip"
@@ -90,7 +87,7 @@ def bucket(monkeypatch):
     def fake(url, proxy=None):
         net.check_url(url)
         if url not in files:
-            raise ModelHubError("not_found", "Not found in the AI Hub bucket.", 404)
+            raise HubError("not_found", "Not found in the AI Hub bucket.", 404)
         response = io.BytesIO(files[url])
         response.headers = {"Content-Length": str(len(files[url]))}
         return response
@@ -120,53 +117,11 @@ def _wait(svc, task_id):
     raise AssertionError("the download did not finish")
 
 
-class Sink:
-    def __init__(self):
-        self.tools = {}
-
-    def tool_names(self):
-        return frozenset(self.tools)
-
-    def register(self, name, handler, *, schema):
-        self.tools[name] = (handler, schema)
-
-    def unregister(self, name):
-        self.tools.pop(name, None)
-
-    def handler_for(self, name):
-        return self.tools.get(name, (None,))[0]
-
-
-def test_the_real_host_loads_the_extension_with_its_tools(tmp_path, monkeypatch):
-    scan, builtin = tmp_path / "scan", tmp_path / "builtin"
-    scan.mkdir()
-    shutil.copytree(EXT, builtin / "public-models", ignore=shutil.ignore_patterns("__pycache__"))
-    # the host refuses a package that is already imported: hide the copy this module uses
-    for key in [k for k in sys.modules if k.split(".")[0] == "qai_ext_public_models"]:
-        monkeypatch.delitem(sys.modules, key)
-    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(EXT / "python")])
-    before = set(sys.modules)
-    sink = Sink()
-    host = UserExtensionHost(scan, sink, data_root=tmp_path, builtin_root=builtin)
-    host.load_all()
-    try:
-        status = host.status("public-models")
-        assert (status.state, status.error, list(status.warnings)) == ("loaded", "", [])
-        assert set(status.tools) == {"public_models_query", "public_models_download"}
-        for name, (_handler, schema) in sink.tools.items():
-            assert schema["function"]["name"] == name
-    finally:
-        host.unload_all()
-        for key in set(sys.modules) - before:
-            if key.split(".")[0] == "qai_ext_public_models":
-                sys.modules.pop(key, None)
-
-
 def test_only_the_public_bucket_is_accepted():
     assert net.check_url(net.BASE + "a.zip")
     for url in ("http://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/a",
                 "https://example.com/a.zip", net.BASE + "../other/a.zip", None):
-        with pytest.raises(ModelHubError):
+        with pytest.raises(HubError):
             net.check_url(url)
 
 
@@ -195,7 +150,7 @@ def test_the_last_manifest_is_used_offline(svc, bucket):
     bucket.clear()
 
     def offline(url, proxy=None):
-        raise ModelHubError("upstream_unavailable", "offline", 502)
+        raise HubError("upstream_unavailable", "offline", 502)
 
     net.open_url = offline  # restored by the bucket fixture's monkeypatch
     assert svc.models(refresh=True)["release"] == "0.70.0"
@@ -230,16 +185,18 @@ def test_a_failed_download_leaves_no_package(svc, tmp_path):
 def test_unpack_refuses_paths_outside_the_package(tmp_path, name):
     archive = tmp_path / "a.zip"
     archive.write_bytes(_zip({name: b"x"}))
-    with pytest.raises(ModelHubError):
+    with pytest.raises(HubError):
         unpack(archive, tmp_path / "out")
     assert not (tmp_path / "evil.txt").exists()
 
 
 def test_routes_list_download_and_clear(svc):
     app = FastAPI()
-    app.include_router(build_router(svc), prefix="/api/ext/public-models")
+    router = APIRouter()
+    add_routes(router, svc)
+    app.include_router(router, prefix="/api/ext/ai-hub")
     web = TestClient(app)
-    base = "/api/ext/public-models"
+    base = "/api/ext/ai-hub/hub"
     assert web.get(f"{base}/models?q=alpha").json()["total"] == 1
     assert web.get(f"{base}/models/nothing/packages").status_code == 404
     reply = web.post(f"{base}/downloads", json={"model_id": "net", "file": "../x.zip"})
@@ -254,3 +211,14 @@ def test_interrupted_downloads_are_failed_after_a_restart(tmp_path):
     store = TaskStore(tmp_path / "tasks.json")
     task = store.create(model_id="net")
     assert TaskStore(tmp_path / "tasks.json").get(task["id"])["state"] == "failed"
+
+
+def test_a_finished_download_is_announced_once(svc):
+    task = _wait(svc, svc.download("net", DLC)["id"])
+    notice = svc.notices()
+    found = [(n["id"], n["kind"], n["source"]) for n in notice]
+    assert found == [(task["id"], "download", "modelhub")]
+    assert svc.notices() == []
+    # a package that is already there was not waited for
+    svc.download("net", DLC)
+    assert svc.notices() == []

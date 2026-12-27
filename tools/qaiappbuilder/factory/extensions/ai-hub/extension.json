@@ -1,27 +1,32 @@
 {
   "name": "ai-hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api_version": 2,
   "description": {
-    "en": "Compile and profile models on Qualcomm AI Hub cloud devices (China and global sites), and manage the models of your account.",
-    "zh-CN": "在 Qualcomm AI Hub 云端设备上编译和测速模型(中国站与全球站),并管理账号内的模型。",
-    "zh-TW": "在 Qualcomm AI Hub 雲端裝置上編譯和測速模型(中國站與全球站),並管理帳號內的模型。"
+    "en": "Find and download public AI Hub models, and compile and profile models on AI Hub cloud devices.",
+    "zh-CN": "查找并下载 AI Hub 公开模型,在 AI Hub 云端设备上编译和测速。",
+    "zh-TW": "尋找並下載 AI Hub 公開模型,在 AI Hub 雲端裝置上編譯和測速。"
   },
   "display_name": {
-    "en": "AI Hub",
-    "zh-CN": "AI Hub",
-    "zh-TW": "AI Hub"
+    "en": "Model Center",
+    "zh-CN": "模型中心",
+    "zh-TW": "模型中心"
   },
   "python_package": "qai_ext_ai_hub",
   "frontend": "frontend/index.js",
   "requires": {
-    "python": ["qai-hub>=0.55.0,<0.56.0"]
+    "python": [
+      "qai-hub>=0.55.0,<0.56.0"
+    ]
   },
   "skills_dir": "skills",
   "skills": [
     {
       "dir": "skills/ai-hub",
-      "editions": ["internal", "external"],
+      "editions": [
+        "internal",
+        "external"
+      ],
       "default_mode": "both"
     }
   ],
@@ -31,9 +36,9 @@
         "id": "ai-hub",
         "toolbar_key": "ai_hub",
         "display_name": {
-          "en": "AI Hub",
-          "zh-CN": "AI Hub",
-          "zh-TW": "AI Hub"
+          "en": "Model Center",
+          "zh-CN": "模型中心",
+          "zh-TW": "模型中心"
         },
         "skill": "ai-hub",
         "intro_card": false,
@@ -44,9 +49,38 @@
       }
     ],
     "tools": [
-      { "name": "aihub_query", "group": "read", "result_category": "query", "mutating": false, "read_only_ok": true },
-      { "name": "aihub_download", "group": "edit", "result_category": "command", "mutating": true },
-      { "name": "aihub_run", "group": "command", "result_category": "command", "mutating": true }
+      {
+        "name": "aihub_query",
+        "group": "read",
+        "result_category": "query",
+        "mutating": false,
+        "read_only_ok": true
+      },
+      {
+        "name": "aihub_download",
+        "group": "edit",
+        "result_category": "command",
+        "mutating": true
+      },
+      {
+        "name": "aihub_run",
+        "group": "command",
+        "result_category": "command",
+        "mutating": true
+      },
+      {
+        "name": "modelhub_query",
+        "group": "read",
+        "result_category": "query",
+        "mutating": false,
+        "read_only_ok": true
+      },
+      {
+        "name": "modelhub_download",
+        "group": "edit",
+        "result_category": "command",
+        "mutating": true
+      }
     ],
     "settings_schema": {
       "fields": [
@@ -72,16 +106,47 @@
           "key": "default_site",
           "type": "select",
           "default": "global",
-          "label": { "en": "Default site", "zh-CN": "默认站点", "zh-TW": "預設站點" },
+          "label": {
+            "en": "Site",
+            "zh-CN": "站点",
+            "zh-TW": "站點"
+          },
           "options": [
-            { "value": "china", "label": { "en": "China", "zh-CN": "中国站", "zh-TW": "中國站" } },
-            { "value": "global", "label": { "en": "Global", "zh-CN": "全球站", "zh-TW": "全球站" } }
+            {
+              "value": "china",
+              "label": {
+                "en": "China",
+                "zh-CN": "中国站",
+                "zh-TW": "中國站"
+              }
+            },
+            {
+              "value": "global",
+              "label": {
+                "en": "Global",
+                "zh-CN": "全球站",
+                "zh-TW": "全球站"
+              }
+            }
           ]
         },
         {
           "key": "download_dir",
           "type": "string",
-          "label": { "en": "Download folder", "zh-CN": "下载目录", "zh-TW": "下載目錄" }
+          "label": {
+            "en": "Download folder",
+            "zh-CN": "下载目录",
+            "zh-TW": "下載目錄"
+          }
+        },
+        {
+          "key": "release",
+          "type": "string",
+          "label": {
+            "en": "Model library version (empty = latest)",
+            "zh-CN": "模型库版本(留空为最新)",
+            "zh-TW": "模型庫版本(留空為最新)"
+          }
         }
       ]
     }

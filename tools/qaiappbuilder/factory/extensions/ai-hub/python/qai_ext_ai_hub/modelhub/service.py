@@ -21,9 +21,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from ..errors import HubError
+from ..sites import Settings
 from . import net
 from .catalog import Catalog, detect_chipset, plain, safe_name
-from .errors import ModelHubError
 from .tasks import FINISHED, TaskStore
 
 #: written inside a package folder once it is complete
@@ -31,7 +32,6 @@ MARKER = ".package.json"
 MODEL_SUFFIXES = (".onnx", ".dlc", ".bin", ".tflite", ".gguf")
 MAX_UNPACKED_BYTES = 60 * 1024**3
 CHUNK = 1 << 20
-FALLBACK_WORKSPACE = "C:/WoS_AI"
 
 
 class _CanceledError(Exception):
@@ -53,13 +53,13 @@ def unpack(archive: Path, target: Path) -> Path:
                 parts = PurePosixPath(name).parts
                 absolute = name.startswith("/") or bool(PureWindowsPath(name).drive)
                 if absolute or ".." in parts or ":" in name:
-                    raise ModelHubError("bad_package", "The package contains an unsafe path.", 502)
+                    raise HubError("bad_package", "The package contains an unsafe path.", 502)
                 total += info.file_size
             if total > min(MAX_UNPACKED_BYTES, shutil.disk_usage(target.parent).free):
-                raise ModelHubError("no_space", "Not enough disk space to unpack the package.", 507)
+                raise HubError("no_space", "Not enough disk space to unpack the package.", 507)
             bundle.extractall(target)
     except zipfile.BadZipFile:
-        raise ModelHubError("bad_package", "The downloaded file is not a valid zip.", 502) from None
+        raise HubError("bad_package", "The downloaded file is not a valid zip.", 502) from None
     entries = list(target.iterdir())
     return entries[0] if len(entries) == 1 and entries[0].is_dir() else target
 
@@ -73,7 +73,7 @@ class Service:
         self.tasks = TaskStore(data_dir / "tasks.json")
         self._cancel: dict[str, threading.Event] = {}
         self._start_lock = threading.Lock()
-        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="public-models")
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="model-hub")
 
     def close(self) -> None:
         for event in self._cancel.values():
@@ -90,19 +90,26 @@ class Service:
         return provider() if provider else None
 
     def download_dir(self) -> Path:
-        """The configured folder, else ``models`` in the app's model workspace."""
-        configured = self._setting("download_dir")
-        if configured:
-            return Path(configured)
-        workspace = getattr(self._ctx, "model_workspace", None)
-        return ((workspace() if workspace else None) or Path(FALLBACK_WORKSPACE)) / "models"
+        """Shared with the cloud pages."""
+        return Settings(self._ctx).download_dir()
 
     def host(self) -> dict[str, Any]:
-        return {
-            "download_dir": self.download_dir().as_posix(),
-            "release": self._setting("release"),
-            "chipset": detect_chipset(),
-        }
+        return {"release": self._setting("release"), "chipset": detect_chipset()}
+
+    def notices(self) -> list[dict[str, Any]]:
+        """Downloads that ended since the last call, shaped like the cloud task notices."""
+        return [
+            task
+            | {
+                "kind": "download",
+                "source": "modelhub",
+                "title": f"{task['model_id']} {task['runtime']} {task['precision']}",
+            }
+            for task in self.tasks.claim_notices()
+        ]
+
+    def active(self) -> bool:
+        return any(t["state"] not in FINISHED for t in self.tasks.list())
 
     # -- catalog ---------------------------------------------------------
 
@@ -194,7 +201,7 @@ class Service:
             (r for r in self.catalog.assets(manifest, model_id) if r["file"] == file), None
         )
         if row is None:
-            raise ModelHubError("not_found", "This model has no such package.", 404)
+            raise HubError("not_found", "This model has no such package.", 404)
         folder = self._package_dir(manifest["version"], model_id, file)
         with self._start_lock:
             for task in self.tasks.list():
@@ -211,7 +218,8 @@ class Service:
                 size=0,
             )
             if (folder / MARKER).is_file():
-                self.tasks.update(task["id"], state="done", files=model_files(folder))
+                # nothing was waited for: no popup
+                self.tasks.update(task["id"], state="done", notify=False, files=model_files(folder))
                 return self.task(task["id"])
             if folder.exists():
                 where = folder.as_posix()
@@ -227,7 +235,7 @@ class Service:
             self._fetch(task_id, row, folder)
         except _CanceledError:
             self.tasks.update(task_id, state="canceled")
-        except ModelHubError as error:
+        except HubError as error:
             self.tasks.update(task_id, state="failed", error=error.message)
         except Exception as exc:  # noqa: BLE001 - recorded on the task
             self.logger.warning("download %s failed: %s", task_id, type(exc).__name__)
@@ -244,7 +252,7 @@ class Service:
             with net.open_url(row["url"], self._proxy()) as response, archive.open("wb") as out:
                 size = int(response.headers.get("Content-Length") or 0)
                 if size > shutil.disk_usage(temporary).free:
-                    raise ModelHubError("no_space", "Not enough disk space.", 507)
+                    raise HubError("no_space", "Not enough disk space.", 507)
                 self.tasks.update(task_id, state="running", size=size)
                 received, shown = 0, 0.0
                 while True:
@@ -253,7 +261,7 @@ class Service:
                     try:
                         chunk = response.read(CHUNK)
                     except OSError:
-                        raise ModelHubError(
+                        raise HubError(
                             "upstream_unavailable", "The connection was lost.", 502
                         ) from None
                     if not chunk:
@@ -264,7 +272,7 @@ class Service:
                         shown = time.monotonic()
                         self.tasks.update(task_id, save=False, received=received)
             if size and received != size:
-                raise ModelHubError("incomplete", "The download was cut short. Try again.", 502)
+                raise HubError("incomplete", "The download was cut short. Try again.", 502)
             self.tasks.update(task_id, state="unpacking", received=received)
             root = unpack(archive, Path(temporary) / "content")
             if cancel.is_set():
@@ -278,7 +286,7 @@ class Service:
     def task(self, task_id: str) -> dict[str, Any]:
         task = self.tasks.get(task_id)
         if task is None:
-            raise ModelHubError("not_found", "No such task.", 404)
+            raise HubError("not_found", "No such task.", 404)
         return task
 
     def task_list(self, q: str = "", page: int = 1, page_size: int = 10) -> dict[str, Any]:
@@ -309,5 +317,5 @@ class Service:
 
     def delete_tasks(self, task_id: str | None = None) -> dict[str, Any]:
         if task_id is not None and self.task(task_id)["state"] not in FINISHED:
-            raise ModelHubError("task_running", "Cancel the download first.", 409)
+            raise HubError("task_running", "Cancel the download first.", 409)
         return {"deleted": self.tasks.remove(task_id)}

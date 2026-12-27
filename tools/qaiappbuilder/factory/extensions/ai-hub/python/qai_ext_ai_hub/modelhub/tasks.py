@@ -42,7 +42,12 @@ class TaskStore:
         temporary.replace(self._path)
 
     def create(self, **fields: Any) -> dict[str, Any]:
-        task = {"id": uuid.uuid4().hex[:12], "state": "preparing", "created_at": time.time()}
+        task = {
+            "id": uuid.uuid4().hex[:12],
+            "state": "preparing",
+            "notify": True,  # the user has not been told how it ended
+            "created_at": time.time(),
+        }
         task.update(fields)
         with self._lock:
             self._tasks[task["id"]] = task
@@ -58,6 +63,20 @@ class TaskStore:
             self._tasks[task_id].update(fields)
             if save:
                 self._write()
+
+    def claim_notices(self) -> list[dict[str, Any]]:
+        """Downloads that ended and were not announced yet; each is handed out once."""
+        with self._lock:
+            ended = [
+                task
+                for task in self._tasks.values()
+                if task.get("notify") and task["state"] in ("done", "failed")
+            ]
+            for task in ended:
+                task["notify"] = False
+            if ended:
+                self._write()
+            return [dict(task) for task in ended]
 
     def remove(self, task_id: str | None = None) -> int:
         """Delete one finished record, or all finished ones. Files are kept."""

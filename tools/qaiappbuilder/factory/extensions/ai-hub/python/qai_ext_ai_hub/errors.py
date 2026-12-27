@@ -37,7 +37,7 @@ def from_sdk(exc: BaseException) -> HubError:
         return HubError(
             "auth_failed",
             "AI Hub rejected the API token for this site. "
-            "Check it under Settings in the AI Hub toolbar.",
+            "Check it under Settings in the Model Center toolbar.",
             401,
         )
     if "certificate" in text:

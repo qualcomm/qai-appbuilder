@@ -18,6 +18,8 @@ from pydantic import BaseModel
 
 from .errors import HubError
 from .file_dialog import pick_file, pick_folder
+from .modelhub.catalog import detect_chipset
+from .modelhub.routes import add_routes as add_hub_routes
 from .service import COMPILE_SUFFIXES, PROFILE_SUFFIXES, Service
 from .sites import SITES
 
@@ -54,6 +56,8 @@ def _reply(work: Callable[[], Any]) -> Any:
 
 def build_router(service: Service) -> APIRouter:
     router = APIRouter()
+    if service.hub:
+        add_hub_routes(router, service.hub)
 
     @router.get("/host")
     def host() -> Any:
@@ -62,6 +66,8 @@ def build_router(service: Service) -> APIRouter:
             "default_site": service.settings.site(),
             "download_dir": service.settings.download_dir().as_posix(),
             "has_token": {site: bool(service.settings.token(site)) for site in SITES},
+            "chipset": detect_chipset(),
+            "release": service.hub.host()["release"] if service.hub else "",
         }
 
     @router.get("/check")
