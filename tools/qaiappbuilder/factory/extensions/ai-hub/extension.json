@@ -81,7 +81,6 @@
         {
           "key": "download_dir",
           "type": "string",
-          "default": "C:/WoS_AI",
           "label": { "en": "Download folder", "zh-CN": "下载目录", "zh-TW": "下載目錄" }
         }
       ]

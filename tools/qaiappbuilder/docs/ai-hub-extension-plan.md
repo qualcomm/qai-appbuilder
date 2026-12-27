@@ -112,7 +112,7 @@ factory/extensions/ai-hub/
 | `api_token_china` | secret | 中国站 Key |
 | `api_token_global` | secret | 全球站 Key |
 | `default_site` | select | `china` / `global`;工具栏切换即保存,Agent 共用 |
-| `download_dir` | string | 缺省 `C:/WoS_AI`。扩展读不到宿主的工作目录配置,用户改过的需在此同步 |
+| `download_dir` | string | 留空时为 `<模型工作区目录>/models`(经 `ctx.model_workspace()` 读取应用设置);填写后只用填写的目录 |
 | `hub_models_version` | string | 空 = 查 PyPI 最新版,失败时用扩展内置版本号 |
 
 Key 用 `ctx.secret_store()` 读写。环境变量 `AIHUB_API_TOKEN` / `AIHUB_CHINA_API_TOKEN` 仍优先(保持现有行为)。下载公开模型不需要 Key。

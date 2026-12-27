@@ -14,7 +14,7 @@ yourself: that cannot see the token or the selected site.
 1. `aihub_query` `what=devices` — pick the device. Never guess a device name; if the
    user's wording matches several, ask which one.
 2. The model is either a model id (`aihub_query` `what=models`, search with `q`)
-   or a local file under the download folder (default `C:/WoS_AI`).
+   or a local file under the download folder (default: `models` in the model workspace, e.g. `C:/WoS_AI/models`).
 3. Compile: `aihub_run` `action=compile`, with `target_runtime`:
    `qnn_dlc`, `qnn_context_binary`, `tflite`, `onnx` or `precompiled_qnn_onnx`.
    PyTorch models also need `input_specs`.

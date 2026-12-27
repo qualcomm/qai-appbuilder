@@ -277,6 +277,7 @@ ctx.register_chat_tool("demo_kit_count", handler, schema=SCHEMA)
 | `ctx.logger` | 日志 |
 | `ctx.secret_store()` | 密钥库：`get` / `set` / `delete` / `list_keys` / `exists`。`get` 缺键会抛错，先 `exists` |
 | `ctx.proxy_url()`、`ctx.ssl_verify` | 代理和 TLS 设置。代理地址可能带密码，不要写日志 |
+| `ctx.model_workspace()` | 模型工作区目录（仅 AppBuilder），下载的模型建议放在它的 `models` 子目录 |
 | `ctx.register_router(factory, prefix=...)` | 注册 HTTP 接口 |
 
 另有 `ctx.host_settings()`（非密钥设置的当前值）、`ctx.register_action()`（见 §8）、`ctx.set_mcp_servers()` / `ctx.apply_mcp()`（运行时设置 MCP 服务器）。
