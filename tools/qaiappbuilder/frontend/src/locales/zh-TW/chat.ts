@@ -19,7 +19,7 @@
 const chat = {
   composer: {
     sendTitle: "傳送",
-    stopTitle: "停止",
+    stopTitle: "停止（含背景工作）",
     injectTitle: "注入到目前執行（於下一個工具步驟插入）",
     placeholder: "輸入訊息...",
     send: "傳送",
@@ -330,14 +330,10 @@ const chat = {
   scrollBottom: "捲動到底部",
   stopGeneration: "停止生成",
   stop: "停止",
-  stopTooltip: "停止當前 AI 回應",
+  stopTooltip: "停止本對話的所有工作（含背景工作）",
+  stopFailed: "停止失敗，請再試一次。",
   background: {
     stopButton: "停止背景工作（{n}）",
-    confirmTitle: "停止背景工作？",
-    confirmMessage: "將結束本對話的 {n} 個背景工作：{commands}。此操作無法復原。",
-    confirmOk: "停止",
-    confirmKeep: "繼續執行",
-    stopFailed: "部分背景工作未能停止。",
   },
   lightboxHint: "滾輪縮放 · 拖曳移動 · 雙擊復位",
   // P4-A — sidebar history & confirm dialogs (added by T2)

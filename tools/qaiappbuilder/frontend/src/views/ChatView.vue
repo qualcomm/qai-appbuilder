@@ -34,10 +34,7 @@ import { useChatTabsStore, type TabId, type ChatMessage } from "@/stores/chatTab
 import { useUiStore } from "@/stores/ui";
 import { useChatTransports } from "@/composables/chat/useChatTransports";
 import { resumeConversationIfRunning } from "@/composables/chat/useActiveChatRunAttach";
-import {
-  stopAttachedChatRun,
-  stopBackgroundProcesses,
-} from "@/composables/chat/useStopResidualWork";
+import { stopConversationWork } from "@/composables/chat/useStopResidualWork";
 import {
   loadTabsLayout,
   saveTabsLayout,
@@ -592,7 +589,7 @@ function onCloseSubAgent(sid: string): void {
 // window while the composer button stayed in stop state — out of sync.
 const isStreaming = computed(() => store.isActiveTabBusy);
 // Only background processes are keeping the tab busy: the floating button says
-// so, because pressing it terminates them (after a confirmation).
+// so, because that is what pressing it ends.
 const backgroundOnlyCount = computed(() => {
   const tab = store.activeTab;
   if (tab === null || tab.status !== "idle" || tab.activeSubAgentIds.size > 0) {
@@ -801,74 +798,33 @@ function onCancel(): void {
   // `transport.cancel()` → store `requestCancel` (chatTabs.ts), matching the
   // previous P1 behaviour byte-for-byte.
   const transport = peekTransport(id);
-  if (transport !== undefined && transport.isInFlight()) {
-    transport.cancel();
-    return;
-  }
+  const inFlight = transport !== undefined && transport.isInFlight();
 
-  // No actively-running transport for this tab → either an ordinary chat tab
-  // that has never sent a turn, or a tab whose visible activity is a
-  // parent-spawned sub-agent run (P2). For a sub-agent tab read its id off
-  // `tab.subagentMeta` and route through `interruptSubAgent`, which keeps
-  // the optimistic `streaming → aborting` / `running → aborting` UI flip
-  // for the standalone tab AND any SubAgentBlock instances on parent tabs
-  // (rollback on `aborted=false` / network error — see chatTabs.ts
-  // interruptSubAgent).
+  // A sub-agent tab watches one sub-agent: stop that one.
   if (tab.kind === "subagent") {
     const sid = tab.subagentMeta?.subagentId;
-    if (sid !== undefined && sid !== "") {
+    if (inFlight) {
+      transport.cancel();
+    } else if (sid !== undefined && sid !== "") {
       void store.interruptSubAgent(sid);
-      return;
     }
-  }
-
-  // A turn is running but this page did not start it (re-attached after a
-  // reload / re-open, or a headless follow-up): it has a read-only socket, no
-  // transport, so stop it through the backend. Stopping a turn never touches
-  // background processes.
-  if (tab.status === "streaming" || tab.status === "aborting") {
-    void stopAttachedChatRun(id).then((stopped) => {
-      if (!stopped) stopResidualWork(id);
-    });
     return;
   }
 
-  stopResidualWork(id);
-}
-
-/** Work left running for a tab whose own turn has already ended. */
-function stopResidualWork(id: TabId): void {
-  const tab = store.tabs.find((t) => t.id === id);
-  if (tab === undefined) return;
-
-  // §UX-idle-with-bg-work (2026-08-07): the main turn already
-  // settled but sub-agents spawned by it are still running.  Same
-  // Stop affordance that showed while the main turn was streaming
-  // MUST now stop the residual background work — enumerate every
-  // non-terminal ``subAgentBlock`` on this tab's message tree and
-  // fire ``interruptSubAgent`` for each.  Each sub-agent registers
-  // its cooperative-abort flag in ``subagent_abort_registry`` keyed
-  // by ``subagent_id`` (agent_tool.py:1192), so per-id POST hits the
-  // right registry.  Idempotent (an already-terminal sub-agent
-  // yields ``aborted=false`` and the store's optimistic-rollback
-  // pattern reverts the visible status).
-  const runningSubagentIds: string[] = [];
+  // A conversation tab: one press stops everything of this conversation.
+  // Flip the sub-agent blocks and the page's own stream at once; the backend
+  // call then ends every other run and the background processes.
   for (const msg of tab.messages) {
-    const blocks = msg.subAgentBlocks;
-    if (blocks === undefined || blocks.length === 0) continue;
-    for (const b of blocks) {
+    for (const b of msg.subAgentBlocks ?? []) {
       if (b.status !== "running" && b.status !== "aborting") continue;
       const sid = b.subagent_id;
-      if (typeof sid !== "string" || sid === "") continue;
-      runningSubagentIds.push(sid);
+      if (typeof sid === "string" && sid !== "") {
+        void store.interruptSubAgent(sid);
+      }
     }
   }
-  for (const sid of runningSubagentIds) {
-    void store.interruptSubAgent(sid);
-  }
-
-  // Background processes are only ever terminated after the user confirms.
-  void stopBackgroundProcesses(id, t);
+  if (inFlight) transport.cancel();
+  void stopConversationWork(id, inFlight, t);
 }
 
 // Composer instance handle — used to recall a pending queue item back into the
