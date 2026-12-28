@@ -655,6 +655,15 @@ def _session_workspace_from_conv(conv: Any) -> str | None:
     return None
 
 
+def _builder_workspace_root(builder: Any) -> str:
+    """The global workspace root a system-prompt builder is configured with."""
+    current = getattr(builder, "current_workspace_root", None)
+    value = current() if callable(current) else getattr(
+        builder, "model_build_workspace_root", None
+    )
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _extract_model_workdir_from_text(
     text: str,
     workspace_root: str | None = None,
@@ -7176,7 +7185,9 @@ class StreamChatUseCase:
         if port is None:
             return
         try:
-            root = _session_workspace_from_conv(conv) or None
+            root = self._effective_workspace_root_str(
+                _session_workspace_from_conv(conv)
+            )
             workdir = _extract_model_workdir_from_text(joined, root)
             if not workdir:
                 # No model workspace path in this turn's summary — leave any
@@ -9950,10 +9961,10 @@ class StreamChatUseCase:
         """
         if isinstance(session_root, str) and session_root.strip():
             return session_root.strip()
-        builder_default = getattr(
-            self._system_prompt_builder, "model_build_workspace_root", None
+        return (
+            _builder_workspace_root(self._system_prompt_builder)
+            or _DEFAULT_WORKSPACE_ROOT
         )
-        return (builder_default or "").strip() or _DEFAULT_WORKSPACE_ROOT
 
     def _apply_system_prompt(
         self,
@@ -10146,10 +10157,7 @@ class StreamChatUseCase:
         if isinstance(session_ws, str) and session_ws.strip():
             workspace_root: str = session_ws.strip()
         else:
-            _builder_ws = getattr(
-                self._system_prompt_builder, "model_build_workspace_root", None
-            )
-            workspace_root = _builder_ws if isinstance(_builder_ws, str) else ""
+            workspace_root = _builder_workspace_root(self._system_prompt_builder)
         workspace_directive = _build_local_workspace_directive(workspace_root)
 
         parts: list[str] = [_LOCAL_AGENT_MAIN_MARKER, _LOCAL_IDENTITY, workspace_directive]

@@ -369,6 +369,26 @@ def _write_forge_config_file(container: Container, doc: dict[str, Any]) -> None:
     )
 
 
+def mirror_workspace_setting(container: Container, doc: dict[str, Any]) -> None:
+    """Copy the ``workspace`` section of the saved settings into the file.
+
+    The WebUI saves settings in the database, while the backend resolves the
+    workspace root synchronously from ``forge_config.json``
+    (:func:`apps.api._workspace_resolver.resolve_workspace_root`). Only the
+    ``workspace`` key is copied; every other key in the file is left alone.
+    """
+    workspace = doc.get("workspace")
+    if not isinstance(workspace, dict):
+        return
+    current = _read_forge_config_file(container)
+    if current.get("workspace") == workspace:
+        return
+    if not current and _forge_config_file_path(container).is_file():
+        return  # unreadable file: do not replace it with a partial one
+    current["workspace"] = workspace
+    _write_forge_config_file(container, current)
+
+
 def _validate_chat_hooks(
     hooks: list[ChatHookEntry],
 ) -> list[dict[str, Any]]:
@@ -449,6 +469,8 @@ def build_router(*, container: Container) -> APIRouter:
             FORGE_CONFIG_KEY,
             updates=req.config,
         )
+        if "workspace" in req.config:
+            mirror_workspace_setting(container, merged)
         return ForgeConfigSaveResponse(status="saved", config=merged)
 
     # ---------------------- /api/preferences ------------------------------

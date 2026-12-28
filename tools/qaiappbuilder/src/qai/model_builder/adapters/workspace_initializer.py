@@ -17,6 +17,7 @@ the missing pieces; it never overwrites a populated ``plan.md``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,7 +61,11 @@ class FileSystemWorkspaceInitializer:
     legacy script; tests pass a ``tmp_path``.
     """
 
-    wos_ai_root: Path = Path("C:/WoS_AI")
+    wos_ai_root: Path | Callable[[], Path] = Path("C:/WoS_AI")
+
+    def _root(self) -> Path:
+        root = self.wos_ai_root
+        return root() if callable(root) else root
 
     async def init(
         self,
@@ -72,9 +77,9 @@ class FileSystemWorkspaceInitializer:
         # Path-traversal guard same as the workspace reader.
         try:
             resolved = workdir.resolve(strict=False)
-            wos_root_resolved = self.wos_ai_root.resolve(strict=False)
+            wos_root_resolved = self._root().resolve(strict=False)
         except OSError:
-            resolved, wos_root_resolved = workdir, self.wos_ai_root
+            resolved, wos_root_resolved = workdir, self._root()
         try:
             resolved.relative_to(wos_root_resolved)
         except ValueError as exc:

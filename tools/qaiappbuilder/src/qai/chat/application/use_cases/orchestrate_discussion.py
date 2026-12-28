@@ -5380,8 +5380,15 @@ class OrchestrateDiscussionUseCase:
         # when unset there is no workspace to read, so nothing is injected.
         # Cloud-only + best-effort (a bad/missing dir degrades to no block,
         # never blocks the turn).
+        current = getattr(self._system_prompt_builder, "current_workspace_root", None)
         ws_root = str(
-            getattr(self._system_prompt_builder, "model_build_workspace_root", "")
+            (
+                current()
+                if callable(current)
+                else getattr(
+                    self._system_prompt_builder, "model_build_workspace_root", ""
+                )
+            )
             or ""
         ).strip()
         if ws_root:

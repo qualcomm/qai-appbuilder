@@ -1278,7 +1278,7 @@ def build_app_builder_services(container: "Container") -> AppBuilderServices:
 
         app_project_packager = FileSystemAppProjectPackager(
             repo_root=_repo_root_for_apps,
-            workspace_root=Path(resolve_workspace_root(container)),
+            workspace_root=lambda: Path(resolve_workspace_root(container)),
             # Mirror the repository's dual-root scan: user-generated apps
             # live under data/app_builder/, while the built-in demos ship
             # under samples/app_builder/. Passing only the data root here
