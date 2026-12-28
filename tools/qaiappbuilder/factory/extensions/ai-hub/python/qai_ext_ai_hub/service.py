@@ -23,6 +23,8 @@ from .tasks import FINISHED, TaskStore, read_json, write_json
 
 COMPILE_SUFFIXES = (".onnx", ".pt", ".pt2", ".onnx.zip")
 PROFILE_SUFFIXES = (".onnx", ".onnx.zip", ".tflite", ".dlc", ".bin")
+# a single calibration data file, picked for a local conversion
+DATASET_SUFFIXES = (".txt", ".zip", ".npz", ".npy", ".json", ".jsonl")
 TARGET_RUNTIMES = ("qnn_dlc", "qnn_context_binary", "tflite", "onnx", "precompiled_qnn_onnx")
 
 

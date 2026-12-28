@@ -20,7 +20,7 @@ from .errors import HubError
 from .file_dialog import pick_file, pick_folder
 from .modelhub.catalog import detect_chipset
 from .modelhub.routes import add_routes as add_hub_routes
-from .service import COMPILE_SUFFIXES, PROFILE_SUFFIXES, Service
+from .service import COMPILE_SUFFIXES, DATASET_SUFFIXES, PROFILE_SUFFIXES, Service
 from .sites import SITES
 
 
@@ -102,7 +102,8 @@ def build_router(service: Service) -> APIRouter:
 
     @router.post("/pick-file")
     def pick(body: PickRequest) -> Any:
-        suffixes = COMPILE_SUFFIXES if body.kind == "compile" else PROFILE_SUFFIXES
+        kinds = {"compile": COMPILE_SUFFIXES, "dataset": DATASET_SUFFIXES}
+        suffixes = kinds.get(body.kind, PROFILE_SUFFIXES)
         folder = service.settings.download_dir()
         return _reply(
             lambda: {"path": pick_file(suffixes, str(folder) if folder.is_dir() else "")}

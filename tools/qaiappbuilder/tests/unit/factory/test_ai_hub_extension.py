@@ -556,10 +556,14 @@ def test_pick_file_route_offers_the_suffixes_of_the_job(svc, monkeypatch):
     app = FastAPI()
     app.include_router(build_router(svc), prefix="/api/ext/ai-hub")
     web = TestClient(app)
-    for kind in ("compile", "profile"):
+    for kind in ("compile", "profile", "dataset"):
         reply = web.post("/api/ext/ai-hub/pick-file", json={"kind": kind})
         assert reply.json() == {"path": "C:/a.onnx"}
-    assert asked == [service_module.COMPILE_SUFFIXES, service_module.PROFILE_SUFFIXES]
+    assert asked == [
+        service_module.COMPILE_SUFFIXES,
+        service_module.PROFILE_SUFFIXES,
+        service_module.DATASET_SUFFIXES,
+    ]
     assert file_dialog.file_filter((".onnx", ".pt")).split("\0")[1] == "*.onnx;*.pt"
 
 
