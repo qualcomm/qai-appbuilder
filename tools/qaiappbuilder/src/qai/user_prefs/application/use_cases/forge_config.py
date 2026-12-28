@@ -63,7 +63,6 @@ _OC_CONFIG_KEY = "ai_coding.oc.config"
 #: Fixed back to False so the three sources of truth agree again.
 _TOOLBAR_DEFAULT_ENABLED = {
     "model_builder": True,
-    "model_hub": True,
     "app_builder": True,
     "code": True,
     "translate": False,

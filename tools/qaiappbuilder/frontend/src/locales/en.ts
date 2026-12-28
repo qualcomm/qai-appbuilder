@@ -49,7 +49,6 @@ import layout from "./en/layout";
 import mcpServers from "./en/mcpServers";
 import modeIntro from "./en/modeIntro";
 import modelBuilder from "./en/modelBuilder";
-import modelHubFrame from "./en/modelHubFrame";
 import models from "./en/models";
 import nav from "./en/nav";
 import openCode from "./en/openCode";
@@ -117,7 +116,6 @@ const en = {
   mcpServers,
   modeIntro,
   modelBuilder,
-  modelHubFrame,
   models,
   nav,
   openCode,

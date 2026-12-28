@@ -63,7 +63,6 @@ __all__ = [
 _FEATURE_SKILL_NAMES: frozenset[str] = frozenset(
     {
         "model-builder",
-        "model-hub",
         "ppt-gen",
         "code-assist",
         "translate",

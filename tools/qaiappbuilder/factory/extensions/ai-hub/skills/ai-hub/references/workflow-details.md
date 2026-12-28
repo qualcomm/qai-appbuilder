@@ -1,78 +1,10 @@
-# Model Hub — Workflow Details (Reference)
+# Prebuilt packages — run and export (reference)
 
 > Loaded on-demand by `SKILL.md`. Code blocks preserved verbatim.
 
 ---
 
-## Step 1 — Look Up the Model (detail)
-
-### Method A — Parse AI Hub HTML (preferred, no login needed)
-
-Page `https://aihub.qualcomm.com/models/<model_id>` embeds download links in Next.js data. Use `urllib` + regex (webfetch can't extract):
-```python
-import urllib.request, ssl, re
-
-ctx = ssl.create_default_context()
-ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # still verified, see Issue 19
-
-req = urllib.request.Request(
-    'https://aihub.qualcomm.com/models/<model_id>',
-    headers={'User-Agent': 'Mozilla/5.0'}
-)
-html = urllib.request.urlopen(req, context=ctx, timeout=15).read().decode('utf-8', errors='ignore')
-
-# Extract all S3 zip download links
-s3_links = re.findall(r'https://qaihub-public-assets\.s3[^\s<>"]+\.zip', html)
-seen = set()
-for u in s3_links:
-    u = u.rstrip('\\').rstrip('"').rstrip("'")
-    if u not in seen:
-        seen.add(u)
-        print(u)
-```
-
-Example: `https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/inception_v3/releases/v0.57.3/inception_v3-qnn_dlc-float.zip`
-```
-
-### Method B — webfetch HuggingFace (fallback)
-
-Fetch `https://aihub.qualcomm.com/models/<model_id>` and `https://huggingface.co/qualcomm/<ModelName>`. HuggingFace has download links, `metadata.json` I/O shapes, performance tables.
-
-> ⚠️ Do NOT use `qai_hub.get_models(name=...)` — raises `unexpected keyword argument`. Use Method A or HuggingFace. Models with `NOTES.md` (Step 0.5) have a fixed S3 link — skip this step.
-
-### Fallback: Construct S3 URL from GitHub
-
-1. Get `model_id` from `https://github.com/qualcomm/ai-hub-models/tree/main/src/qai_hub_models/models/` (dir name = model_id).
-2. Read `release-assets.yaml` from `https://raw.githubusercontent.com/qualcomm/ai-hub-models/main/src/qai_hub_models/models/<model_id>/release-assets.yaml` (⚠️ `s3_key` with `pre_release_assets/` → private).
-3. Probe versioned S3 URL (use GET not HEAD — S3 returns 403 for HEAD):
-
-
-```python
-import urllib.request, ssl
-ctx = ssl.create_default_context()
-ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # still verified, see Issue 19
-
-candidates = [
-    "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/<model_id>/releases/v0.56.0/<model_id>-qnn_dlc-float.zip",
-    "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/<model_id>/releases/v0.56.0/<model_id>-qnn_dlc-w8a8.zip",
-    "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/<model_id>/releases/v0.55.0/<model_id>-qnn_dlc-w8a8.zip",
-]
-for u in candidates:
-    try:
-        r = urllib.request.urlopen(urllib.request.Request(u), context=ctx, timeout=8)
-        print(f"OK {r.headers.get('Content-Length','?'):>12}  {u}")
-        r.close()
-    except urllib.error.HTTPError as e:
-        print(f"{e.code}  {u}")
-    except Exception as e:
-        print(f"ERR {e}  {u}")
-```
-
-> 403/timeout normal — try next. `float`/`w8a8` availability varies. Some models use chipset suffix; check `release-assets.yaml`.
-
----
-
-## Step 5 — Run Inference (detail)
+## Run inference
 
 | Model type | Template |
 |------------|----------|
@@ -188,23 +120,23 @@ del enc, dec
 
 ---
 
-## Phase 7 — Export app_pack + Promote to App Builder (optional)
+## Export for App Builder
 
-**Prerequisites:** Step 6.5 done; user wants model in App Builder or `app_pack/` pre-generated.
+**Prerequisites:** the package is normalized (`scripts/aihub_to_manifest.py`); user wants model in App Builder or `app_pack/` pre-generated.
 
-### Step 7.2 — Run shared exporter
+### Run shared exporter
 
 ```powershell
 & "<python_x64_venv>\Scripts\python.exe" `
   "${APP_ROOT}\factory\chat_features\model-builder\scripts\qai_pack_export.py" `
   --workdir "C:\WoS_AI\<model>" `
   --model-name <model> `
-  --precision <same precision as 7.1>
+  --precision <same precision as for normalizing>
 ```
 
 Creates `C:\WoS_AI\<model>\app_pack\` with `manifest.json`/`runner.py`/`requirements.txt`/`weights/`/`assets/`/`examples/`/`provenance/`/`_candidate.json` (`ready: true` when checks pass).
 
-### Step 7.3 — Validate + import
+### Validate + import
 
 ```powershell
 & "<python_x64_venv>\Scripts\python.exe" `

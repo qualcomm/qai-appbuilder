@@ -72,7 +72,6 @@ import CloudModelApiKeyOnboarding from "@/components/chat/CloudModelApiKeyOnboar
 import AppBuilderEmptyState from "@/components/chat/AppBuilderEmptyState.vue";
 import CodeEmptyState from "@/components/chat/CodeEmptyState.vue";
 import ModelBuilderEmptyState from "@/components/chat/ModelBuilderEmptyState.vue";
-import ModelHubEmptyState from "@/components/chat/ModelHubEmptyState.vue";
 // ModeIntroCard has been relocated to `ChatView.vue` (sticky above the
 // composer) so it stays visible in conversations with pre-existing history.
 // See `ChatView.vue::introMode` for the new mount.
@@ -570,9 +569,6 @@ const isAppBuilderMode = computed(
 const isCodeMode = computed(() => activeTab.value?.activeMode === "code");
 const isModelBuildMode = computed(
   () => activeTab.value?.activeMode === "model-build",
-);
-const isModelHubMode = computed(
-  () => activeTab.value?.activeMode === "model-hub",
 );
 
 // Mode-intro card (Plan §7 decision 5 — C+D combo): when the current tab has
@@ -2088,10 +2084,6 @@ onBeforeUnmount(() => {
       <CodeEmptyState v-else-if="isCodeMode" />
       <ModelBuilderEmptyState
         v-else-if="isModelBuildMode"
-        @fill-prompt="emit('fill-prompt', $event)"
-      />
-      <ModelHubEmptyState
-        v-else-if="isModelHubMode"
         @fill-prompt="emit('fill-prompt', $event)"
       />
       <template v-else>

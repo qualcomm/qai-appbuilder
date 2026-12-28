@@ -78,20 +78,6 @@ export const DEFAULT_TOOLBAR_MODULES: ToolbarModulesMap = {
     i18n: "index.modelBuilder",
     icon: "cube",
   },
-  // Model Hub — first-class mode (upgraded from the `aihub-model-run` skill):
-  // download pre-compiled models from Qualcomm AI Hub and export them to App
-  // Builder. Peer of model_builder / app_builder. `tool_mode` is the hyphenated
-  // "model-hub" (backend system_prompt_builder already ships the display name /
-  // feature prompt). Order 20 — the intended user journey is App Builder (10) →
-  // Model Hub (20) → Model Builder (30): get a ready-made model first, build a
-  // model only if you must convert your own.
-  model_hub: {
-    enabled: true,
-    order: 20,
-    mode: "model-hub",
-    i18n: "index.modelHub",
-    icon: "model_hub",
-  },
   app_builder: {
     enabled: true,
     order: 10,
@@ -150,7 +136,6 @@ let _loadPromise: Promise<void> | null = null;
  * journey — get a ready-made model first, build your own only if needed:
  *
  *     app_builder    20 → 10
- *     model_hub      15 → 20
  *     model_builder  10 → 30
  *     code           50 → 60
  *     translate      60 → 70
@@ -160,7 +145,7 @@ let _loadPromise: Promise<void> | null = null;
  * on any toggle change, so upgrading users whose `forge_config.json` was
  * populated by the PREVIOUS defaults still carry the old orders. We treat
  * "the exact previous-default value" as an implicit default (a user almost
- * never deliberately types 15 for model_hub or 50 for code — those numeric
+ * never deliberately types 50 for code — those numeric
  * constants only ever existed as defaults) and rewrite to the new order at
  * read time. Genuinely customised values (e.g. 33, 99) are preserved. This
  * makes a fresh install (Setup.bat → Start.bat) and any upgraded install
@@ -170,12 +155,14 @@ let _loadPromise: Promise<void> | null = null;
  */
 const LEGACY_ORDER_MIGRATION: Record<string, { from: number; to: number }> = {
   app_builder: { from: 20, to: 10 },
-  model_hub: { from: 15, to: 20 },
   model_builder: { from: 10, to: 30 },
   code: { from: 50, to: 60 },
   translate: { from: 60, to: 70 },
   ppt: { from: 70, to: 80 },
 };
+
+/** Removed modes that a saved ``forge_config.json`` may still list. */
+const RETIRED_TOOLBAR_MODULES: ReadonlySet<string> = new Set(["model_hub"]);
 
 function migrateLegacyOrder(key: string, order: number): number {
   const rule = LEGACY_ORDER_MIGRATION[key];
@@ -201,6 +188,7 @@ function readToolbarModules(cfg: ForgeConfig | null | undefined): ToolbarModules
   // appear automatically (V2 follows V1's "additive defaults" pattern).
   const merged: ToolbarModulesMap = { ...DEFAULT_TOOLBAR_MODULES };
   for (const [key, raw] of Object.entries(tm as Record<string, unknown>)) {
+    if (RETIRED_TOOLBAR_MODULES.has(key)) continue;
     if (raw === null || typeof raw !== "object") continue;
     const r = raw as Record<string, unknown>;
     const fallback = DEFAULT_TOOLBAR_MODULES[key];

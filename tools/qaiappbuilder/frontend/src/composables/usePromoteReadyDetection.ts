@@ -10,7 +10,7 @@
  * Design (Sprint 2 rewrite — backend-detected, pull-from-DB)
  * ==========================================================
  *
- * Problem: after Model Builder / Model Hub finishes converting or downloading a
+ * Problem: after Model Builder or a packed AI Hub download finishes converting or downloading a
  * model the resulting `.bin`/`.dlc` variants live on disk in `<workdir>/output/`,
  * but the chat UI has no idea. Users had to know to open the Promote popover
  * from the mode-frame toolbar, which is deep and easy to miss.
@@ -40,7 +40,7 @@
  * `store.activeTab.detectedModel` — no `scanBins`, no scan cache, no candidate
  * sweep, no out-of-order token (the backend owns detection; the store's
  * `_refreshDetectedModel` guards conversation identity). All three instances
- * (ChatView / ModeFrameModelBuilder / ModeFrameModelHub) read the SAME tab
+ * (ChatView / ModeFrameModelBuilder) read the SAME tab
  * field, so notice + card + ready-dot always agree by construction.
  *
  * De-duplication
@@ -122,15 +122,15 @@ export function usePromoteReadyDetection(): UsePromoteReadyDetection {
   const dismissBump = ref<number>(0);
 
   // ── Eligibility gate ───────────────────────────────────────────────────────
-  // The CTA only makes sense in modes where Promote is a natural next step.
-  // Anywhere else (plain chat, translate, ppt, code, etc.) it
-  // would be an unrelated interruption.
+  // The CTA only makes sense where Promote is a natural next step: the Builder
+  // modes, and the default chat (which downloads and packs AI Hub models).
+  // In translate, ppt, code, etc. it would be an unrelated interruption.
   const activeMode = computed<string>(() => store.activeTab?.activeMode ?? "");
   const modeAllowsCta = computed<boolean>(
     () =>
+      activeMode.value === "" ||
       activeMode.value === "model-build" ||
-      activeMode.value === "app-builder" ||
-      activeMode.value === "model-hub",
+      activeMode.value === "app-builder",
   );
 
   // ── Detection projection (backend-owned, read from the active tab) ──────────
@@ -186,7 +186,7 @@ export function usePromoteReadyDetection(): UsePromoteReadyDetection {
     // Exposed as read-only `Ref`-compatible computeds (the interface types them
     // as `Ref<...>`; a `ComputedRef` is assignable — consumers only read
     // `.value`). Keeps the public surface identical to the previous version so
-    // the three call sites (ChatView / ModeFrameModelBuilder / ModeFrameModelHub)
+    // the three call sites (ChatView / ModeFrameModelBuilder)
     // and `PromoteReadyNotice` need no change.
     detectedWorkdir,
     detectedVariants,

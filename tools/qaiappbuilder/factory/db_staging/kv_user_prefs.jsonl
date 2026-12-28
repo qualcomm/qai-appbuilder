@@ -6,11 +6,6 @@
 {"key": "ui.toolbar_modules.model_builder.mode", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"model-build\""}
 {"key": "ui.toolbar_modules.model_builder.i18n", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"index.modelBuilder\""}
 {"key": "ui.toolbar_modules.model_builder.icon", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"cube\""}
-{"key": "ui.toolbar_modules.model_hub.enabled", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "true"}
-{"key": "ui.toolbar_modules.model_hub.order", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "20"}
-{"key": "ui.toolbar_modules.model_hub.mode", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"model-hub\""}
-{"key": "ui.toolbar_modules.model_hub.i18n", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"index.modelHub\""}
-{"key": "ui.toolbar_modules.model_hub.icon", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"model_hub\""}
 {"key": "ui.toolbar_modules.app_builder.enabled", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "true"}
 {"key": "ui.toolbar_modules.app_builder.order", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "10"}
 {"key": "ui.toolbar_modules.app_builder.mode", "updated_at": "2026-08-01T13:00:25+00:00", "value_json": "\"app-builder\""}

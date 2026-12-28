@@ -54,7 +54,7 @@ from tests.e2e.conftest import Backend
 pytestmark = pytest.mark.e2e
 
 SEC = "/api/security"
-BUILTIN_FEATURES = {"app-builder", "model-builder", "code-assist", "model-hub", "ppt-gen"}
+BUILTIN_FEATURES = {"app-builder", "model-builder", "code-assist", "ppt-gen"}
 BUILTIN_SKILLS = {"browser-automation", "computer-automation", "read-arxiv-paper", "weather"}
 
 

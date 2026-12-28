@@ -1,6 +1,6 @@
 ---
 name: ai-hub
-description: Search and download the public prebuilt model packages of Qualcomm AI Hub (no account needed), compile or profile (benchmark) a model on AI Hub cloud devices, list devices and account models, and download compile results. Use for requests such as "find a super resolution model for this PC", "compile this ONNX for Snapdragon X Elite", "下载 AI Hub 上的现成模型", "在 AI Hub 上编译/测速模型".
+description: Qualcomm AI Hub models. Search and download the public prebuilt packages (.bin / .dlc / ONNX, no account needed), run them on this computer's NPU, pack them for App Builder; compile or profile (benchmark) a model on AI Hub cloud devices, list devices and account models. Not for converting your own ONNX/PyTorch model locally - that is model-builder. Use for requests such as "download ResNet50 from AI Hub and run it", "find a super resolution model for this PC", "compile this ONNX for Snapdragon X Elite", "下载 AI Hub 上的现成模型", "把这个预编译模型导入 App Builder", "在 AI Hub 上编译/测速模型".
 ---
 
 # Model Center
@@ -28,9 +28,61 @@ web pages or build download addresses yourself.
    identical call ends your turn), then give the user the task id and stop.
 
 A package is kept in `<download folder>/<model>/hub/v<release>/<package>/`;
-downloading it again reuses it. Downloading does not run the model. To run it on
-this computer, use `qai_appbuilder` as the `model-hub` skill describes, with the
-files there.
+downloading it again reuses it.
+
+## Run a downloaded package on this computer
+
+Downloading does not run the model. Only do this when the user asks to run it.
+
+1. **Model notes first.** List `${SKILL_DIR}/models/` (the folder name may differ
+   from the model id, e.g. `inception_v3`). If `models/<name>/NOTES.md` exists,
+   read it: it has the I/O, the pitfalls and often a ready script. Its download
+   links are superseded by `modelhub_download`. If there are none and you learn
+   something worth keeping, add it at the end of the task.
+2. **Read the package's `metadata.json`**: tensor names, shapes, dtypes,
+   quantization scale / zero point, layout, `value_range`.
+3. **Run with `qai_appbuilder` (`QNNContext`)**, which loads `.bin` and `.dlc`.
+   `onnxruntime` is only for a CPU comparison. Script templates are in
+   `${APP_ROOT}/factory/chat_features/model-builder/scripts/inference/`
+   (`infer_classify.py`, `infer_detect.py`, `infer_segment.py`, `infer_sr.py`,
+   `infer_generic.py`); commands, preprocessing and HTP performance mode are in
+   `${SKILL_DIR}/references/workflow-details.md`.
+4. Python: `python_arm64_venv` on ARM64 hosts, `python_runtime_venv` on x64 hosts,
+   both from `${APP_ROOT}/data/config/qairt_env.json`. On an x64 host read
+   `${APP_ROOT}/factory/chat_features/_shared/x64-host-notes.md` first; routing:
+   `${APP_ROOT}/factory/chat_features/_shared/qnn-inference-routing.md`.
+5. HTP warnings on first load (`setPowerConfig error 0x32c9`,
+   `Failed to create context with file mapping`, ...) are not fatal.
+   When something else goes wrong, look it up in
+   `${SKILL_DIR}/references/known-issues.md`.
+
+Never search `C:\\` or the whole model workspace recursively; it hangs for more
+than 30 minutes. The download task already gives the folder and files.
+
+## Pack for App Builder
+
+App Builder only finds weights in `<workspace>/<model>/output/`, so normalize the
+package first. Do this after a successful run, or when the user asks to import it.
+
+```powershell
+& "<python>\Scripts\python.exe" "${SKILL_DIR}\scripts\aihub_to_manifest.py" `
+  --workdir "<workspace>\<model>" --model-name <model> `
+  --precision <w8a8|float|w8a16|...> `
+  --output-type <classification|detection|super_resolution|segmentation|text|audio|raw> `
+  --metadata "<package folder>\metadata.json"
+```
+
+`--workdir` is the model's top folder, not the package folder, and `--model-name`
+equals its name. Then, if the user wants it in App Builder, export and validate
+`app_pack` (`references/workflow-details.md`, "Export for App Builder") and end
+your answer with the model folder: the user imports it in App Builder.
+Models made of several files (speech recognition, TTS) need their own runner;
+see the model notes.
+
+## Sub-agents
+
+A sub-agent knows nothing about this skill. Use
+`${SKILL_DIR}/references/dispatch-template.md`.
 
 ## Cloud compile and profile
 

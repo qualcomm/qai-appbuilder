@@ -9,7 +9,7 @@
 agent what to do next. This module turns a failed search into evidence —
 which directories were walked, which files were seen, why each was
 rejected, and the concrete next step — so an LLM agent driving the
-``model-builder`` / ``model-hub`` SKILL can diagnose and self-correct
+``model-builder`` / ``ai-hub`` SKILL can diagnose and self-correct
 instead of stalling.
 
 The report is deliberately built from a *fresh, unfiltered* walk: it lists

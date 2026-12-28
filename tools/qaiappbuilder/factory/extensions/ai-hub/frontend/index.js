@@ -23,7 +23,7 @@ const SUFFIXES = {
 };
 // source models the model-builder skill converts on this computer
 const CONVERTIBLE = [".onnx", ".pt", ".pt2"];
-// prebuilt NPU models the model-hub skill packs for App Builder as they are
+// prebuilt NPU models the ai-hub skill packs for App Builder as they are
 const PACKABLE = [".dlc", ".bin"];
 const PRECISIONS = ["fp32", "fp16", "w8a16", "w8a8", "w8a8b8", "w4a16", "w4a8"];
 // a context binary only runs on the HTP version it was built for
@@ -49,7 +49,7 @@ const EN = {
   noVersions: "The version list could not be read. Choose Refresh to try again.", hubBack: "Back to models",
   thisChip: "This computer", allChips: "All chips", noPackages: "No package for this chip. Choose All chips to see the others.",
   anyChip: "Any", colFormat: "Format", colPrecision: "Precision", downloaded: "Downloaded", cloudCompile: "Cloud compile", cloudProfile: "Cloud profile",
-  localConvert: "Convert on this computer", importApp: "Import into App Builder", importHint: "The chat packs this downloaded model for App Builder, then you import the folder it reports. Models made of several files (speech models, for example) may need extra steps.", askImport: "Use the model-hub skill to pack this downloaded AI Hub model for App Builder: do not download it again; normalize it (Step 6.5), export and validate app_pack, and end with the model folder so that I can import it", precision: "Quantization precision", dataset: "Calibration data", pickFolder: "Folder...", pickDataset: "File...", publish: "Publish to App Builder", target: "Target device", thisComputer: "This computer", dlcOnly: "Not set: DLC only", askLocal: "Target device: this computer, HTP", askHtp: "Target HTP version, for --htp_version of the context binary", askDlc: "No target device: produce the DLC only, no context binary (.bin).", fillChat: "Put in chat", convertHint: "The request is put in the chat box for Model Builder; nothing runs until you send it.", datasetHint: "Real and varied samples. Left empty, you are asked for them in the chat.", askConvert: "Use the model-builder skill to convert the model", askPrecision: "Precision", askDataset: "Use this calibration data", askPublish: "After the conversion, import the model into App Builder.", askNoPublish: "Only convert; do not import it into App Builder.",
+  localConvert: "Convert on this computer", importApp: "Import into App Builder", importHint: "The chat packs this downloaded model for App Builder, then you import the folder it reports. Models made of several files (speech models, for example) may need extra steps.", askImport: "Use the ai-hub skill to pack this downloaded AI Hub model for App Builder: do not download it again; normalize it, export and validate app_pack, and end with the model folder so that I can import it", precision: "Quantization precision", dataset: "Calibration data", pickFolder: "Folder...", pickDataset: "File...", publish: "Publish to App Builder", target: "Target device", thisComputer: "This computer", dlcOnly: "Not set: DLC only", askLocal: "Target device: this computer, HTP", askHtp: "Target HTP version, for --htp_version of the context binary", askDlc: "No target device: produce the DLC only, no context binary (.bin).", fillChat: "Put in chat", convertHint: "The request is put in the chat box for Model Builder; nothing runs until you send it.", datasetHint: "Real and varied samples. Left empty, you are asked for them in the chat.", askConvert: "Use the model-builder skill to convert the model", askPrecision: "Precision", askDataset: "Use this calibration data", askPublish: "After the conversion, import the model into App Builder.", askNoPublish: "Only convert; do not import it into App Builder.",
   searchDownloads: "Search model, format or state", noDownloads: "No downloads yet.", cancel: "Cancel", s_unpacking: "Unpacking",
   confirmClearDownloads: "Delete all finished download records? Downloaded files are kept.",
   mode: "Model Center", site: "Site", china: "China", global: "Global",
@@ -58,7 +58,7 @@ const EN = {
   settings: "Settings", devices: "Devices", colSystem: "System", colChip: "Chipset", searchDevices: "Search name, system, HTP or chipset", noDevices: "No matching devices.", keyChina: "China site (aihub.qualcomm.cn)", keyGlobal: "Global site (aihub.qualcomm.com)",
   keySaved: "Saved. Enter a new key to replace it.", checking: "Checking the saved key...",
   delKey: "Delete key", confirmDelKey: "Delete the saved API key of this site?", keyUnset: "Not set", save: "Save", apiKeys: "API keys", downloadDir: "Download folder", savedOk: "Saved",
-  dirHint: "Used by both Model Hub and AI Hub. Chat can only upload model files from this folder. Empty uses the models folder in the model workspace.",
+  dirHint: "Used by both Model Hub and AI Hub. Chat can only upload model files from this folder. Empty uses the model workspace.",
   dirInvalid: "Enter a full path, such as C:/WoS_AI",
   keyOk: "Key verified", keyHint: "Copy the key from your AI Hub account page.", getKey: "Open account page",
   search: "Search model ID, name or device", allTypes: "All types", intermediate: "Show intermediate files",
@@ -85,7 +85,7 @@ const ZH_CN = {
   noVersions: "版本列表读取失败,请点“刷新”重试。", hubBack: "返回模型列表",
   thisChip: "本机芯片", allChips: "全部芯片", noPackages: "没有适合该芯片的包。选择“全部芯片”查看其他包。",
   anyChip: "通用", colFormat: "格式", colPrecision: "精度", downloaded: "已下载", cloudCompile: "云端编译", cloudProfile: "云端测速",
-  localConvert: "本地转换", importApp: "导入 App Builder", importHint: "由对话把这个已下载的模型打包给 App Builder,完成后导入它给出的目录。由多个文件组成的模型(例如语音模型)可能需要额外步骤。", askImport: "用 model-hub 技能把这个已下载的 AI Hub 模型打包给 App Builder:不要重新下载,做格式归一化(Step 6.5),导出并校验 app_pack,最后给出模型目录,方便我导入", precision: "量化精度", dataset: "校准数据集", pickFolder: "选文件夹...", pickDataset: "选文件...", publish: "发布到 App Builder", target: "目标设备", thisComputer: "本机", dlcOnly: "不指定:只生成 DLC", askLocal: "目标设备是本机,HTP 版本", askHtp: "目标 HTP 版本(生成 context binary 时用作 --htp_version)", askDlc: "不指定目标设备:只生成 DLC,不生成 context binary(.bin)。", fillChat: "填入对话框", convertHint: "请求会填到对话框里交给 Model Builder,您发送后才开始执行。", datasetHint: "请使用真实、多样的样本。留空时会在对话中向您询问。", askConvert: "请使用 model-builder 技能转换模型", askPrecision: "精度", askDataset: "使用这些数据做校准", askPublish: "转换完成后导入 App Builder。", askNoPublish: "只做转换,不要导入 App Builder。",
+  localConvert: "本地转换", importApp: "导入 App Builder", importHint: "由对话把这个已下载的模型打包给 App Builder,完成后导入它给出的目录。由多个文件组成的模型(例如语音模型)可能需要额外步骤。", askImport: "用 ai-hub 技能把这个已下载的 AI Hub 模型打包给 App Builder:不要重新下载,做格式归一化,导出并校验 app_pack,最后给出模型目录,方便我导入", precision: "量化精度", dataset: "校准数据集", pickFolder: "选文件夹...", pickDataset: "选文件...", publish: "发布到 App Builder", target: "目标设备", thisComputer: "本机", dlcOnly: "不指定:只生成 DLC", askLocal: "目标设备是本机,HTP 版本", askHtp: "目标 HTP 版本(生成 context binary 时用作 --htp_version)", askDlc: "不指定目标设备:只生成 DLC,不生成 context binary(.bin)。", fillChat: "填入对话框", convertHint: "请求会填到对话框里交给 Model Builder,您发送后才开始执行。", datasetHint: "请使用真实、多样的样本。留空时会在对话中向您询问。", askConvert: "请使用 model-builder 技能转换模型", askPrecision: "精度", askDataset: "使用这些数据做校准", askPublish: "转换完成后导入 App Builder。", askNoPublish: "只做转换,不要导入 App Builder。",
   searchDownloads: "搜索模型、格式或状态", noDownloads: "还没有下载记录。", cancel: "取消", s_unpacking: "解压中",
   confirmClearDownloads: "删除所有已结束的下载记录?已下载的文件会保留。",
   mode: "模型中心", site: "站点", china: "中国站", global: "全球站",
@@ -94,7 +94,7 @@ const ZH_CN = {
   settings: "设置", devices: "设备", colSystem: "系统", colChip: "芯片", searchDevices: "搜索名称、系统、HTP 或芯片", noDevices: "没有匹配的设备。", keyChina: "中国站(aihub.qualcomm.cn)", keyGlobal: "全球站(aihub.qualcomm.com)",
   keySaved: "已保存。输入新的 Key 可替换。", checking: "正在验证已保存的 Key...",
   delKey: "删除 Key", confirmDelKey: "删除该站点已保存的 API Key?", keyUnset: "未设置", save: "保存", apiKeys: "API Key", downloadDir: "下载目录", savedOk: "已保存",
-  dirHint: "Model Hub 和 AI Hub 下载的模型都保存在这里;聊天里也只能上传该目录下的模型文件。留空则使用工作区目录下的 models 文件夹。",
+  dirHint: "Model Hub 和 AI Hub 下载的模型都保存在这里;聊天里也只能上传该目录下的模型文件。留空则使用模型工作区目录。",
   dirInvalid: "请输入完整路径,例如 C:/WoS_AI",
   keyOk: "Key 验证通过", keyHint: "Key 在 AI Hub 账号页面复制。", getKey: "打开账号页面",
   search: "搜索 Model ID、模型名称或设备", allTypes: "全部类型", intermediate: "显示中间文件",
@@ -121,7 +121,7 @@ const ZH_TW = {
   noVersions: "版本清單讀取失敗,請按「重新整理」重試。", hubBack: "返回模型清單",
   thisChip: "本機晶片", allChips: "全部晶片", noPackages: "沒有適合該晶片的套件。選擇「全部晶片」查看其他套件。",
   anyChip: "通用", colFormat: "格式", colPrecision: "精度", downloaded: "已下載", cloudCompile: "雲端編譯", cloudProfile: "雲端測速",
-  localConvert: "本地轉換", importApp: "匯入 App Builder", importHint: "由對話把這個已下載的模型打包給 App Builder,完成後匯入它給出的資料夾。由多個檔案組成的模型(例如語音模型)可能需要額外步驟。", askImport: "用 model-hub 技能把這個已下載的 AI Hub 模型打包給 App Builder:不要重新下載,做格式正規化(Step 6.5),匯出並驗證 app_pack,最後給出模型資料夾,方便我匯入", precision: "量化精度", dataset: "校準資料集", pickFolder: "選資料夾...", pickDataset: "選檔案...", publish: "發佈到 App Builder", target: "目標裝置", thisComputer: "本機", dlcOnly: "不指定:只產生 DLC", askLocal: "目標裝置是本機,HTP 版本", askHtp: "目標 HTP 版本(產生 context binary 時用作 --htp_version)", askDlc: "不指定目標裝置:只產生 DLC,不產生 context binary(.bin)。", fillChat: "填入對話框", convertHint: "請求會填到對話框裡交給 Model Builder,您送出後才開始執行。", datasetHint: "請使用真實、多樣的樣本。留空時會在對話中向您詢問。", askConvert: "請使用 model-builder 技能轉換模型", askPrecision: "精度", askDataset: "使用這些資料做校準", askPublish: "轉換完成後匯入 App Builder。", askNoPublish: "只做轉換,不要匯入 App Builder。",
+  localConvert: "本地轉換", importApp: "匯入 App Builder", importHint: "由對話把這個已下載的模型打包給 App Builder,完成後匯入它給出的資料夾。由多個檔案組成的模型(例如語音模型)可能需要額外步驟。", askImport: "用 ai-hub 技能把這個已下載的 AI Hub 模型打包給 App Builder:不要重新下載,做格式正規化,匯出並驗證 app_pack,最後給出模型資料夾,方便我匯入", precision: "量化精度", dataset: "校準資料集", pickFolder: "選資料夾...", pickDataset: "選檔案...", publish: "發佈到 App Builder", target: "目標裝置", thisComputer: "本機", dlcOnly: "不指定:只產生 DLC", askLocal: "目標裝置是本機,HTP 版本", askHtp: "目標 HTP 版本(產生 context binary 時用作 --htp_version)", askDlc: "不指定目標裝置:只產生 DLC,不產生 context binary(.bin)。", fillChat: "填入對話框", convertHint: "請求會填到對話框裡交給 Model Builder,您送出後才開始執行。", datasetHint: "請使用真實、多樣的樣本。留空時會在對話中向您詢問。", askConvert: "請使用 model-builder 技能轉換模型", askPrecision: "精度", askDataset: "使用這些資料做校準", askPublish: "轉換完成後匯入 App Builder。", askNoPublish: "只做轉換,不要匯入 App Builder。",
   searchDownloads: "搜尋模型、格式或狀態", noDownloads: "尚無下載紀錄。", cancel: "取消", s_unpacking: "解壓中",
   confirmClearDownloads: "刪除所有已結束的下載紀錄?已下載的檔案會保留。",
   mode: "模型中心", site: "站點", china: "中國站", global: "全球站",
@@ -130,7 +130,7 @@ const ZH_TW = {
   settings: "設定", devices: "裝置", colSystem: "系統", colChip: "晶片", searchDevices: "搜尋名稱、系統、HTP 或晶片", noDevices: "沒有符合的裝置。", keyChina: "中國站(aihub.qualcomm.cn)", keyGlobal: "全球站(aihub.qualcomm.com)",
   keySaved: "已儲存。輸入新的 Key 可取代。", checking: "正在驗證已儲存的 Key...",
   delKey: "刪除 Key", confirmDelKey: "刪除該站點已儲存的 API Key?", keyUnset: "未設定", save: "儲存", apiKeys: "API Key", downloadDir: "下載目錄", savedOk: "已儲存",
-  dirHint: "Model Hub 和 AI Hub 下載的模型都儲存在這裡;聊天中也只能上傳該目錄下的模型檔案。留空則使用工作區目錄下的 models 資料夾。",
+  dirHint: "Model Hub 和 AI Hub 下載的模型都儲存在這裡;聊天中也只能上傳該目錄下的模型檔案。留空則使用模型工作區目錄。",
   dirInvalid: "請輸入完整路徑,例如 C:/WoS_AI",
   keyOk: "Key 驗證通過", keyHint: "Key 在 AI Hub 帳號頁面複製。", getKey: "開啟帳號頁面",
   search: "搜尋 Model ID、模型名稱或裝置", allTypes: "全部類型", intermediate: "顯示中間檔案",

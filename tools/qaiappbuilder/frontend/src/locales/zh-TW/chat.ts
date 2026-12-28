@@ -301,7 +301,7 @@ const chat = {
   welcomeChip4Label: "Zipformer · 從 AI Hub 下載並推理",
   welcomeChip4Prompt: "從 Qualcomm AI Hub 下載 Zipformer 語音辨識模型（端側預導出包），編寫推理程式碼並在本機 NPU 上跑一段語音辨識。請先偵測當前晶片型號以選擇正確的模型包，再閱讀 metadata.json 確認輸入/輸出形狀與量化參數，然後完成下載、解壓與推理。請一次自動跑完整個流程，無需中途確認。",
   welcomeChip5Label: "圖片分類 · 子 Agent 下載並推理",
-  welcomeChip5Prompt: "請安排一個子 Agent 從 Qualcomm AI Hub 下載一個圖片分類模型（如 Inception v3 或 MobileNet 的端側預導出包），由該子 Agent 編寫推理程式碼並在本機 NPU 上對一張測試圖片完成分類推理，輸出 Top-5 結果。子 Agent 需：(1) 先偵測晶片型號；(2) 透過先列出 factory/chat_features/model-hub/models/ 目錄確認精確資料夾名稱（目錄名可能與模型名不同，例如是 'inception_v3' 而非 'inceptionv3'），再讀取對應的 NOTES.md（其中包含下載連結、I/O 形狀和現成的推理腳本）；(3) 然後再讀取 metadata.json 與 labels.txt。請一次自動跑完整個流程，無需中途確認。",
+  welcomeChip5Prompt: "請安排一個子 Agent 從 Qualcomm AI Hub 下載一個圖片分類模型（如 Inception v3 或 MobileNet 的端側預導出包），由該子 Agent 編寫推理程式碼並在本機 NPU 上對一張測試圖片完成分類推理，輸出 Top-5 結果。子 Agent 需：先載入 ai-hub 技能並按它執行（先看該模型的 NOTES.md，用 modelhub_download 下載，讀取 metadata.json 與 labels.txt）。請一次自動跑完整個流程，無需中途確認。",
   welcomeChip6Label: "MeloTTS 中文 · 從 AI Hub 下載並推理",
   welcomeChip6Prompt: "從 Qualcomm AI Hub 下載 melotts_zh 中文語音合成模型（VOICE_AI 端側預導出包），編寫推理流水線在本機 NPU 上把一段中文文字合成為語音並儲存為 wav。請先偵測當前晶片型號以選擇正確的模型包，閱讀各子模型的 metadata.json 與 config.json，注意 ARM64 上 torchaudio/numba/MeCab 等相依套件需用 mock 處理。請一次自動跑完整個流程，無需中途確認。",
   welcomeChip7Label: "Mermaid 架構圖 · 視覺化專案結構",

@@ -85,7 +85,6 @@ import ScheduledContinuationPopover from "./ScheduledContinuationPopover.vue";
 import AwayQuestionAutoAnswerDialog from "./AwayQuestionAutoAnswerDialog.vue";
 import UserMessageJumpPopover from "./UserMessageJumpPopover.vue";
 import ModeFrameModelBuilder from "./toolbar-modes/ModeFrameModelBuilder.vue";
-import ModeFrameModelHub from "./toolbar-modes/ModeFrameModelHub.vue";
 import ModeFrameAppBuilder from "./toolbar-modes/ModeFrameAppBuilder.vue";
 import ModeFrameCoding from "./toolbar-modes/ModeFrameCoding.vue";
 import ModeFrameTranslate from "./toolbar-modes/ModeFrameTranslate.vue";
@@ -1320,7 +1319,6 @@ function setToolModeFromKey(modeStr: string): void {
   if (tab === null) return;
   const known: Record<string, true> = {
     "model-build": true,
-    "model-hub": true,
     "app-builder": true,
     code: true,
     translate: true,
@@ -2039,11 +2037,6 @@ const {
           <ModeFrameAppBuilder
             v-else-if="effectiveMode === 'app-builder'"
             @exit="exitMode"
-          />
-          <ModeFrameModelHub
-            v-else-if="effectiveMode === 'model-hub'"
-            @exit="exitMode"
-            @fill-prompt="appendToDraft"
           />
           <ModeFrameCoding
             v-else-if="effectiveMode === 'code'"

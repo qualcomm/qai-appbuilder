@@ -67,7 +67,7 @@ MIN_WEIGHT_BYTES = 1 * 1024 * 1024
 #: nesting that multi-precision context-binary generation produces (depth 2).
 #: The cap exists because ``model_workdir`` arrives from the caller: pointing
 #: it at a large tree would otherwise walk the whole thing, which is exactly
-#: the 30-minute hang the model-hub SKILL forbids (Issue 18). A weight buried
+#: the 30-minute hang the ai-hub SKILL forbids (Issue 18). A weight buried
 #: deeper than this is not a pipeline product.
 MAX_WEIGHT_SEARCH_DEPTH = 3
 
@@ -172,7 +172,7 @@ def _iter_weight_paths(
 
     Hand-rolled breadth-first walk instead of ``Path.rglob`` because ``rglob``
     is unbounded: ``model_workdir`` comes from the caller, so an unlucky path
-    would walk an entire drive (the 30-minute hang the model-hub SKILL forbids,
+    would walk an entire drive (the 30-minute hang the ai-hub SKILL forbids,
     Issue 18). Also prunes dependency/VCS/cache directories and skips symlinked
     directories, which is where link cycles would otherwise send the walk.
 

@@ -1,7 +1,7 @@
 # _shared — cross-skill shared references
 
 This directory holds knowledge that **multiple skills reference** — a single
-source of truth. `app-builder` / `model-builder` / `model-hub` refer to files
+source of truth. `app-builder` / `model-builder` / `ai-hub` refer to files
 here using the `${APP_ROOT}` variable path; **do NOT copy the body into
 individual skills**, or they will drift out of sync.
 
@@ -14,8 +14,8 @@ individual skills**, or they will drift out of sync.
 
 | File | Content | Referenced by |
 |------|---------|---------------|
-| `qnn-inference-routing.md` | Per-platform inference routing (defaults + user override triggers); terminology; `.bin` producer/consumer binding; short pointers to `x64-host-notes.md` for x64 local-inference rules, B11, closing statement | app-builder, model-builder, model-hub |
-| `x64-host-notes.md` | x64 host local-inference guide: when to read; compatibility matrix; backend selection via the `question` tool; `B11` blocking condition; MANDATORY closing statement template; common error signals | app-builder, model-builder, model-hub |
+| `qnn-inference-routing.md` | Per-platform inference routing (defaults + user override triggers); terminology; `.bin` producer/consumer binding; short pointers to `x64-host-notes.md` for x64 local-inference rules, B11, closing statement | app-builder, model-builder, ai-hub |
+| `x64-host-notes.md` | x64 host local-inference guide: when to read; compatibility matrix; backend selection via the `question` tool; `B11` blocking condition; MANDATORY closing statement template; common error signals | app-builder, model-builder, ai-hub |
 
 ## How to reference
 

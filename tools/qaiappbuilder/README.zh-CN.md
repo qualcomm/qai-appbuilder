@@ -116,7 +116,7 @@ QAI Appbuilder 已**全面重写为 Clean Architecture / DDD 应用**。代码�
 | **Zipformer ZH** (`zipformer-zh`) | ASR | audio → JSON（text + 时间戳）| 中文，INT8，比 Whisper Base 更快 |
 | **MeloTTS ZH** (`melotts-zh`) | TTS | text → wav 24 kHz | 中文语音合成；声音 + 语速可调，全 NPU W8A16 |
 
-> 当前内置 Pack 覆盖 **ASR / TTS**。Pack 的分类体系也支持 SR / CV 等更多类别——可用 [Model Builder](#-核心亮点model-builder-技能) 转换自有模型，再一键 **导入到 App Builder** 新增 Pack（如图像分类或超分辨率）。`inception-v3` / `real-esrgan` 等演示模型随 `model-hub` 内置模式提供，并非 App Builder 内置 Pack。
+> 当前内置 Pack 覆盖 **ASR / TTS**。Pack 的分类体系也支持 SR / CV 等更多类别——可用 [Model Builder](#-核心亮点model-builder-技能) 转换自有模型，再一键 **导入到 App Builder** 新增 Pack（如图像分类或超分辨率）。`inception-v3` / `real-esrgan` 等预编译模型通过模型中心获取，并非 App Builder 内置 Pack。
 >
 > **新增 Pack 只需复制目录：** 拷贝 `_template` 模板，修改 `manifest.json` + `runner.py`，放入权重即可。后端启动时自动扫描 `factory/chat_features/app-builder/models/*/manifest.json`。
 
@@ -434,7 +434,7 @@ QAIAppBuilder/
 ├── factory/              # 出厂资产
 │   ├── _source/          #   出厂源料（编译器输入——运行时绝不读）
 │   ├── app_builder/      #   内置 Model Pack（models/<id>/manifest.json + runner.py）
-│   ├── chat_features/    #   内置聊天技能（code-assist / model-builder / model-hub / ppt-gen）
+│   ├── chat_features/    #   内置聊天技能（code-assist / model-builder / ppt-gen）
 │   ├── db_staging/       #   编译入库种子（*.jsonl）
 │   └── config/           #   编译配置种子
 ├── skills/               # 用户可安装技能（每个含 SKILL.md）
@@ -497,7 +497,7 @@ GenieAPIService 是在骁龙 NPU 上运行 LLM 的本地推理 daemon。若只�
 
 Skill 是插件扩展机制，分为两类，设计上彼此隔离：
 
-- **出厂内置聊天技能**（`factory/chat_features/`）：`code-assist`、`model-builder`、`model-hub`、`ppt-gen`。
+- **出厂内置聊天技能**（`factory/chat_features/`）：`code-assist`、`model-builder`、`ppt-gen`。
 - **用户可安装技能**（`skills/`）：每个是一个含 `SKILL.md` 的目录。当前内置集：
 
 | Skill | 说明 |

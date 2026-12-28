@@ -1,6 +1,6 @@
 ---
 name: model-builder
-description: QAI Appbuilder. Tools and workflows for conversion, inspection, operator patching, quantization, and inference validation of custom ONNX/PyTorch models on Qualcomm platforms. Use this skill for ONNX/PyTorch-to-QNN or SNPE conversion; route direct `.tflite` and `.pte` execution to the matching runtime sub-skill. NOT for AI Hub prebuilt packages — use model-hub skill instead.
+description: QAI Appbuilder. Tools and workflows for conversion, inspection, operator patching, quantization, and inference validation of custom ONNX/PyTorch models on Qualcomm platforms. Use this skill for ONNX/PyTorch-to-QNN or SNPE conversion; route direct `.tflite` and `.pte` execution to the matching runtime sub-skill. NOT for AI Hub prebuilt packages — use the ai-hub skill instead.
 ---
 
 # Model Builder
@@ -21,16 +21,16 @@ Answer three questions; **if any veto holds, stop and switch skills.**
 
 | # | Question | YES -> | NO -> |
 |---|------|-------|------|
-| Q1 | Does the model **already have a prebuilt package on AI Hub** (Zipformer, MobileNet, YOLO, …)? | ❌ **Stop -> `model-hub` skill** | Q2 |
-| Q2 | Is the file to download/use an AI Hub prebuilt artifact (QNN context binary `.bin` / `.dlc`)? | ❌ **Stop -> `model-hub` skill** | Q3 |
+| Q1 | Does the model **already have a prebuilt package on AI Hub** (Zipformer, MobileNet, YOLO, …)? | ❌ **Stop -> `ai-hub` skill** | Q2 |
+| Q2 | Is the file to download/use an AI Hub prebuilt artifact (QNN context binary `.bin` / `.dlc`)? | ❌ **Stop -> `ai-hub` skill** | Q3 |
 | Q3 | Is the model a direct-runtime artifact: TensorFlow Lite (`.tflite`) or ExecuTorch (`.pte`)? | **Stop -> load the matching direct-runtime sub-skill** | Q4 |
 | Q4 | Does the user have a **custom ONNX/PyTorch model** to convert, or to re-quantize/recompile into a custom `.bin`? | ✅ **Activate this skill** | ❓ Intent unclear — confirm first |
 
-**Switch to `model-hub` on any of:** "download from AI Hub" / "model on AI Hub" / "prebuilt package" / "on-device pre-exported package"; a model name + "download" where it already exists on AI Hub; "QNN_CONTEXT_BINARY" / "QNN_DLC". An AI Hub prebuilt package (`.bin`/`.dlc`) is loaded directly by `model-hub` via `qai_appbuilder`/`QNNContext`; this skill only converts/compiles **custom ONNX/PyTorch**. ("run inference" alone does NOT pick this skill — only when the target is a self-converted model.)
+**Switch to `ai-hub`** (the Model Center extension's skill: load it with the `skill` tool, `name="ai-hub"`; do not search `factory/chat_features` for it. If it is not available, ask the user to enable that extension) **on any of:** "download from AI Hub" / "model on AI Hub" / "prebuilt package" / "on-device pre-exported package"; a model name + "download" where it already exists on AI Hub; "QNN_CONTEXT_BINARY" / "QNN_DLC". An AI Hub prebuilt package (`.bin`/`.dlc`) is loaded directly by `ai-hub` via `qai_appbuilder`/`QNNContext`; this skill only converts/compiles **custom ONNX/PyTorch**. ("run inference" alone does NOT pick this skill — only when the target is a self-converted model.)
 
 > **Direct-runtime switch:** `.tflite` -> [`tflite-direct-runtime/SKILL.md`](tflite-direct-runtime/SKILL.md); `.pte` -> [`executorch-direct-runtime/SKILL.md`](executorch-direct-runtime/SKILL.md). Neither format enters this ONNX/PyTorch conversion workflow.
 
-> **Dispatching a sub-agent to another skill (e.g. `model-hub`) — MANDATORY:** a sub-agent inherits NOTHING from this skill (blank context). Once a vacuum-written prompt sent one recursively scanning `C:\`/`C:\WoS_AI` for `.bin` -> 30-min hang. So: (1) **first `read` the target SKILL.md in full**, write the prompt from it; (2) the prompt's first instruction MUST be "read the target SKILL.md in full before acting"; (3) the prompt MUST NOT carry any path/script/toolchain from this skill (`run_pipeline.py`, `qnn-onnx-converter`, …) — useless for prebuilt packages and lures a wrong disk scan; (4) reuse the target's Sub-Agent Dispatch Template if it has one.
+> **Dispatching a sub-agent to another skill (e.g. `ai-hub`) — MANDATORY:** a sub-agent inherits NOTHING from this skill (blank context). Once a vacuum-written prompt sent one recursively scanning `C:\`/`C:\WoS_AI` for `.bin` -> 30-min hang. So: (1) **first `read` the target SKILL.md in full**, write the prompt from it; (2) the prompt's first instruction MUST be "read the target SKILL.md in full before acting"; (3) the prompt MUST NOT carry any path/script/toolchain from this skill (`run_pipeline.py`, `qnn-onnx-converter`, …) — useless for prebuilt packages and lures a wrong disk scan; (4) reuse the target's Sub-Agent Dispatch Template if it has one.
 
 > **⚠️ First action after activating (before Step 1):** ask the **DLC portability question** (cross-platform vs SoC-optimised DLC) unless the user's request already signals it. Full wording + CLI mapping + skip-signals -> `references/operations_reference.md § DLC Portability Question`.
 

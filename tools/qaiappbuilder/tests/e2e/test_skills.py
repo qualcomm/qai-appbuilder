@@ -58,9 +58,9 @@ DEFAULT_OFF = {"code-assist", "ppt-gen"}
 # The two first-party product skills default to ON for both cloud and local turns (DEFAULT_SKILL_MODES).
 # ``case-create`` is shipped by the built-in qualcomm-case-manager extension, whose extension.json
 # declares ``skills.default_modes = {"case-create": "both"}`` (checked below, not just assumed).
-DEFAULT_BOTH = {"model-builder", "model-hub", "case-create"}
+DEFAULT_BOTH = {"model-builder", "case-create"}
 # Skills that must always ship; guards against a skill being deleted by mistake (the full list is discovered from disk below).
-CORE_SKILLS = {"app-builder", "model-builder", "model-hub", "weather"}
+CORE_SKILLS = {"app-builder", "model-builder", "weather"}
 # ``source``: "" for the app's own skills, "extension:<name>" for a user-extension skill.
 SKILL_KEYS = {"skill_id", "name", "description", "icon", "tags", "use_for", "skill_path", "npu_optimized", "mode", "enabled", "pinned", "display_name", "source"}
 SKILL_DIRS = (REPO_ROOT / "skills", REPO_ROOT / "factory" / "chat_features")

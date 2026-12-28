@@ -6,7 +6,7 @@
 <script setup lang="ts">
 /**
  * ModeIntroCard — top-right overlay onboarding helper for App Builder /
- * Model Builder / Model Hub / Code modes.
+ * Model Builder / Code modes.
  *
  * UX contract (2026-07-17 refresh):
  *   1. **Empty conversation** — the mode's dedicated empty-state screen
@@ -117,12 +117,6 @@ const steps = computed<string[]>(() => {
         t("modeIntro.modelBuilder.step2"),
         t("modeIntro.modelBuilder.step3"),
       ];
-    case "model-hub":
-      return [
-        t("modeIntro.modelHub.step1"),
-        t("modeIntro.modelHub.step2"),
-        t("modeIntro.modelHub.step3"),
-      ];
     case "code":
       return [
         t("modeIntro.code.step1"),
@@ -143,10 +137,6 @@ const chips = computed<Chip[]>(() => {
       return [
         { id: "open-promote", label: t("modeIntro.modelBuilder.chipPromote"), kind: "action" },
       ];
-    case "model-hub":
-      return [
-        { id: "open-promote", label: t("modeIntro.modelHub.chipPromote"), kind: "action" },
-      ];
     case "code":
       return [
         { id: "open-code-persona", label: t("modeIntro.code.chipPersona"), kind: "action" },
@@ -161,8 +151,6 @@ const titleKey = computed<string>(() => {
       return "modeIntro.appBuilder.title";
     case "model-build":
       return "modeIntro.modelBuilder.title";
-    case "model-hub":
-      return "modeIntro.modelHub.title";
     case "code":
       return "modeIntro.code.title";
   }
@@ -174,8 +162,6 @@ const subtitleKey = computed<string>(() => {
       return "modeIntro.appBuilder.subtitle";
     case "model-build":
       return "modeIntro.modelBuilder.subtitle";
-    case "model-hub":
-      return "modeIntro.modelHub.subtitle";
     case "code":
       return "modeIntro.code.subtitle";
   }

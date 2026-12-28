@@ -66,7 +66,7 @@ template works out of the box — no custom preprocessing or postprocessing requ
 Or use the standalone script in this directory:
 ```powershell
 & "<python_arm64_venv>\Scripts\python.exe" `
-  "${APP_ROOT}\factory\chat_features\model-hub\models\beit\infer_beit.py"
+  "${APP_ROOT}\factory\extensions\ai-hub\skills\ai-hub\models\beit\infer_beit.py"
 ```
 
 > `<python_arm64_venv>` is a placeholder: on ARM64 hosts (`windows-arm64` / `linux-aarch64`) read it from `python_arm64_venv` in `${APP_ROOT}\data\config\qairt_env.json`; on x64 hosts (`windows-x64` / `linux-x64`) read it from `python_runtime_venv` in the same file. Do not hardcode it. `${APP_ROOT}` = QAIModelBuilder repo root. Per-platform inference routing → `${APP_ROOT}/factory/chat_features/_shared/qnn-inference-routing.md`.

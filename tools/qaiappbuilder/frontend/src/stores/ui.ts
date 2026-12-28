@@ -58,7 +58,6 @@ export type ToolMode =
   | null
   | "app-builder"
   | "model-build"
-  | "model-hub"
   | "ppt"
   | "code"
   | "translate";

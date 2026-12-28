@@ -1,6 +1,6 @@
 # QNN Inference Routing — Per-Platform Policy
 
-> **Single source of truth. Shared by `app-builder` / `model-builder` / `model-hub`.**
+> **Single source of truth. Shared by `app-builder` / `model-builder` / `ai-hub`.**
 > Edit only here; do NOT copy the body into individual skills.
 
 ---
