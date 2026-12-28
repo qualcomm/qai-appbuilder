@@ -166,7 +166,7 @@ def test_releases_are_listed_newest_first(svc, bucket):
 def test_download_unpacks_into_its_own_folder_and_is_reused(svc, tmp_path, bucket):
     task = _wait(svc, svc.download("net", DLC)["id"])
     assert task["state"] == "done", task
-    folder = tmp_path / "ws" / "models" / "net" / "hub" / "v0.70.0" / "net-qnn_dlc-float"
+    folder = tmp_path / "ws" / "net" / "hub" / "v0.70.0" / "net-qnn_dlc-float"
     assert task["files"] == [(folder / "net.dlc").as_posix()]
     assert [p.name for p in folder.parent.iterdir()] == [folder.name]  # no temporary left
     assert svc.packages("net", CHIP)["items"][0]["files"] == task["files"]
@@ -177,7 +177,7 @@ def test_download_unpacks_into_its_own_folder_and_is_reused(svc, tmp_path, bucke
 def test_a_failed_download_leaves_no_package(svc, tmp_path):
     task = _wait(svc, svc.download("net", BIN)["id"])
     assert task["state"] == "failed"
-    hub = tmp_path / "ws" / "models" / "net" / "hub" / "v0.70.0"
+    hub = tmp_path / "ws" / "net" / "hub" / "v0.70.0"
     assert list(hub.iterdir()) == []
 
 

@@ -132,11 +132,12 @@ SCHEMAS = {
 
 
 def confine(service: Service, model: str) -> str:
-    """The agent may only upload files from the download folder or the extension data folder."""
+    """The agent may only upload from the model workspace, the download or the extension data folder."""
     if not looks_like_path(model):
         return model
     path = Path(model).expanduser().resolve()
-    roots = (service.settings.download_dir().resolve(), service.data_dir.resolve())
+    folders = (service.settings.model_workspace(), service.settings.download_dir(), service.data_dir)
+    roots = tuple(folder.resolve() for folder in folders)
     if not any(path.is_relative_to(root) for root in roots):
         raise HubError(
             "path_not_allowed",

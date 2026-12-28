@@ -37,7 +37,8 @@ files there.
 1. `aihub_query` `what=devices` — pick the device. Never guess a device name; if the
    user's wording matches several, ask which one.
 2. The model is either a model id (`aihub_query` `what=models`, search with `q`)
-   or a local file under the download folder (default: `models` in the model workspace, e.g. `C:/WoS_AI/models`).
+   or a local file in the model workspace (e.g. `C:/WoS_AI`) or the download folder
+   (by default the same folder).
 3. Compile: `aihub_run` `action=compile`, with `target_runtime`:
    `qnn_dlc`, `qnn_context_binary`, `tflite`, `onnx` or `precompiled_qnn_onnx`.
    PyTorch models also need `input_specs`.
@@ -62,8 +63,8 @@ files there.
 - `token_missing` / `auth_failed`: the user adds or fixes the token in
   Settings in the Model Center toolbar
   (or Settings > Extensions > Model Center). Never ask for the token in chat.
-- `path_not_allowed`: only files under the download folder can be uploaded from
-  chat.
+- `path_not_allowed`: only files in the model workspace or the download folder
+  can be uploaded from chat.
 - A failed task has the platform's reason in `error`. Report it; do not resubmit
   unchanged.
 - Uploading sends the model to AI Hub's servers. If the user has not clearly

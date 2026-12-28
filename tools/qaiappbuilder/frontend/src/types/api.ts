@@ -3998,214 +3998,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/aihub/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Config
-         * @description Return token presence without exposing any token-derived characters.
-         */
-        get: operations["get_config_api_aihub_config_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/configure": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Configure */
-        post: operations["configure_api_aihub_configure_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Models */
-        get: operations["list_models_api_aihub_models_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/upload": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Upload To Aihub
-         * @description Upload a confined local model to the selected site.
-         */
-        post: operations["upload_to_aihub_api_aihub_upload_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/jobs/{job_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Job Status
-         * @description Get status from the selected site's registry.
-         */
-        get: operations["get_job_status_api_aihub_jobs__job_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/jobs/profile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Profile
-         * @description Submit a model profiling job using the selected site.
-         */
-        post: operations["submit_profile_api_aihub_jobs_profile_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/jobs/compile-and-profile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Compile And Profile
-         * @description Submit a combined compile and profile job to the selected site.
-         */
-        post: operations["submit_compile_and_profile_api_aihub_jobs_compile_and_profile_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/compile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Compile Sync
-         * @description Synchronously compile a model on the selected site.
-         */
-        post: operations["compile_sync_api_aihub_compile_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/devices": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Devices */
-        get: operations["list_devices_api_aihub_devices_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/jobs/compile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Compile
-         * @description Submit a model compilation job to the selected site.
-         */
-        post: operations["submit_compile_api_aihub_jobs_compile_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/aihub/jobs/{job_id}/logs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Stream Job Logs */
-        get: operations["stream_job_logs_api_aihub_jobs__job_id__logs_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/cc/sessions": {
         parameters: {
             query?: never;
@@ -8363,11 +8155,6 @@ export interface components {
             avg?: number | null;
         };
         /**
-         * AiHubSite
-         * @enum {string}
-         */
-        AiHubSite: "global" | "china";
-        /**
          * AnswerQuestionRequest
          * @description ``POST /api/chat/answer`` body — delivers the user's answer to a
          *     blocking ``question`` tool call.
@@ -9758,13 +9545,6 @@ export interface components {
             edition: string;
             /** Csrf Enabled */
             csrf_enabled: boolean;
-        };
-        /** ConfigureRequest */
-        ConfigureRequest: {
-            /** Api Token */
-            api_token: string;
-            /** @default global */
-            site: components["schemas"]["AiHubSite"];
         };
         /**
          * ContactSupportResponse
@@ -11359,15 +11139,6 @@ export interface components {
             finished_at: number | null;
             /** Log File */
             log_file: string;
-        };
-        /** JobRequest */
-        JobRequest: {
-            /** Model Name */
-            model_name: string;
-            /** Device */
-            device: string;
-            /** @default global */
-            site: components["schemas"]["AiHubSite"];
         };
         /**
          * ListChatToolsResponse
@@ -15141,17 +14912,6 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
-        /** UploadModelRequest */
-        UploadModelRequest: {
-            /** Local Path */
-            local_path: string;
-            /** Name */
-            name?: string | null;
-            /** Project */
-            project?: string | null;
-            /** @default global */
-            site: components["schemas"]["AiHubSite"];
-        };
         /**
          * UploadResponse
          * @description Response shape for a single upload operation.
@@ -16046,7 +15806,6 @@ export type AggregatedLatencyPayload = components['schemas']['AggregatedLatencyP
 export type AggregatedMemoryPayload = components['schemas']['AggregatedMemoryPayload'];
 export type AggregatedMetricsResponse = components['schemas']['AggregatedMetricsResponse'];
 export type AggregatedRatingPayload = components['schemas']['AggregatedRatingPayload'];
-export type AiHubSite = components['schemas']['AiHubSite'];
 export type AnswerQuestionRequest = components['schemas']['AnswerQuestionRequest'];
 export type AnswerQuestionResponse = components['schemas']['AnswerQuestionResponse'];
 export type AppDetailResponse = components['schemas']['AppDetailResponse'];
@@ -16139,7 +15898,6 @@ export type CompactMigrateResponse = components['schemas']['CompactMigrateRespon
 export type ComputerEnabledResponse = components['schemas']['ComputerEnabledResponse'];
 export type ComputerEnabledSaveRequest = components['schemas']['ComputerEnabledSaveRequest'];
 export type ConfigSummaryResponse = components['schemas']['ConfigSummaryResponse'];
-export type ConfigureRequest = components['schemas']['ConfigureRequest'];
 export type ContactSupportResponse = components['schemas']['ContactSupportResponse'];
 export type ContextUsageResponse = components['schemas']['ContextUsageResponse'];
 export type ConversationBudgetResponse = components['schemas']['ConversationBudgetResponse'];
@@ -16235,7 +15993,6 @@ export type InterruptResponse = components['schemas']['InterruptResponse'];
 export type InvokeToolRequest = components['schemas']['InvokeToolRequest'];
 export type IssueQrRequest = components['schemas']['IssueQrRequest'];
 export type JobDto = components['schemas']['JobDto'];
-export type JobRequest = components['schemas']['JobRequest'];
 export type ListChatToolsResponse = components['schemas']['ListChatToolsResponse'];
 export type ListCheckpointsResponse = components['schemas']['ListCheckpointsResponse'];
 export type LoadModelRequest = components['schemas']['LoadModelRequest'];
@@ -16444,7 +16201,6 @@ export type UpdateRosterTemplateRequest = components['schemas']['UpdateRosterTem
 export type UpdateSubAgentModelRequest = components['schemas']['UpdateSubAgentModelRequest'];
 export type UploadAudioResponse = components['schemas']['UploadAudioResponse'];
 export type UploadListResponse = components['schemas']['UploadListResponse'];
-export type UploadModelRequest = components['schemas']['UploadModelRequest'];
 export type UploadResponse = components['schemas']['UploadResponse'];
 export type UptimeResponse = components['schemas']['UptimeResponse'];
 export type ValidationError = components['schemas']['ValidationError'];
@@ -23205,363 +22961,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_config_api_aihub_config_get: {
-        parameters: {
-            query?: {
-                site?: components["schemas"]["AiHubSite"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    configure_api_aihub_configure_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConfigureRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_models_api_aihub_models_get: {
-        parameters: {
-            query?: {
-                site?: components["schemas"]["AiHubSite"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upload_to_aihub_api_aihub_upload_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UploadModelRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_job_status_api_aihub_jobs__job_id__get: {
-        parameters: {
-            query?: {
-                site?: components["schemas"]["AiHubSite"];
-            };
-            header?: never;
-            path: {
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    submit_profile_api_aihub_jobs_profile_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["JobRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    submit_compile_and_profile_api_aihub_jobs_compile_and_profile_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["JobRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    compile_sync_api_aihub_compile_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["JobRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_devices_api_aihub_devices_get: {
-        parameters: {
-            query?: {
-                site?: components["schemas"]["AiHubSite"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    submit_compile_api_aihub_jobs_compile_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["JobRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stream_job_logs_api_aihub_jobs__job_id__logs_get: {
-        parameters: {
-            query?: {
-                site?: components["schemas"]["AiHubSite"];
-            };
-            header?: never;
-            path: {
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
             };
             /** @description Validation Error */
             422: {

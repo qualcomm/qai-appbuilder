@@ -649,8 +649,6 @@ _FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "ppt_gen": "PPT 生成",
     "ppt": "PPT 生成",
     "translate": "翻译",
-    "aihub-device": "AI Hub 设备编译",
-    "aihub_device": "AI Hub 设备编译",
 }
 
 _FEATURE_DISPLAY_NAMES_EN: dict[str, str] = {
@@ -665,8 +663,6 @@ _FEATURE_DISPLAY_NAMES_EN: dict[str, str] = {
     "ppt_gen": "PPT Generation",
     "ppt": "PPT Generation",
     "translate": "Translation",
-    "aihub-device": "AI Hub Device Compilation",
-    "aihub_device": "AI Hub Device Compilation",
 }
 
 _FEATURE_DISPLAY_NAMES_ZH_TW: dict[str, str] = {
@@ -681,8 +677,6 @@ _FEATURE_DISPLAY_NAMES_ZH_TW: dict[str, str] = {
     "ppt_gen": "PPT 生成",
     "ppt": "PPT 生成",
     "translate": "翻譯",
-    "aihub-device": "AI Hub 裝置編譯",
-    "aihub_device": "AI Hub 裝置編譯",
 }
 
 
@@ -861,7 +855,7 @@ _MODEL_BUILD_PATTERNS: tuple[re.Pattern[str], ...] = (
 # These routes deliberately share vocabulary, so evaluation order is part of
 # the contract: cloud compile/profile/upload, then pre-built download/run, then
 # an AI Hub mention veto, and only then local model conversion.
-_AIHUB_DEVICE_PATTERNS: tuple[re.Pattern[str], ...] = (
+_AIHUB_CLOUD_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Natural noun order puts model qualifiers between the operation and
     # "AI Hub" (for example, "compile an AI Hub model"). Keep the scan
     # within one short clause so an unrelated later mention does not route it.
@@ -941,10 +935,10 @@ def _has_local_compile_signal(user_message: str) -> bool:
     return any(pattern.search(user_message) for pattern in _LOCAL_COMPILE_SIGNALS)
 
 
-def _is_aihub_device_request(user_message: str) -> bool:
-    """Return whether this is a hosted AI Hub device operation."""
+def _is_aihub_cloud_request(user_message: str) -> bool:
+    """Return whether this asks for a job on AI Hub cloud devices."""
     return not _has_local_compile_signal(user_message) and any(
-        pattern.search(user_message) for pattern in _AIHUB_DEVICE_PATTERNS
+        pattern.search(user_message) for pattern in _AIHUB_CLOUD_PATTERNS
     )
 
 
@@ -960,15 +954,16 @@ def _is_aihub_mention(user_message: str) -> bool:
 def _auto_detect_tool_mode(user_message: str) -> str | None:
     """Select the most specific model workflow implied by ``user_message``.
 
-    Hosted compile/profile/upload wins over overlapping package and conversion
-    terms. Explicit package downloads remain ``model-hub``. Other AI Hub
-    mentions veto accidental ``model_build`` promotion unless the user clearly
-    asks for local hardware work.
+    Cloud compile/profile/upload wins over overlapping package and conversion
+    terms and selects no mode: the Model Center extension's tools and skill
+    serve it in the default chat. Explicit package downloads remain
+    ``model-hub``. Other AI Hub mentions veto accidental ``model_build``
+    promotion unless the user clearly asks for local hardware work.
     """
     if not user_message:
         return None
-    if _is_aihub_device_request(user_message):
-        return "aihub-device"
+    if _is_aihub_cloud_request(user_message):
+        return None
     if _is_aihub_request(user_message):
         return "model-hub"
     if _is_aihub_mention(user_message) and not _has_local_compile_signal(user_message):
@@ -1626,9 +1621,8 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         tools_text = self._resolve_str(extra, "tools_xml", self.tools_xml)
 
         # Auto-detected model-build/model-hub intents retain the lightweight
-        # default prompt. AI Hub device detection instead falls through to the
-        # canonical feature branch so its cloud workflow skill is available.
-        if auto_detected and effective_mode != "aihub-device":
+        # default prompt.
+        if auto_detected:
             prompt = self._build_default_prompt(
                 tools_text=tools_text,
                 extra=extra,
