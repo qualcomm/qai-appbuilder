@@ -85,6 +85,18 @@ def _strip_archive_suffix(name: str) -> str:
     return name
 
 
+# the upload store saves a chat attachment as "<26-character ULID>_<original name>"
+_UPLOAD_ID_PREFIX = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}_")
+
+
+def _package_folder_name(name: str) -> str:
+    """The folder name for a package file: without the archive suffix and without the upload id.
+
+    The id only keeps attachments apart; in a folder name it makes already deep package paths
+    longer (Windows' 260-character limit) and unreadable. ``_fresh_dir`` handles equal names."""
+    return _UPLOAD_ID_PREFIX.sub("", _strip_archive_suffix(name)) or "package"
+
+
 def _safe_target(dest: Path, member: str) -> Path | None:
     """Where ``member`` would land, or None when it escapes ``dest`` (zip-slip) or is absolute."""
     if not member or member.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", member):
@@ -194,7 +206,7 @@ def _fresh_dir(parent: Path, name: str) -> Path:
 
 def _pick_root(src: Path, dest: str | Path | None, default_parent: Path | None) -> tuple[Path, str]:
     """Where this package is unpacked (always a folder with nothing in it yet) and a note for the report."""
-    stem = _strip_archive_suffix(src.name) or "package"
+    stem = _package_folder_name(src.name)
     if dest:
         d = Path(str(dest)).expanduser()
         if d.exists() and not d.is_dir():
