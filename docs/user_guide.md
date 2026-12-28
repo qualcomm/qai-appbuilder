@@ -10,7 +10,7 @@ Note: Contributions are welcome. Please ensure thorough testing before deploying
     - When initializing the model, set the input and output data types to "native" (the default is "float");<br>
     - When passing data to the QAI Appbuilder inference function(Inference), provide the format required by the model itself;<br>
     - You can obtain the required input and output data format types of the model via the getInputDataType() and getOutputDataType() functions;<br>
-    - For specific usage, please refer to the [Wisper](../samples/python/whisper_base_en/whisper_base_en.py) example code.<br>
+    - For specific usage, please refer to the [Wisper](../samples/models/audio/speech_recognition/whisper_base_en/python/whisper_base_en.py) example code.<br>
 
 ### Supported model's file format:
 - .bin & .dlc & .so & .onnx.

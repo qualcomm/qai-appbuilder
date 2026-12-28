@@ -16,8 +16,8 @@ list below; it's here as a snapshot of what's live today.
 
 | App | Category | Author | Description |
 |-----|----------|--------|-------------|
-| [Real-ESRGAN x4plus](../samples/ComputerVision/Super_Resolution/real_esrgan_x4plus/) | vision | shengtin | Upscale any image 4× with Real-ESRGAN x4plus, running fully on the Snapdragon NPU (HTP) via QAI Appbuilder. |
-| [Track-Anything](../samples/ComputerVision/video_object_tracking/track_anything/) | vision | [@tim202503](https://github.com/tim202503) | Click a target in any video and track it frame-by-frame with XMem segmentation, running fully on the Snapdragon NPU. |
+| [Real-ESRGAN x4plus](../samples/models/computer_vision/super_resolution/real_esrgan_x4plus/) | vision | shengtin | Upscale any image 4× with Real-ESRGAN x4plus, running fully on the Snapdragon NPU (HTP) via QAI Appbuilder. |
+| [Track-Anything](../samples/models/computer_vision/video_object_tracking/track_anything/) | vision | [@tim202503](https://github.com/tim202503) | Click a target in any video and track it frame-by-frame with XMem segmentation, running fully on the Snapdragon NPU. |
 | [Edge Inferencer](https://github.com/YeWenxuan64/Edge_Inferencer) | other | [@YeWenxuan64](https://github.com/YeWenxuan64) | Reusable QNN inference executors (single/multi-process, async, shared-memory) for running models on the Snapdragon NPU, with a runnable demo. |
 
 The first two live under [`samples/`](../samples/) (curated samples that also carry an
@@ -43,7 +43,7 @@ Every app carries one metadata file — `app.json` — validated against
 - `CommunityApps/<slug>/app.json` — one level deep (the classic community app).
 - `samples/**/app.json` — **recursively**, so a curated sample under
   `samples/` (e.g.
-  [`samples/ComputerVision/Super_Resolution/real_esrgan_x4plus/`](../samples/ComputerVision/Super_Resolution/real_esrgan_x4plus/))
+  [`samples/models/computer_vision/super_resolution/real_esrgan_x4plus/`](../samples/models/computer_vision/super_resolution/real_esrgan_x4plus/))
   can carry an `app.json` and appear in the same gallery. Paths in the generated
   `apps.json`/README are computed relative to `CommunityApps/`, so a sample app
   gets a `../samples/...` link automatically.

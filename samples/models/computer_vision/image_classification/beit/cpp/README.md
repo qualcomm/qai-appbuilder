@@ -115,7 +115,7 @@ OpenCV ARM64 support includes two build methods:
 * Building from source via GitHub with CMake and Visual Studio
   
 For complete instructions, including configuration flags, patching steps, and troubleshooting tips, please refer to the following guide:
-📄 [Full OpenCV ARM64 Build Guide](../dependency/opencv)
+📄 [Full OpenCV ARM64 Build Guide](../../../../../shared/cpp/opencv/OpenCV.md)
 
 ### 3.Run Application
 ##### Preparation

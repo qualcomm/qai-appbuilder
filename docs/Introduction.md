@@ -164,7 +164,7 @@ Clone the repo, then run `Setup.bat` → `Build.bat` → `Start.bat` to launch f
 | **Skill Plugin System** | Extend the AI with hot-reloadable Skill plugins; write your own in a single `SKILL.md` file |
 | **Native & Float I/O / Multi-Graph / LoRA** | Native (quantized) and float I/O for maximum throughput; multiple model graphs in one session; LoRA adapter support |
 
-> Supports ARM64 Windows, Linux and Ubuntu (e.g. X Elite Windows, QCS8550 Linux, QCM6490 Ubuntu). Use "native" mode I/O to improve data throughput — see [User Guide](https://github.com/qualcomm/qai-appbuilder/blob/main/docs/user_guide.md#native-mode) and [Whisper sample](../samples/audio/Speech_Recognition/whisper_base_en/whisper_base_en.py) for reference.
+> Supports ARM64 Windows, Linux and Ubuntu (e.g. X Elite Windows, QCS8550 Linux, QCM6490 Ubuntu). Use "native" mode I/O to improve data throughput — see [User Guide](https://github.com/qualcomm/qai-appbuilder/blob/main/docs/user_guide.md#native-mode) and [Whisper sample](../samples/models/audio/speech_recognition/whisper_base_en/python/whisper_base_en.py) for reference.
 
 ---
 
@@ -259,7 +259,7 @@ You can also run the batch file from [QAI Appbuilder Launcher](../tools/launcher
 
 ## WebUI AI Application
 
-We have developed several [WebUI AI applications](../samples/webui/) based on QAI Appbuilder, allowing you to experience them quickly.
+We have developed several [WebUI AI applications](../samples/apps/webui/) based on QAI Appbuilder, allowing you to experience them quickly.
 All these applications run on a local PC, requiring *no internet connection* and are *completely free*.
 You can run WebUI AI applications through the batch file [4.Start_WebUI.bat](../tools/launcher/4.Start_WebUI.bat).
 
@@ -301,15 +301,15 @@ python run_inference.py --model whisper_base_en --args "--audio_file input.wav"
 
 | Category | Description | Link |
 |----------|-------------|------|
-| **Audio** | TTS (PiperTTS), ASR (Whisper Base/Tiny, Zipformer), Audio Classification (YAMNet), Speaker Diarization (Pyannote) | [audio/](../samples/audio/) |
-| **Computer Vision** | Image classification, object detection, segmentation, depth estimation, pose estimation, face analysis, super-resolution, inpainting | [computerVision/](../samples/computerVision/) |
-| **Generative AI** | Stable Diffusion v1.5 / v2.1 / v3.5 (text → image) | [generativeAI/](../samples/generativeAI/) |
-| **Multimodal** | OCR (EasyOCR), text embedding (NomicEmbed), CLIP, Chinese→English translation (OpusMT), VLM (Qwen-VL) | [multimodal/](../samples/multimodal/) |
-| **WebUI Apps** | Gradio-based apps: ImageRepairApp, StableDiffusionApp, GenieWebUI | [webui/](../samples/webui/) |
+| **Audio** | TTS (PiperTTS), ASR (Whisper Base/Tiny, Zipformer), Audio Classification (YAMNet), Speaker Diarization (Pyannote) | [audio/](../samples/models/audio/) |
+| **Computer Vision** | Image classification, object detection, segmentation, depth estimation, pose estimation, face analysis, super-resolution, inpainting | [computer_vision/](../samples/models/computer_vision/) |
+| **Generative AI** | Stable Diffusion v1.5 / v2.1 / v3.5 (text → image) | [generative_ai/](../samples/models/generative_ai/) |
+| **Multimodal** | OCR (EasyOCR), text embedding (NomicEmbed), CLIP, Chinese→English translation (OpusMT), VLM (Qwen-VL) | [multimodal/](../samples/models/multimodal/) |
+| **WebUI Apps** | Gradio-based apps: ImageRepairApp, StableDiffusionApp, GenieWebUI | [webui/](../samples/apps/webui/) |
 | **Apps** | StorySeed (AI story + image → Xiaohongshu), FletUI desktop app | [apps/](../samples/apps/) |
 | **Genie LLM Service** | OpenAI-compatible LLM API service (Python + C++) for Llama, Qwen, Phi, Granite | [genie/](../samples/genie/) |
-| **Android** | GenieChat (LLM/VLM) and SuperResolution Android apps | [android/](../samples/android/) |
-| **C++** | C++ inference samples for Real-ESRGAN, BEiT | [c++/](../samples/c++/) |
+| **Android** | GenieChat (LLM/VLM) and SuperResolution Android apps | [android/](../samples/apps/android/) |
+| **C++** | C++ inference samples for Real-ESRGAN, BEiT | [real_esrgan_x4plus/cpp/](../samples/models/computer_vision/super_resolution/real_esrgan_x4plus/cpp/), [beit/cpp/](../samples/models/computer_vision/image_classification/beit/cpp/) |
 
 See [samples/README.md](../samples/README.md) for the full guide including environment setup, model download instructions, and run examples.
 

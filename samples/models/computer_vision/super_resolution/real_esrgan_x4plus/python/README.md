@@ -95,8 +95,8 @@ python run_inference.py --model real_esrgan_x4plus --args "--w8a8"
 - `--bin` and `--dlc` are mutually exclusive; `--cpu` and `--gpu` are mutually
   exclusive. `.bin` and `--w8a8` require the HTP runtime and will error on CPU/GPU.
 - `app.json` is the single source of truth for the gallery — see
-  [../README.md](../README.md).
-- Contribution standards: [../../docs/community.md](../../docs/community.md).
+  [CommunityApps/README.md](../../../../../../CommunityApps/README.md).
+- Contribution standards: [docs/community.md](../../../../../../docs/community.md).
 
 ## Credits
 Model: [Qualcomm AI Hub — Real-ESRGAN x4plus](https://aihub.qualcomm.com/compute/models/real_esrgan_x4plus).
