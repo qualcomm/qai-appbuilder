@@ -50,7 +50,7 @@ some responses only; until then the line is simply not shown; the base limit is 
 | Prepare a new-case or existing-case draft (may be incomplete) | tool `case_save_draft` | writes a local file only |
 | Complete a draft: dropdowns for project, category, priority, case type | **Review & submit** dialog | choices come from your account (cached 6 h) |
 | Create a case | **Review & submit** dialog | you confirm |
-| Add a comment (max 4000 chars) to an existing case | **Review & submit** dialog | you confirm |
+| Add a comment (max 4000 bytes of UTF-8) to an existing case | **Review & submit** dialog | you confirm |
 | Choose attachments | **Review & submit** dialog, **Choose files...** | system file dialog; the files are not copied |
 | Upload attachments to a case | **Review & submit** dialog | you confirm; three stages: start, S3 PUT, finalize |
 
