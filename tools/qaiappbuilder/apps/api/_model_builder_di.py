@@ -214,12 +214,13 @@ def build_model_builder_services(
         # Resolve the configured workspace root (forge.config override →
         # platform Settings default). Best-effort: any failure falls back
         # to the legacy literal so wiring never breaks startup.
-        try:
-            from ._workspace_resolver import resolve_workspace_root
+        def root() -> Path:
+            try:
+                from ._workspace_resolver import resolve_workspace_root
 
-            root = Path(resolve_workspace_root(container))
-        except Exception:  # noqa: BLE001 — never break DI on config read
-            root = _DEFAULT_WOS_AI_ROOT
+                return Path(resolve_workspace_root(container))
+            except Exception:  # noqa: BLE001 — never break DI on config read
+                return _DEFAULT_WOS_AI_ROOT
     skip_smoke = bool(skip_smoke_test) if skip_smoke_test is not None else False
 
     # Resolve the Pack ``shared/`` helpers so the export-time I/O contract

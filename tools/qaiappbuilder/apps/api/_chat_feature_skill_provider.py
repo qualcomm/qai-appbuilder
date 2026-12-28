@@ -58,6 +58,7 @@ coupling.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 _log = logging.getLogger("qai.chat.feature_skill_provider")
@@ -135,18 +136,21 @@ class FeatureSkillProvider:
         Defaults to :data:`TOOL_MODE_DIR_MAP`.
     """
 
+    #: ``__call__`` takes a per-conversation ``workspace_root`` override.
+    accepts_workspace_root = True
+
     __slots__ = ("_features_dir", "_map", "_workspace_root", "_app_root")
 
     def __init__(
         self,
         *,
         features_dir: Path,
-        workspace_root: str | None = None,
+        workspace_root: str | Callable[[], str] | None = None,
         app_root: str | None = None,
         tool_mode_dir_map: dict[str, str] | None = None,
     ) -> None:
         self._features_dir = features_dir
-        self._workspace_root = (workspace_root or "").strip() or None
+        self._workspace_root = workspace_root
         # ``app_root`` defaults to the repo root inferred from ``features_dir``.
         # ``features_dir`` is ``<repo_root>/factory/chat_features`` (two levels
         # under the repo root), so the repo root is ``features_dir.parent.parent``
@@ -158,7 +162,9 @@ class FeatureSkillProvider:
         self._app_root = _app or str(features_dir.parent.parent)
         self._map = tool_mode_dir_map if tool_mode_dir_map is not None else TOOL_MODE_DIR_MAP
 
-    def __call__(self, tool_mode: str | None) -> str | None:
+    def __call__(
+        self, tool_mode: str | None, *, workspace_root: str | None = None
+    ) -> str | None:
         """Return the SKILL.md content for ``tool_mode``, or ``None``.
 
         Returns ``None`` when:
@@ -203,10 +209,12 @@ class FeatureSkillProvider:
         # artifacts under the real workspace dir (single source of truth;
         # prevents the SKILL's directory convention from being a no-op
         # that leaves artifacts in the process CWD == repo root).
-        if self._workspace_root and WORKSPACE_PLACEHOLDER in content:
-            content = content.replace(
-                WORKSPACE_PLACEHOLDER, self._workspace_root
-            )
+        configured = self._workspace_root
+        if callable(configured):
+            configured = configured()
+        root = (workspace_root or "").strip() or (configured or "").strip()
+        if root and WORKSPACE_PLACEHOLDER in content:
+            content = content.replace(WORKSPACE_PLACEHOLDER, root)
         # Substitute ``${APP_ROOT}`` with the absolute repo-root path so the
         # agent invokes the bundled scripts by absolute path (exec CWD is the
         # workspace, not the repo root).

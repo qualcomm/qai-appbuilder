@@ -2510,15 +2510,17 @@ def build_chat_services(container: Container) -> ChatServices:
     # override → platform Settings default) so the SKILL.md ``${WORKSPACE}``
     # placeholder is substituted with the real path at injection time.
     # Best-effort: never break chat wiring on a config read failure.
-    try:
-        from ._workspace_resolver import resolve_workspace_root
+    def _current_workspace_root() -> str:
+        try:
+            from ._workspace_resolver import resolve_workspace_root
 
-        _workspace_root = resolve_workspace_root(container)
-    except Exception:  # noqa: BLE001
-        _workspace_root = None
+            return resolve_workspace_root(container)
+        except Exception:  # noqa: BLE001
+            return ""
+
     _feature_skill_provider = FeatureSkillProvider(
         features_dir=_features_dir,
-        workspace_root=_workspace_root,
+        workspace_root=_current_workspace_root,
         app_root=str(container.repo_root),
         tool_mode_dir_map=TOOL_MODE_DIR_MAP,
     )
@@ -2527,7 +2529,7 @@ def build_chat_services(container: Container) -> ChatServices:
         skill_catalog_provider=_skill_catalog_provider,
         app_builder_skill_catalog=_app_builder_catalog_adapter,
         feature_skill_provider=_feature_skill_provider,
-        model_build_workspace_root=_workspace_root,
+        workspace_root_provider=_current_workspace_root,
         app_root=str(container.repo_root),
     )
 

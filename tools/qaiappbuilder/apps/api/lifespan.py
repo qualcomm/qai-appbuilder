@@ -637,6 +637,24 @@ def make_lifespan(
 
                 from ._workspace_resolver import resolve_workspace_root
 
+                # A workspace saved before the file was kept in step with the
+                # database must be in place before anything resolves it.
+                try:
+                    from apps.api._user_prefs_di import FORGE_CONFIG_KEY
+                    from interfaces.http.routes.user_prefs import (
+                        mirror_workspace_setting,
+                    )
+
+                    _saved = await container.user_prefs.load_document_use_case.execute(
+                        FORGE_CONFIG_KEY
+                    )
+                    # A blank saved value must not erase one written into
+                    # the file by hand.
+                    if str((_saved.get("workspace") or {}).get("model_root") or "").strip():
+                        mirror_workspace_setting(container, _saved)
+                except Exception:  # noqa: BLE001 — startup must not fail on this
+                    _log.warning("lifespan.workspace_mirror_failed", exc_info=True)
+
                 _loaded = await skill_capability_loader.load_all(
                     _registry,
                     Path(_repo_root),

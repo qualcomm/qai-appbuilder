@@ -101,7 +101,7 @@ ${WORKSPACE}\<model_name>\*.bin                 REM stray weight beside the work
 ```
 > 🛑 **IRON LAW — never recursively scan `C:\` or `C:\WoS_AI`.** An unbounded scan of a drive root
 > or of the workspace root hangs for 30+ minutes and kills the session (ai-hub SKILL Issue 18).
-> The workspace is always `C:/WoS_AI/<model>/` — that bounded subtree is the *only* place to look.
+> The model workspace is `<working directory>/<model>/` (the system prompt's Working Directory; default `C:/WoS_AI`) — that bounded subtree is the *only* place to look.
 
 **Fix by scenario:**
 

@@ -183,14 +183,14 @@ class FileSystemAppProjectPackager:
         self,
         *,
         repo_root: Path,
-        workspace_root: Path,
+        workspace_root: Path | Callable[[], Path],
         apps_root: Path | Iterable[Path],
         user_pack_root: Path | None = None,
         user_weights_root: Path | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repo_root = Path(repo_root)
-        self._workspace_root = Path(workspace_root)
+        self._workspace_root = workspace_root
         # Accept a single Path (legacy) or an iterable of roots. The
         # repository already scans multiple roots (data/app_builder for
         # user-generated apps + samples/app_builder for built-in demos);
@@ -284,7 +284,8 @@ class FileSystemAppProjectPackager:
         copied = 0
 
         # ── build the zip into a temp file ────────────────────────────────
-        out_dir = self._workspace_root / "app_builder_packages"
+        root = self._workspace_root
+        out_dir = Path(root() if callable(root) else root) / "app_builder_packages"
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:

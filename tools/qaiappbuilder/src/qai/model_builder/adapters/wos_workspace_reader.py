@@ -14,6 +14,7 @@ enforcement live here too — keeping the use case adapter-free.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,11 @@ class WosAiWorkspaceReader:
     ``tmp_path`` instead.
     """
 
-    wos_ai_root: Path = Path("C:/WoS_AI")
+    wos_ai_root: Path | Callable[[], Path] = Path("C:/WoS_AI")
+
+    def _root(self) -> Path:
+        root = self.wos_ai_root
+        return root() if callable(root) else root
 
     async def read(self, *, workdir: Path) -> ModelWorkspace:
         try:
@@ -49,9 +54,9 @@ class WosAiWorkspaceReader:
         # adapter-side because ``WorkspaceReaderPort`` is the boundary
         # at which untrusted user input meets the filesystem.
         try:
-            wos_root_resolved = self.wos_ai_root.resolve(strict=False)
+            wos_root_resolved = self._root().resolve(strict=False)
         except OSError:
-            wos_root_resolved = self.wos_ai_root
+            wos_root_resolved = self._root()
 
         try:
             resolved.relative_to(wos_root_resolved)

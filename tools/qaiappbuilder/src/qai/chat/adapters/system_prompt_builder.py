@@ -1436,6 +1436,13 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
     override) and ``self.skill_content`` (static fallback) still win
     so existing tests / explicit overrides remain authoritative."""
 
+    workspace_root_provider: Callable[[], str] | None = None
+    """Returns the configured workspace root at the time of the request.
+
+    Wins over :attr:`model_build_workspace_root`, so a changed setting
+    applies without a restart.
+    """
+
     model_build_workspace_root: str | None = None
     """Configured model-builder workspace root (default ``C:/WoS_AI``).
 
@@ -1459,6 +1466,12 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
     left verbatim."""
 
 
+    def current_workspace_root(self) -> str:
+        """The global workspace root as configured right now (may be empty)."""
+        if self.workspace_root_provider is not None:
+            return (self.workspace_root_provider() or "").strip()
+        return (self.model_build_workspace_root or "").strip()
+
     def _effective_workspace_root(self, extra: dict) -> str:
         """Resolve the workspace root for this request.
 
@@ -1472,7 +1485,7 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         override = (extra or {}).get("_session_workspace_root")
         if isinstance(override, str) and override.strip():
             return override.strip()
-        return self.model_build_workspace_root or ""
+        return self.current_workspace_root()
 
     def _effective_app_root(self) -> str:
         """Resolve the absolute install/repo root for ``${APP_ROOT}``.
@@ -1886,7 +1899,13 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         effective_skill_text = skill_text
         if not effective_skill_text and self.feature_skill_provider is not None:
             try:
-                effective_skill_text = self.feature_skill_provider(tool_mode)
+                if getattr(self.feature_skill_provider, "accepts_workspace_root", False):
+                    effective_skill_text = self.feature_skill_provider(
+                        tool_mode,
+                        workspace_root=self._effective_workspace_root(extra),
+                    )
+                else:
+                    effective_skill_text = self.feature_skill_provider(tool_mode)
             except Exception:  # noqa: BLE001 — best-effort; never break prompt
                 effective_skill_text = None
 
