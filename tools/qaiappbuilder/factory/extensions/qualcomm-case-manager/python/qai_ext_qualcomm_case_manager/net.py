@@ -14,6 +14,7 @@ followed (so an Authorization header cannot be carried to another host).
 from __future__ import annotations
 
 import ssl
+import sys
 import urllib.request
 from typing import Any
 
@@ -40,6 +41,22 @@ def build_opener() -> urllib.request.OpenerDirector:
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     return urllib.request.build_opener(*handlers)
+
+
+def uses_pac() -> bool:
+    """Whether Windows is set to find its proxy with a script (PAC), which urllib does not read."""
+    if sys.platform != "win32":
+        return False
+    import winreg  # noqa: PLC0415 - Windows only
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            return bool(winreg.QueryValueEx(key, "AutoConfigURL")[0])
+    except OSError:
+        return False
 
 
 def open_url(request: urllib.request.Request, timeout: float):

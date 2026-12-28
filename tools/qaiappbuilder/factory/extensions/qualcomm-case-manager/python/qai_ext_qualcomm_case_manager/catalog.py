@@ -215,6 +215,14 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "附件“{name}”在检查之后发生了变化（{old} -> {new} 字节），请重新检查草稿。",
         "zh-TW": "附件「{name}」在檢查之後發生了變化（{old} -> {new} 位元組），請重新檢查草稿。",
     },
+    "The network or TLS request failed; nothing was retried. If your network needs a proxy to reach {host}, enter it in the app under App Config > Network Proxy > Proxy URL.": {
+        "zh-CN": "网络或 TLS 请求失败，没有重试。如果你的网络需要代理才能访问 {host}，请在应用的“应用配置 → 网络代理 → 代理地址”中填写。",
+        "zh-TW": "網路或 TLS 請求失敗，沒有重試。如果你的網路需要代理才能存取 {host}，請在應用的「應用設定 → 網路代理 → 代理位址」中填寫。",
+    },
+    "The network or TLS request failed; nothing was retried. This computer finds its proxy with a script (PAC), which is not read here: enter the proxy needed for {host} in the app under App Config > Network Proxy > Proxy URL.": {
+        "zh-CN": "网络或 TLS 请求失败，没有重试。本机用脚本（PAC）自动查找代理，这里不会读取它：请在应用的“应用配置 → 网络代理 → 代理地址”中填写访问 {host} 所需的代理。",
+        "zh-TW": "網路或 TLS 請求失敗，沒有重試。本機用指令碼（PAC）自動尋找代理，這裡不會讀取它：請在應用的「應用設定 → 網路代理 → 代理位址」中填寫存取 {host} 所需的代理。",
+    },
     "CaseType is not a documented value.": {
         "zh-CN": "CaseType 不是文档中列出的取值。",
         "zh-TW": "CaseType 不是文件中列出的取值。",
@@ -231,9 +239,9 @@ CATALOG: dict[str, dict[str, str]] = {
         "zh-CN": "请确认客户项目类型（wireless-device 或 other）。",
         "zh-TW": "請確認客戶專案類型（wireless-device 或 other）。",
     },
-    "Comment exceeds 4,000 characters; use an attachment instead.": {
-        "zh-CN": "评论超过 4000 个字符，请改用附件上传。",
-        "zh-TW": "評論超過 4000 個字元，請改用附件上傳。",
+    "Comment is {size} bytes; the limit is 4,000 bytes (UTF-8), about 1,300 Chinese characters. Shorten it or use an attachment instead.": {
+        "zh-CN": "评论有 {size} 字节，上限是 4000 字节（UTF-8，约 1300 个汉字）。请缩短，或改用附件上传。",
+        "zh-TW": "評論有 {size} 位元組，上限是 4000 位元組（UTF-8，約 1300 個中文字）。請縮短，或改用附件上傳。",
     },
     "CustomerProjectId {value} is not a project of this account. Use the id returned by case_query projects.": {
         "zh-CN": "CustomerProjectId {value} 不是此账号下的项目。请使用 case_query projects 返回的 id。",

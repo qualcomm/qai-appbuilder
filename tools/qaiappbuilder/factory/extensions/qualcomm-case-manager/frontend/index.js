@@ -829,6 +829,9 @@ export function activate(host) {
         };
         const fixedTypes = () => (((options.value && options.value.project_types) || ["other", "wireless-device"]).map((v) => ({ value: v, label: v })));
 
+        const COMMENT_MAX_BYTES = 4000; // the same limit as payload.py, counted in UTF-8
+        const commentBytes = () => new TextEncoder().encode(draft.value.comment || "").length;
+
         const existingForm = () => [
           h("label", { style: col }, [
             h("span", { style: { ...labelStyle, color: !draft.value.case_number ? danger : labelStyle.color } }, labelOf("case_number") + " *"),
@@ -836,9 +839,11 @@ export function activate(host) {
               onInput: (e) => { draft.value.case_number = e.target.value.trim(); edited(); } }),
           ]),
           h("label", { style: col }, [
-            h("span", { style: labelStyle }, tr("评论（最多 4000 个字符，可留空）", "Comment (at most 4000 characters, may be empty)")),
+            h("span", { style: labelStyle }, tr("评论（最多 4000 字节，约 1300 个汉字，可留空）", "Comment (at most 4000 bytes, about 1300 Chinese characters, may be empty)")),
             h("textarea", { value: draft.value.comment || "", rows: 8, class: "config-input", disabled: busy.value, style: { resize: "vertical" }, "data-testid": "case-f-comment",
               onInput: (e) => { draft.value.comment = e.target.value; edited(); } }),
+            h("span", { style: { ...muted, color: commentBytes() > COMMENT_MAX_BYTES ? danger : muted.color }, "data-testid": "case-comment-bytes" },
+              commentBytes() + " / " + COMMENT_MAX_BYTES + " " + tr("字节", "bytes")),
           ]),
           h("label", { style: col }, [
             h("span", { style: { ...labelStyle, color: draft.value.comment && !draft.value.contact_email ? danger : labelStyle.color } },

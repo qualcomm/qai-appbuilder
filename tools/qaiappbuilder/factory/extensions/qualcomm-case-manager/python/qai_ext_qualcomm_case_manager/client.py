@@ -39,6 +39,18 @@ INTERNAL_ERROR_READ = (
 )
 
 
+NETWORK_FAILED = "The network or TLS request failed; nothing was retried."
+NETWORK_FAILED_NO_PROXY = (
+    "The network or TLS request failed; nothing was retried. If your network needs a proxy to "
+    "reach {host}, enter it in the app under App Config > Network Proxy > Proxy URL."
+)
+NETWORK_FAILED_PAC = (
+    "The network or TLS request failed; nothing was retried. This computer finds its proxy with "
+    "a script (PAC), which is not read here: enter the proxy needed for {host} in the app under "
+    "App Config > Network Proxy > Proxy URL."
+)
+
+
 def _error_detail(raw: bytes) -> dict[str, Any]:
     """What the service said about an error: its own fields only, never the whole body.
 
@@ -61,6 +73,20 @@ def _error_detail(raw: bytes) -> dict[str, Any]:
     if not found:
         found["Body"] = json.dumps(body, ensure_ascii=False)[:_SNIPPET_MAX]
     return found
+
+
+def _network_error(request: Request, exc: Exception) -> CaseError:
+    """A request that got no answer. The exception text may contain a whole pre-signed URL, so
+    only type names and the host name are passed on."""
+    host = urlsplit(request.full_url).hostname or ""
+    details = {"failure_type": type(exc).__name__, "host": host}
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, BaseException):
+        details["cause"] = type(reason).__name__
+    message = NETWORK_FAILED
+    if not isinstance(exc, ValueError) and not config.read_proxy_url():
+        message = NETWORK_FAILED_PAC if net.uses_pac() else NETWORK_FAILED_NO_PROXY
+    return CaseError(message, uncertain=True, details=details, host=host)
 
 
 def _json_bytes(value: Any) -> bytes:
@@ -132,12 +158,7 @@ class CaseClient:
         except CaseError:
             raise
         except (URLError, TimeoutError, OSError, HTTPException, ValueError) as exc:
-            # the exception text may contain a whole pre-signed URL: never pass it on
-            raise CaseError(
-                "The network or TLS request failed; nothing was retried.",
-                uncertain=True,
-                details={"failure_type": type(exc).__name__},
-            ) from None
+            raise _network_error(request, exc) from None
 
     def api(self, method: str, path: str, body: Any = None) -> dict:
         data = None if body is None else _json_bytes(body)

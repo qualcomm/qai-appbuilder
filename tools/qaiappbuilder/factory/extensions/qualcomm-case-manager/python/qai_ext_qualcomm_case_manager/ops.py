@@ -507,6 +507,7 @@ def _upload_all(
                 else "rejected",
                 error=client.safe(err.result()),
             )
+            _log_upload_failure(err, receipt)
             lines.append(
                 Msg(
                     "- {name}: FAILED ({reason}). Receipt {receipt}; the case is kept.",
@@ -626,6 +627,19 @@ def _log_failure(what: str, exc: CaseError, receipt: Receipt) -> None:
         what,
         status,
         exc.uncertain,
+        receipt.path,
+    )
+
+
+def _log_upload_failure(exc: CaseError, receipt: Receipt) -> None:
+    """One log line per failed attachment. No file name, URL or response body."""
+    details = exc.details
+    log.error(
+        "upload failed: stage=%s failure_type=%s host=%s http_status=%s receipt=%s",
+        receipt.data.get("stage", "-"),
+        details.get("cause") or details.get("failure_type", "-"),
+        details.get("host", "-"),
+        details.get("http_status", "-"),
         receipt.path,
     )
 

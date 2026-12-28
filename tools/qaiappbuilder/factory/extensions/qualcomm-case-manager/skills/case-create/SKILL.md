@@ -106,7 +106,7 @@ description: 仅用于“写”：把问题整理成一份新的高通 case 草�
 
 ## 6. 补充已有 case
 
-用 `case_save_draft`（`mode: "existing"`）保存：`case_number`、`comment`（最多 4000 字符，更长的内容作为附件）、
+用 `case_save_draft`（`mode: "existing"`）保存：`case_number`、`comment`（最多 4000 字节的 UTF-8，约 1300 个汉字，更长的内容作为附件）、
 `contact_email`、附件路径。评论里加了证据时，说明用途、大小和采集窗口。同样请用户在“审阅并提交”里确认。
 一份草稿里评论和附件分别记录结果；case 已更新后草稿不再保留。
 

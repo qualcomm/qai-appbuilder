@@ -46,7 +46,7 @@ PRIORITIES = {
     "Escalate To TAM",
 }
 PROJECT_TYPES = {"wireless-device", "other"}
-COMMENT_MAX = 4000
+COMMENT_MAX = 4000  # bytes of UTF-8, not characters: a Chinese character takes three
 
 # What the dialog's dropdowns offer, in display order: the five values the document defines
 # for ``priority`` (Rev. H, 3.1.2.2 / 3.1.8.2), written as in its JSON request example
@@ -124,7 +124,12 @@ def validate_payload(data: Any, project_type: str, require_test_case: bool = Fal
 
 def check_comment(text: Any) -> str:
     require_text(text, "Comment")
-    # conservative for APIs that count UTF-16 code units
-    if len(text.encode("utf-16-le")) // 2 > COMMENT_MAX:
-        raise CaseError("Comment exceeds 4,000 characters; use an attachment instead.")
+    # the service stores a comment in a field limited by bytes and answers a bare HTTP 400 beyond it
+    size = len(text.encode("utf-8"))
+    if size > COMMENT_MAX:
+        raise CaseError(
+            "Comment is {size} bytes; the limit is 4,000 bytes (UTF-8), about 1,300 Chinese "
+            "characters. Shorten it or use an attachment instead.",
+            size=size,
+        )
     return text

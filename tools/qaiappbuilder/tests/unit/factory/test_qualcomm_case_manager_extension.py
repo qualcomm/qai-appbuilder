@@ -406,7 +406,7 @@ def test_saving_still_rejects_wrong_values(world) -> None:
     assert "not an existing file" in h(
         **base, fields=_fields(), attachments=[str(world.tmp / "no.zip")]
     )
-    assert "4,000" in h(mode="existing", case_number="00012345", comment="x" * 4001)
+    assert "4,000 bytes" in h(mode="existing", case_number="00012345", comment="x" * 4001)
     assert "digit" in h(mode="existing", case_number="12-3", comment="c")
 
 
@@ -1051,6 +1051,34 @@ def test_case_is_kept_when_read_back_or_attachment_fails(world) -> None:
     assert len([c for c in world.api.writes() if c["path"].endswith("/cases")]) == 1
 
 
+@pytest.mark.parametrize(
+    ("proxy", "pac", "expected", "absent"),
+    [
+        (None, False, "If your network needs a proxy", "(PAC)"),
+        (None, True, "(PAC)", "If your network needs a proxy"),
+        (PROXY, True, "nothing was retried", "Proxy URL"),
+    ],
+)
+def test_a_failed_upload_points_at_the_proxy_and_is_logged(  # noqa: PLR0917 - fixtures
+    world, monkeypatch, caplog, proxy, pac, expected, absent
+) -> None:
+    _creds(world)
+    world.env.proxy = proxy
+    monkeypatch.setattr(sys.modules[f"{world.prefix}.net"], "uses_pac", lambda: pac)
+    world.api.fail[("PUT", "S3")] = urllib.error.URLError(ConnectionResetError(S3))
+    r = _route(world, "POST", "write/prepare", {"draft_id": _save_new(world)})
+    with caplog.at_level(logging.INFO):
+        out = _route(world, "POST", "write/confirm", {"token": r["token"]})
+
+    assert expected in out["message"] and absent not in out["message"]
+    [line] = [m for m in caplog.messages if "upload failed" in m]
+    assert "stage=upload_url_received" in line and "failure_type=ConnectionResetError" in line
+    assert "host=bucket.s3.us-east-1.amazonaws.com" in line
+    for secret in ("X-Amz-Signature", "proxy-pass", "logs.zip"):
+        assert secret not in line
+    assert "X-Amz-Signature" not in out["message"] and "proxy-pass" not in out["message"]
+
+
 def _seen_uploads(world) -> tuple[list[str], list[str]]:
     """(starts, content types) of the uploads the fake service has seen."""
     starts = [
@@ -1396,6 +1424,9 @@ def test_every_message_has_both_chinese_translations(world) -> None:
     client_mod = sys.modules[f"{world.prefix}.client"]
     used |= {
         client_mod.INTERNAL_ERROR_READ,
+        client_mod.NETWORK_FAILED,
+        client_mod.NETWORK_FAILED_NO_PROXY,
+        client_mod.NETWORK_FAILED_PAC,
         "Creating the case",
         "Adding the comment",
         "Check the fields and conditional requirements.",
@@ -1877,10 +1908,13 @@ def test_local_validation_helpers() -> None:
             payload.case_number(bad)
     with pytest.raises(errors.CaseError):
         payload.email_address("not-an-email")
-    # a comment is counted in UTF-16 units: an emoji is two
-    assert payload.check_comment("a" * 3998 + "ok")
-    with pytest.raises(errors.CaseError):
-        payload.check_comment("😀" * 2001)
+    # a comment is limited in UTF-8 bytes: a Chinese character is three, an emoji four
+    for fits in ("a" * 4000, "中" * 1333 + "a", "😀" * 1000):
+        assert payload.check_comment(fits) == fits
+    for too_long in ("a" * 4001, "中" * 1334, "😀" * 1001):
+        with pytest.raises(errors.CaseError) as refused:
+            payload.check_comment(too_long)
+        assert f"{len(too_long.encode())} bytes" in str(refused.value)
     red = errors.redact(
         {"Authorization": "Basic abc", "m": "Basic QWxhZGRpbg== https://s3/x?Signature=1 pw"},
         ("pw",),

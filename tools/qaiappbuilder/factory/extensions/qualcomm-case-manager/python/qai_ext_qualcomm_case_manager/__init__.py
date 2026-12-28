@@ -129,7 +129,10 @@ _DRAFT_SCHEMA = {
         "require_test_case": {"type": "boolean"},
         "fields": {"type": "object", "description": "Case fields (mode=new)."},
         "case_number": {"type": "string", "description": "Existing case, digits as a string."},
-        "comment": {"type": "string", "description": "At most 4000 characters."},
+        "comment": {
+            "type": "string",
+            "description": "At most 4000 bytes of UTF-8 (about 1300 Chinese characters).",
+        },
         "contact_email": {"type": "string"},
         "attachments": {"type": "array", "items": {"type": ["string", "object"]}},
         "draft_id": {
