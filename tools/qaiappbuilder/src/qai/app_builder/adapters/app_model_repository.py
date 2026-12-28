@@ -17,6 +17,7 @@ domain layer JSON-free.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from qai.platform.persistence import Database
 
 __all__ = ["SqliteAppModelRepository"]
+
+_log = logging.getLogger("qai.app_builder.adapters.app_model_repository")
 
 
 _INSERT_OR_REPLACE_SQL = (
@@ -94,7 +97,17 @@ class SqliteAppModelRepository:
                 operation="app_model.list",
                 cause=exc,
             ) from exc
-        return tuple(self._row_to_model(r) for r in rows)
+        models: list[AppModelDefinition] = []
+        for row in rows:
+            # An id stored before today's rules (such as "..") must not take
+            # the whole list down with it.
+            try:
+                AppModelId(value=str(row[0]))
+            except ValueError as exc:
+                _log.warning("app_model.list_skipped_bad_id: %s", exc)
+                continue
+            models.append(self._row_to_model(row))
+        return tuple(models)
 
     async def get(self, model_id: AppModelId) -> AppModelDefinition:
         try:

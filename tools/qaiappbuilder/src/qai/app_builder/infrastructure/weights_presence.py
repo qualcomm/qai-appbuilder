@@ -37,6 +37,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from qai.app_builder.domain.manifest_paths import anchor_manifest_path
+
 __all__ = ["FileSystemWeightsPresence"]
 
 
@@ -114,21 +116,13 @@ class FileSystemWeightsPresence:
         """
         if not install_path:
             return False
-        # Absolute path — anchor-agnostic.
-        raw = Path(install_path)
-        if raw.is_absolute():
-            return raw.exists()
-        # Built-in anchor.
-        if self._repo_root is not None:
-            if self._resolve_install_path(
-                install_path, weights_root=self._repo_root
-            ).exists():
-                return True
-        # User anchor.
-        if self._user_weights_root is not None:
-            if self._resolve_install_path(
-                install_path, weights_root=self._user_weights_root
-            ).exists():
+        # Built-in anchor, then user anchor. A path that would leave its
+        # anchor (absolute or "..") never counts as present.
+        for root in (self._repo_root, self._user_weights_root):
+            if root is None:
+                continue
+            candidate = anchor_manifest_path(install_path, root)
+            if candidate is not None and candidate.exists():
                 return True
         return False
 

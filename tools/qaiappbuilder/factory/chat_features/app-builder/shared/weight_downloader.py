@@ -144,9 +144,9 @@ def download_with_progress(
 ) -> None:
     """Stream-download ``url`` to ``dest`` with periodic progress events.
 
-    SSL cert verification is disabled (matches the QAI Appbuilder SampleApp
-    behaviour; the AWS bucket cert chain occasionally fails verification on
-    Windows ARM64). ``urlopen`` automatically routes through any
+    The server certificate is verified against the system store. Only OpenSSL's
+    strict X.509 check is off: corporate proxy certificates often fail it while
+    chain and host name are fine. ``urlopen`` automatically routes through any
     ``HTTPS_PROXY`` / ``ALL_PROXY`` env var the apps/api wiring root injected
     for the global proxy (缺口 10); when none is set it connects directly.
 
@@ -155,8 +155,7 @@ def download_with_progress(
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
 
     req = Request(url, headers={"User-Agent": "Mozilla/5.0 qai-weight-downloader"})
     last_pct = -1.0

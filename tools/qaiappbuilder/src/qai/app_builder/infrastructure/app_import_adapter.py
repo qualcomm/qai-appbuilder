@@ -66,6 +66,10 @@ from qai.app_builder.domain.import_plan import (
     ImportPlan,
     ImportPlanItem,
 )
+from qai.app_builder.domain.manifest_paths import (
+    anchor_manifest_path,
+    manifest_path_error,
+)
 from qai.app_builder.domain.taxonomy import (
     Taxonomy,
     manifest_taxonomy_segments,
@@ -881,6 +885,15 @@ class FileSystemAppImportAdapter:
             # <target_pack_root>/<id>/ dir here (bug D). Let commit decide
             # whether this is a hard error or an acceptable DB-only import.
             return None
+        # The manifest is untrusted and commit does not repeat the dry run:
+        # refuse unsafe paths before anything is written.
+        unsafe = _unsafe_manifest_paths(_read_pack_manifest(src))
+        if unsafe:
+            raise PersistenceError(
+                "app_builder.import.unsafe_manifest_path",
+                f"cannot import {item.model_id.value!r}: {'; '.join(unsafe)}",
+                operation="import.commit",
+            )
 
         dest = target_pack_root / item.model_id.value
         # Ensure the target anchor dir exists (user_pack_root under data_dir
@@ -1075,10 +1088,16 @@ class FileSystemAppImportAdapter:
                     if isinstance(ip, str) and ip:
                         install_paths.append(ip)
         for ip in dict.fromkeys(install_paths):  # de-dup, preserve order
-            rel = Path(ip)
-            dest = (
-                rel if rel.is_absolute() else (weights_root / rel)
-            )
+            dest = anchor_manifest_path(ip, weights_root)
+            if dest is None:
+                raise PersistenceError(
+                    "app_builder.import.unsafe_manifest_path",
+                    (
+                        f"cannot stage weights for {model_id!r}: installPath {ip!r} "
+                        f"{manifest_path_error(ip) or 'escapes the weights root'}"
+                    ),
+                    operation="import.commit",
+                )
             bin_name = dest.name
             src_bin = weights_src_dir / bin_name
             if not src_bin.is_file():
@@ -1773,7 +1792,37 @@ def _validate_pack_dir(pack_dir: Path, candidate: dict) -> list[str]:
         weights_dir = pack_dir / "weights"
         for missing in _missing_variant_weights(manifest, weights_dir):
             errors.append(missing)
+        errors.extend(_unsafe_manifest_paths(manifest))
 
+    return errors
+
+
+def _read_pack_manifest(pack_dir: Path) -> dict:
+    """``manifest.json`` of a Pack source, or ``{}`` when absent or unreadable."""
+    try:
+        data = json.loads((pack_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _unsafe_manifest_paths(manifest: dict) -> list[str]:
+    """Errors for weight paths that are not relative paths below the weights root."""
+    errors: list[str] = []
+    variants = manifest.get("variants")
+    blocks = [("", manifest)]
+    if isinstance(variants, list):
+        blocks += [(f"variants[{i}].", v) for i, v in enumerate(variants) if isinstance(v, dict)]
+    for prefix, block in blocks:
+        assets = block.get("assets")
+        ip = assets.get("installPath") if isinstance(assets, dict) else None
+        if isinstance(ip, str) and ip and (reason := manifest_path_error(ip)):
+            errors.append(f"manifest {prefix}assets.installPath {ip!r} {reason}")
+        runtime = block.get("runtime")
+        bins = runtime.get("contextBins") if isinstance(runtime, dict) else None
+        for b in bins if isinstance(bins, list) else []:
+            if isinstance(b, str) and b and (reason := manifest_path_error(b)):
+                errors.append(f"manifest {prefix}runtime.contextBins {b!r} {reason}")
     return errors
 
 

@@ -128,12 +128,12 @@ Three methods (preference order): A. Parse AI Hub HTML; B. webfetch HuggingFace;
 ## Step 3 — Download & Extract
 
 ```python
-exec('curl -k -L "<url>" -o "C:/WoS_AI/<model>/<file>.zip" --create-dirs', timeout=300)
+exec('curl --ssl-revoke-best-effort -L "<url>" -o "C:/WoS_AI/<model>/<file>.zip" --create-dirs', timeout=300)
 import zipfile
 zipfile.ZipFile("C:/WoS_AI/<model>/<file>.zip").extractall("C:/WoS_AI/<model>/")
 ```
 
-> Always `curl -k` (Issue 19: SSL on WoS). Always `zipfile`, NEVER `tar`.
+> Keep certificate verification on: never `curl -k`. On WoS add `--ssl-revoke-best-effort` (Issue 19). Always `zipfile`, NEVER `tar`.
 
 ---
 
@@ -219,7 +219,7 @@ Read the relevant `### Issue N:` section when your run hits one.
 |----------|--------|-----------|
 | **Crashes / hangs** | 9, 12, 18, 20 | `QNNConfig.Config()` before load; input order = `getInputName()` order; NEVER full-disk scan; `del model` before `os._exit` |
 | **Wrong numerics** | 5, 7, 15 | ufp16 dtype trap (manual dequant); trust runtime shapes; NHWC vs NCHW per format |
-| **Download / SSL** | 1, 3, 19 | zipfile not tar; timeout=300; `curl -k` always |
+| **Download / SSL** | 1, 3, 19 | zipfile not tar; timeout=300; verify certificates, never `curl -k` |
 | **ARM64 / env** | 2, 4, 6 | PortableGit shell; `sys.stdout.reconfigure(encoding='utf-8')`; pre-import mocks for missing native pkgs |
 | **Multi-model** | 13, 16, 17 | multi-`.bin` package; ASR trio same package; verify input energy ≥ 1e-3 |
 | **Warnings (safe)** | 8, 10, 11, 14 | qai_appbuilder only for NPU; separate processes for baseline; file-mapping warning; external .data weights |
@@ -235,7 +235,7 @@ Read the relevant `### Issue N:` section when your run hits one.
 0.5  NOTES    read models/<model_id>/NOTES.md  ← MANDATORY FIRST (skip Steps 1–4 if exists)
 1.   lookup   AI Hub HTML / HuggingFace / S3 construct → download URL  (→ workflow-details.md)
 2.   format   QNN_CONTEXT_BINARY > QNN_DLC > ONNX(CPU only)
-3.   download curl -k -L → C:/WoS_AI/<model>/  ; zipfile.extractall  (NEVER tar, Issue 19: -k)
+3.   download curl --ssl-revoke-best-effort -L → C:/WoS_AI/<model>/  ; zipfile.extractall  (NEVER tar, never -k)
 4.   metadata read metadata.json → shapes, dtypes, quant params
 5.   infer    <python_arm64_venv on ARM64 | python_runtime_venv on x64> infer_*.py  (→ workflow-details.md)
 6.   results  ignore non-fatal HTP warnings; cold start normal
