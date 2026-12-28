@@ -13,7 +13,7 @@ const rows = [
   { model_id: "m1", name: "squeezenet1_1_float", type: "ONNX", device: null, origin: "uploaded", intermediate: false },
 ];
 const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
-  if (path.endsWith("/host")) return { default_site: "china", download_dir: "C:/WoS_AI", has_token: { china: true, global: false }, chipset: "chip-x", release: "" };
+  if (path.endsWith("/host")) return { default_site: "china", download_dir: "C:/WoS_AI", has_token: { china: true, global: false }, chipset: "qualcomm-snapdragon-x-elite", release: "" };
   if (path.endsWith("/hub/releases")) return { items: ["0.70.0", "0.69.0"] };
   if (path.includes("/packages")) {
     const base = { runtime: "onnx", precision: "float", chipset: "", chipset_name: "", qairt: "2.51.0.1" };
@@ -61,6 +61,7 @@ vi.mock("@/composables/useToast", () => ({ useToast: () => toast }));
 vi.mock("@/stores/ui", () => ({ useUiStore: () => ({ locale: "zh-CN" }) }));
 vi.mock("@/locales", () => ({ getAppI18nGlobal: () => ({ mergeLocaleMessage: vi.fn(), t: (k: string) => k }) }));
 
+import { enqueueChatFill } from "@/composables/chat/usePendingChatSubmit";
 import { modeToolbarOf, visibleOverlays } from "./extensionRegistry";
 import { loadExtensionFrontend, useExtensionFrontend } from "./useExtensionFrontend";
 
@@ -220,7 +221,25 @@ describe("ai-hub panel", () => {
     expect(JSON.stringify(chosen[2])).toContain("0.69.0");
     await w.get('[data-testid="mh-view"]').trigger("click");
     await flushPromises();
-    expect(apiJson.mock.calls.at(-1)![1]).toContain("/hub/models/net/packages?chipset=chip-x");
+    expect(apiJson.mock.calls.at(-1)![1]).toContain("/hub/models/net/packages?chipset=qualcomm-snapdragon-x-elite");
+    // local conversion only writes the request into the chat box
+    await w.get('[data-testid="mh-convert"]').trigger("click");
+    expect((w.get('[data-testid="mh-publish"]').element as HTMLInputElement).checked).toBe(false);
+    expect(w.find('[data-testid="mh-dataset"]').exists()).toBe(false); // FP16 needs no data
+    // this computer is an X Elite, so it is the default target
+    expect((w.get('[data-testid="mh-target"]').element as HTMLSelectElement).value).toBe("local");
+    await w.get('[data-testid="mh-target"]').setValue("v81");
+    await w.get('[data-testid="mh-precision"]').setValue("w8a8");
+    await w.get('[data-testid="mh-dataset-folder"]').trigger("click");
+    await flushPromises();
+    await w.get('[data-testid="mh-convert-submit"]').trigger("click");
+    const asked = vi.mocked(enqueueChatFill).mock.calls.at(-1)![0];
+    expect(asked).toContain("C:/ws/models/net/net.onnx");
+    expect(asked).toContain("W8A8");
+    expect(asked).toContain("ext.ai_hub.askHtp: v81");
+    expect(asked).toContain("E:/picked");
+    expect(asked).toContain("ext.ai_hub.askNoPublish");
+    expect(w.emitted("close")).toHaveLength(1);
     // a downloaded file goes to the compile form of the same window
     await w.get('[data-testid="mh-compile"]').trigger("click");
     await flushPromises();

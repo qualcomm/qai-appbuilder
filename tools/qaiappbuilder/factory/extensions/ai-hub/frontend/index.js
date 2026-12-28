@@ -21,6 +21,25 @@ const SUFFIXES = {
   compile: [".onnx", ".pt", ".pt2", ".onnx.zip"],
   profile: [".onnx", ".onnx.zip", ".tflite", ".dlc", ".bin"],
 };
+// source models the model-builder skill converts on this computer
+const CONVERTIBLE = [".onnx", ".pt", ".pt2"];
+const PRECISIONS = ["fp32", "fp16", "w8a16", "w8a8", "w8a8b8", "w4a16", "w4a8"];
+// a context binary only runs on the HTP version it was built for
+const HTP_DEVICES = [
+  ["v81", "Snapdragon X2 Elite / 8 Elite Gen 5"],
+  ["v79", "Snapdragon 8 Elite"],
+  ["v75", "Snapdragon 8 Gen 3"],
+  ["v73", "Snapdragon X Elite / X Plus / 8 Gen 2"],
+  ["v69", "Snapdragon 8 Gen 1"],
+  ["v68", "QCM6490 / 8cx Gen 3"],
+];
+const HOST_HTP = {
+  "qualcomm-snapdragon-x-elite": "v73",
+  "qualcomm-snapdragon-x-plus-8-core": "v73",
+  "qualcomm-snapdragon-x2-elite": "v81",
+};
+// integer quantization needs calibration data
+const needsDataset = (precision) => precision.startsWith("w");
 
 const EN = {
   hubModels: "Public models", hubTasks: "Downloads", hubSearch: "Search model name or ID", allUses: "All use cases", hubEmpty: "No matching models.",
@@ -28,6 +47,7 @@ const EN = {
   noVersions: "The version list could not be read. Choose Refresh to try again.", hubBack: "Back to models",
   thisChip: "This computer", allChips: "All chips", noPackages: "No package for this chip. Choose All chips to see the others.",
   anyChip: "Any", colFormat: "Format", colPrecision: "Precision", downloaded: "Downloaded", cloudCompile: "Cloud compile", cloudProfile: "Cloud profile",
+  localConvert: "Convert on this computer", precision: "Quantization precision", dataset: "Calibration data", pickFolder: "Folder...", pickDataset: "File...", publish: "Publish to App Builder", target: "Target device", thisComputer: "This computer", dlcOnly: "Not set: DLC only", askLocal: "Target device: this computer, HTP", askHtp: "Target HTP version, for --htp_version of the context binary", askDlc: "No target device: produce the DLC only, no context binary (.bin).", fillChat: "Put in chat", convertHint: "The request is put in the chat box for Model Builder; nothing runs until you send it.", datasetHint: "Real and varied samples. Left empty, you are asked for them in the chat.", askConvert: "Use the model-builder skill to convert the model", askPrecision: "Precision", askDataset: "Use this calibration data", askPublish: "After the conversion, import the model into App Builder.", askNoPublish: "Only convert; do not import it into App Builder.",
   searchDownloads: "Search model, format or state", noDownloads: "No downloads yet.", cancel: "Cancel", s_unpacking: "Unpacking",
   confirmClearDownloads: "Delete all finished download records? Downloaded files are kept.",
   mode: "Model Center", site: "Site", china: "China", global: "Global",
@@ -63,6 +83,7 @@ const ZH_CN = {
   noVersions: "版本列表读取失败,请点“刷新”重试。", hubBack: "返回模型列表",
   thisChip: "本机芯片", allChips: "全部芯片", noPackages: "没有适合该芯片的包。选择“全部芯片”查看其他包。",
   anyChip: "通用", colFormat: "格式", colPrecision: "精度", downloaded: "已下载", cloudCompile: "云端编译", cloudProfile: "云端测速",
+  localConvert: "本地转换", precision: "量化精度", dataset: "校准数据集", pickFolder: "选文件夹...", pickDataset: "选文件...", publish: "发布到 App Builder", target: "目标设备", thisComputer: "本机", dlcOnly: "不指定:只生成 DLC", askLocal: "目标设备是本机,HTP 版本", askHtp: "目标 HTP 版本(生成 context binary 时用作 --htp_version)", askDlc: "不指定目标设备:只生成 DLC,不生成 context binary(.bin)。", fillChat: "填入对话框", convertHint: "请求会填到对话框里交给 Model Builder,您发送后才开始执行。", datasetHint: "请使用真实、多样的样本。留空时会在对话中向您询问。", askConvert: "请使用 model-builder 技能转换模型", askPrecision: "精度", askDataset: "使用这些数据做校准", askPublish: "转换完成后导入 App Builder。", askNoPublish: "只做转换,不要导入 App Builder。",
   searchDownloads: "搜索模型、格式或状态", noDownloads: "还没有下载记录。", cancel: "取消", s_unpacking: "解压中",
   confirmClearDownloads: "删除所有已结束的下载记录?已下载的文件会保留。",
   mode: "模型中心", site: "站点", china: "中国站", global: "全球站",
@@ -98,6 +119,7 @@ const ZH_TW = {
   noVersions: "版本清單讀取失敗,請按「重新整理」重試。", hubBack: "返回模型清單",
   thisChip: "本機晶片", allChips: "全部晶片", noPackages: "沒有適合該晶片的套件。選擇「全部晶片」查看其他套件。",
   anyChip: "通用", colFormat: "格式", colPrecision: "精度", downloaded: "已下載", cloudCompile: "雲端編譯", cloudProfile: "雲端測速",
+  localConvert: "本地轉換", precision: "量化精度", dataset: "校準資料集", pickFolder: "選資料夾...", pickDataset: "選檔案...", publish: "發佈到 App Builder", target: "目標裝置", thisComputer: "本機", dlcOnly: "不指定:只產生 DLC", askLocal: "目標裝置是本機,HTP 版本", askHtp: "目標 HTP 版本(產生 context binary 時用作 --htp_version)", askDlc: "不指定目標裝置:只產生 DLC,不產生 context binary(.bin)。", fillChat: "填入對話框", convertHint: "請求會填到對話框裡交給 Model Builder,您送出後才開始執行。", datasetHint: "請使用真實、多樣的樣本。留空時會在對話中向您詢問。", askConvert: "請使用 model-builder 技能轉換模型", askPrecision: "精度", askDataset: "使用這些資料做校準", askPublish: "轉換完成後匯入 App Builder。", askNoPublish: "只做轉換,不要匯入 App Builder。",
   searchDownloads: "搜尋模型、格式或狀態", noDownloads: "尚無下載紀錄。", cancel: "取消", s_unpacking: "解壓中",
   confirmClearDownloads: "刪除所有已結束的下載紀錄?已下載的檔案會保留。",
   mode: "模型中心", site: "站點", china: "中國站", global: "全球站",
@@ -209,6 +231,7 @@ const startedAt = (seconds) => {
 const ICONS = {
   open: "M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  convert: "M4 8h14l-4-4M20 16H6l4 4",
   profile: "M4 18a8 8 0 1 1 16 0M12 18l4-5",
   report: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14l3 3 3-3",
   view: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
@@ -246,6 +269,7 @@ function makeState(api) {
     hubList: ref(null),
     hubFilter: reactive({ q: "", use: "", page: 1 }),
     hubModel: ref(null), // the packages of one model, shown instead of the list
+    convert: ref(null), // the local conversion form, shown instead of a Model Hub tab
     chip: ref(""), // "" = this computer, "all" = every chip
     downloads: ref([]),
     downloadPage: ref({ page: 1, pages: 1, total: 0, active: false }),
@@ -434,6 +458,7 @@ function makeActions(api, state) {
 
   async function show(tab) {
     state.detail.value = null;
+    state.convert.value = null;
     state.tab.value = tab;
     if (tab !== "settings") state.last[sectionOf(tab)] = tab;
     state.error.value = "";
@@ -564,6 +589,13 @@ function makeActions(api, state) {
     });
   }
 
+  async function browseDataset(folder) {
+    await guard(async () => {
+      const picked = await call(folder ? "/pick-folder" : "/pick-file", folder ? { initial: "" } : { kind: "dataset" });
+      if (picked.path && state.convert.value) state.convert.value.dataset = picked.path;
+    });
+  }
+
   // only fills the field; Save stores it
   async function browseDir() {
     await guard(async () => {
@@ -583,7 +615,7 @@ function makeActions(api, state) {
   }
 
   return {
-    show, pickSite, saveSettings, deleteKey, submit, browse, browseDir, download, loadModels, loadTasks, removeTasks, saveReport, viewReport,
+    show, pickSite, saveSettings, deleteKey, submit, browse, browseDir, browseDataset, download, loadModels, loadTasks, removeTasks, saveReport, viewReport,
     loadHubModels, loadReleases, chooseRelease, loadPackages, loadDownloads, downloadPackage, changeDownload,
   };
 }
@@ -916,10 +948,62 @@ function makePanel(api, state, actions) {
     return files.map((file) => h("div", { class: "aih-row", key: file }, [
       h("code", { title: file }, fileName(file)),
       h("div", { class: "aih-actions-row aih-end" }, [
+        endsWithAny(file, CONVERTIBLE) ? iconButton("convert", t("localConvert"), () => openConvert(file), "mh-convert") : null,
         endsWithAny(file, SUFFIXES.compile) ? iconButton("compile", t("cloudCompile"), () => handOver("compile", file), "mh-compile") : null,
         endsWithAny(file, SUFFIXES.profile) ? iconButton("profile", t("cloudProfile"), () => handOver("profile", file), "mh-profile") : null,
       ]),
     ]));
+  }
+
+  function openConvert(file) {
+    state.error.value = "";
+    const target = HOST_HTP[state.chipset.value] ? "local" : "none";
+    state.convert.value = { file: file, target: target, precision: "fp16", dataset: "", publish: false };
+  }
+
+  function convertView() {
+    const c = state.convert.value;
+    const options = PRECISIONS.map((p) => [p, p.toUpperCase()]);
+    const local = HOST_HTP[state.chipset.value];
+    const targets = (local ? [["local", t("thisComputer") + " (HTP " + local + ")"]] : [])
+      .concat([["none", t("dlcOnly")]], HTP_DEVICES.map((d) => [d[0], d[1] + " (HTP " + d[0] + ")"]));
+    return [
+      h("div", { class: "aih-row" }, [button(t("cancel"), () => { state.convert.value = null; }, { "data-testid": "mh-convert-back" })]),
+      h("strong", t("localConvert")),
+      field(t("filePath"), h("code", c.file)),
+      field(t("target"), select(c.target, targets, (v) => { c.target = v; }, "mh-target")),
+      field(t("precision"), select(c.precision, options, (v) => { c.precision = v; }, "mh-precision")),
+      needsDataset(c.precision)
+        ? field(t("dataset"), h("div", { class: "aih-row" }, [
+          input(c.dataset, (v) => { c.dataset = v; }, { class: "config-input aih-grow", "data-testid": "mh-dataset" }),
+          button(t("pickFolder"), () => actions.browseDataset(true), { disabled: state.busy.value, "data-testid": "mh-dataset-folder" }),
+          button(t("pickDataset"), () => actions.browseDataset(false), { disabled: state.busy.value, "data-testid": "mh-dataset-file" }),
+        ]))
+        : null,
+      needsDataset(c.precision) ? h("p", { class: "aih-hint" }, t("datasetHint")) : null,
+      h("label", { class: "aih-row" }, [
+        h("input", { type: "checkbox", checked: c.publish, "data-testid": "mh-publish", onChange: (e) => { c.publish = e.target.checked; } }),
+        h("span", t("publish")),
+      ]),
+      h("p", { class: "aih-hint" }, t("convertHint")),
+    ];
+  }
+
+  // the chat does the work: Model Builder is a skill, not an API of this extension
+  function targetRequest(target) {
+    if (target === "none") return t("askDlc");
+    return target === "local" ? t("askLocal") + " " + HOST_HTP[state.chipset.value] : t("askHtp") + ": " + target;
+  }
+
+  function conversionRequest(c) {
+    const dataset = needsDataset(c.precision) ? c.dataset.split('"').join("").trim() : "";
+    return [
+      t("askConvert") + ": " + c.file,
+      targetRequest(c.target),
+      t("askPrecision") + ": " + c.precision.toUpperCase(),
+      dataset ? t("askDataset") + ": " + dataset : "",
+      t(c.publish ? "askPublish" : "askNoPublish"),
+    ].filter(Boolean).join("\n");
   }
 
   function versionRow(list) {
@@ -1097,8 +1181,18 @@ function makePanel(api, state, actions) {
 
   // the action of a form tab, kept at the bottom of the window; its errors show here,
   // where appearing does not push the form down
-  const hasFooter = (tab) => ["compile", "profile", "settings"].includes(tab);
-  function footer(tab) {
+  const hasFooter = (tab) => !!state.convert.value || ["compile", "profile", "settings"].includes(tab);
+  function footer(tab, close) {
+    if (state.convert.value) {
+      return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
+        errorLine(),
+        button(t("fillChat"), () => {
+          api.composer.fillPrompt(conversionRequest(state.convert.value));
+          state.convert.value = null;
+          close();
+        }, { "data-testid": "mh-convert-submit" }),
+      ]);
+    }
     if (tab === "compile" || tab === "profile") {
       const f = state.form;
       return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
@@ -1148,7 +1242,8 @@ function makePanel(api, state, actions) {
         const tab = state.tab.value;
         const section = sectionOf(tab);
         const tabs = section === "hub" ? HUB_TABS : CLOUD_TABS;
-        const detail = (tab === "tasks" && state.detail.value) || (tab === "hubModels" && state.hubModel.value);
+        const converting = section === "hub" ? state.convert.value : null;
+        const detail = converting || (tab === "tasks" && state.detail.value) || (tab === "hubModels" && state.hubModel.value);
         return h("div", { class: "rename-dialog aih", role: "dialog", "data-testid": "aih-panel" }, [
           h("style", CSS),
           h("div", { class: "aih-head aih-bar" }, [
@@ -1165,8 +1260,9 @@ function makePanel(api, state, actions) {
           state.hasToken.value || section !== "cloud" ? null : h("p", { class: "aih-err", "data-testid": "aih-no-token" }, t("noToken")),
           hasFooter(tab) ? null : errorLine(),
           // keyed by tab: no element or scroll position is carried over to another tab
-          h("div", { class: "aih-body" + (tab === "compile" || tab === "profile" ? " aih-form" : ""), key: tab + (detail ? "-detail" : "") }, views[tab]()),
-          footer(tab),
+          h("div", { class: "aih-body" + (converting || tab === "compile" || tab === "profile" ? " aih-form" : ""), key: tab + (detail ? "-detail" : "") },
+            converting ? convertView() : views[tab]()),
+          footer(tab, () => ctx.emit("close")),
         ]);
       };
     },
