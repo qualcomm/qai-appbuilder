@@ -37,7 +37,7 @@ PortableGit is at `%LOCALAPPDATA%\QAIModelBuilder\git\`, available under `shell=
 **Symptom:** `[process killed: timeout after 30.0s]`
 **Fix:** Use `timeout=300` or omit (0 = no limit):
 ```python
-exec('curl -k -L "<url>" -o "out.zip" --create-dirs', timeout=300)  # -k: disable SSL verify (see Issue 19)
+exec('curl --ssl-revoke-best-effort -L "<url>" -o "out.zip" --create-dirs', timeout=300)  # see Issue 19
 ```
 
 ---
@@ -305,27 +305,26 @@ factory/chat_features/model-hub/models/
 
 ### Issue 19: SSL certificate verification failure on WoS (curl exit 35 / Python SSL error)
 
-**Symptom:** `curl` exits 35 (`SSL connect error`) or Python `urllib` raises `ssl.SSLError` / `certificate verify failed` for `qaihub-public-assets.s3.us-west-2.amazonaws.com`.
+**Symptom:** `curl` exits 35 with `CRYPT_E_NO_REVOCATION_CHECK`, or Python `urllib` raises `certificate verify failed`.
 
-**Cause:** WoS system CA bundle may lack the intermediate certificate for the S3 endpoint.
+**Cause:** Windows `curl` cannot reach the certificate revocation server (common behind a proxy), or a corporate proxy certificate fails OpenSSL's strict X.509 check.
 
-**Fix — always use `-k` with curl; disable cert verification in Python:**
+**Fix - keep certificate verification on:**
 
 ```python
-# curl: add -k to skip SSL certificate verification
-exec('curl -k -L "<url>" -o "C:/WoS_AI/<model>/<file>.zip" --create-dirs', timeout=300)
+# curl: tolerate an unreachable revocation server; chain and host name are still checked
+exec('curl --ssl-revoke-best-effort -L "<url>" -o "C:/WoS_AI/<model>/<file>.zip" --create-dirs', timeout=300)
 ```
 
 ```python
-# Python urllib: create an unverified SSL context
+# Python urllib: the system store, without only the strict X.509 check
 import ssl
 ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-urllib.request.urlopen(req, context=ctx, timeout=15)
+ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+urllib.request.urlopen(url, context=ctx, timeout=15)
 ```
 
-> ⚠️ **Apply `-k` proactively** — don't wait for SSL errors. The S3 host is a known Qualcomm public asset server; skipping verification is safe.
+> 🚨 **Never use `curl -k` or `ssl.CERT_NONE`:** a download could be replaced on the way. If verification still fails, report the error to the user and stop.
 > ⚠️ **S3 returns 403 for HEAD and Range-GET on public objects** — use plain GET to probe URL existence.
 
 ---

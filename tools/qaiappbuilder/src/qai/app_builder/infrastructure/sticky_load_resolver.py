@@ -45,6 +45,10 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from qai.app_builder.domain.app_model import AppModelDefinition
+from qai.app_builder.domain.manifest_paths import (
+    anchor_manifest_path,
+    manifest_path_error,
+)
 from qai.app_builder.domain.pack_manifest import PackManifest, select_variant
 from qai.app_builder.domain.run import Run
 
@@ -121,11 +125,10 @@ def build_sticky_load_resolver(
                 # runner validates again on its side.
                 variant = None
             install_path, bins = _variant_paths(manifest, variant)
-            if install_path:
-                model_dir = _anchor(install_path, repo_root)
-            context_bins = tuple(
-                _anchor(b, repo_root) for b in bins if b
-            )
+            anchored = _anchor_all(model_id, install_path, bins, repo_root, model_dir)
+            if anchored is None:
+                return None
+            model_dir, context_bins = anchored
 
         try:
             return LoadModelRequest(
@@ -188,9 +191,10 @@ def build_load_request_for_model_id(
         except ValueError:
             variant = None
         install_path, bins = _variant_paths(manifest, variant)
-        if install_path:
-            model_dir = _anchor(install_path, repo_root)
-        context_bins = tuple(_anchor(b, repo_root) for b in bins if b)
+        anchored = _anchor_all(model_id, install_path, bins, repo_root, model_dir)
+        if anchored is None:
+            return None
+        model_dir, context_bins = anchored
 
     try:
         return LoadModelRequest(
@@ -254,9 +258,24 @@ def _variant_paths(
     return install_path or "", context_bins
 
 
-def _anchor(rel_or_abs: str, repo_root: Path) -> Path:
-    """Anchor a possibly-relative path at ``repo_root`` (V1 parity)."""
-    p = Path(rel_or_abs)
-    if not p.is_absolute():
-        p = (repo_root / p).resolve()
-    return p
+def _anchor_all(
+    model_id: str, install_path: str, bins: tuple[str, ...], repo_root: Path, default: Path
+) -> tuple[Path, tuple[Path, ...]] | None:
+    """``(model_dir, context_bins)`` below ``repo_root``, or ``None`` if a path would leave it."""
+    model_dir = default
+    anchored: list[Path] = []
+    for raw, is_dir in [(install_path, True), *((b, False) for b in bins)]:
+        if not raw:
+            continue
+        path = anchor_manifest_path(raw, repo_root)
+        if path is None:
+            _log.warning(
+                "refusing to load %s: unsafe manifest path %r (%s)",
+                model_id, raw, manifest_path_error(raw) or "escapes the weights root",
+            )
+            return None
+        if is_dir:
+            model_dir = path
+        else:
+            anchored.append(path)
+    return model_dir, tuple(anchored)

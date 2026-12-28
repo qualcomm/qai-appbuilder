@@ -93,7 +93,13 @@ class AppModelId:
             raise ValueError(
                 f"AppModelId.value must be str, got {type(self.value).__name__}"
             )
-        if not _APP_MODEL_ID_RE.match(self.value):
+        # The id is used as a folder name: "." and ".." name the models root or
+        # its parent, and Win32 drops a trailing dot, so "m." would be "m".
+        if self.value.endswith("."):
+            raise ValueError(
+                f"AppModelId.value must not end with a dot, got {self.value!r}"
+            )
+        if not _APP_MODEL_ID_RE.fullmatch(self.value):
             raise ValueError(
                 "AppModelId.value must match [A-Za-z0-9._-]{1,128}, "
                 f"got {self.value!r}"

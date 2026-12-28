@@ -13,8 +13,7 @@ Page `https://aihub.qualcomm.com/models/<model_id>` embeds download links in Nex
 import urllib.request, ssl, re
 
 ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE  # required on WoS — see Issue 19
+ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # still verified, see Issue 19
 
 req = urllib.request.Request(
     'https://aihub.qualcomm.com/models/<model_id>',
@@ -51,8 +50,7 @@ Fetch `https://aihub.qualcomm.com/models/<model_id>` and `https://huggingface.co
 ```python
 import urllib.request, ssl
 ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
+ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # still verified, see Issue 19
 
 candidates = [
     "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/<model_id>/releases/v0.56.0/<model_id>-qnn_dlc-float.zip",

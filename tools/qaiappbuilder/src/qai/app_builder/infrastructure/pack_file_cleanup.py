@@ -27,6 +27,7 @@ import shutil
 from pathlib import Path
 
 from qai.app_builder.application.ports import VariantDeleteResult
+from qai.app_builder.domain.manifest_paths import anchor_manifest_path
 
 __all__ = ["FileSystemPackFileCleanup"]
 
@@ -418,8 +419,10 @@ class FileSystemPackFileCleanup:
     ) -> Path | None:
         if weights_root is None:
             return None
-        rel = Path(install_path)
-        return rel if rel.is_absolute() else (weights_root / rel)
+        dest = anchor_manifest_path(install_path, weights_root)
+        if dest is None:
+            logger.warning("app_delete.unsafe_install_path_skipped: %r", install_path)
+        return dest
 
     @staticmethod
     def _default_variant(variants: list[dict]) -> dict | None:

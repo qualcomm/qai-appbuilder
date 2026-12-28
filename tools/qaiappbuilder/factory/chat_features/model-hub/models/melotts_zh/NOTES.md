@@ -35,7 +35,7 @@ $url = "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/m
 # X2 Elite (uncomment if needed)
 # $url = "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/melotts_zh/releases/v0.56.0/melotts_zh-voice_ai-mixed_with_float-qualcomm_snapdragon_x2_elite.zip"
 New-Item -ItemType Directory -Force "C:\WoS_AI\melotts_zh" | Out-Null
-curl.exe -k -L $url -o "C:\WoS_AI\melotts_zh\melotts_zh.zip"
+curl.exe --ssl-revoke-best-effort -L $url -o "C:\WoS_AI\melotts_zh\melotts_zh.zip"
 & $py -c "import zipfile; zipfile.ZipFile(r'C:\WoS_AI\melotts_zh\melotts_zh.zip').extractall(r'C:\WoS_AI\melotts_zh')"
 ```
 
@@ -62,7 +62,7 @@ ZIP extracts to a subfolder named `melotts_zh-voice_ai-mixed_with_float-qualcomm
 `melo.download_utils` still points at the old `myshell-public-repo-hosting.s3.amazonaws.com/openvoice/basespeakers/ZH/…` URL, which now returns **403 Forbidden**. Get the hparams JSON from HuggingFace instead:
 
 ```powershell
-curl.exe -k -L "https://huggingface.co/myshell-ai/MeloTTS-Chinese/resolve/main/config.json" -o "C:\WoS_AI\melotts_zh\melo_config_zh.json"
+curl.exe --ssl-revoke-best-effort -L "https://huggingface.co/myshell-ai/MeloTTS-Chinese/resolve/main/config.json" -o "C:\WoS_AI\melotts_zh\melo_config_zh.json"
 ```
 
 This file must contain the keys `train`, `data`, `model`, `symbols`, `num_tones`, `num_languages`. Do **not** confuse it with the `config.json` inside the AI Hub ZIP — that one is QNN runtime metadata (voices, assets, chip version), not melo hparams.
@@ -81,7 +81,7 @@ Workaround — download the tarball, inject an empty `requirements.txt`, install
 ```powershell
 $cache = "C:\WoS_AI\melotts_zh\pip_cache"
 New-Item -ItemType Directory -Force $cache | Out-Null
-curl.exe -k -L "https://files.pythonhosted.org/packages/source/m/melotts/melotts-0.1.1.tar.gz" -o "$cache\melotts-0.1.1.tar.gz"
+curl.exe --ssl-revoke-best-effort -L "https://files.pythonhosted.org/packages/source/m/melotts/melotts-0.1.1.tar.gz" -o "$cache\melotts-0.1.1.tar.gz"
 tar -xzf "$cache\melotts-0.1.1.tar.gz" -C $cache
 "" | Out-File -Encoding ascii "$cache\melotts-0.1.1\requirements.txt"
 & $py -m pip install --no-deps --no-build-isolation "$cache\melotts-0.1.1"
