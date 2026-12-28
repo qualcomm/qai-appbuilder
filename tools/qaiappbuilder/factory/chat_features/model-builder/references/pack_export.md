@@ -117,6 +117,7 @@ Without it, the exported runner may have incorrect input dimensions or missing l
 ```bat
 <python_x64_venv>\Scripts\python.exe ${APP_ROOT}\factory\chat_features\model-builder\scripts\qai_pack_export.py ^
   --workdir ${WORKSPACE}\{MODEL_NAME} ^
+  --wos-ai-root ${WORKSPACE} ^
   --model-name {MODEL_NAME} ^
   --precision {PRECISION}
 ```

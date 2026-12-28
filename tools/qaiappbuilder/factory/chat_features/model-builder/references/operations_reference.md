@@ -78,7 +78,7 @@ Ask via `question` tool:
 
 **Bootstrap:**
 ```bat
-<python_x64_venv>\Scripts\python.exe ${APP_ROOT}\factory\chat_features\model-builder\scripts\qai_workspace_init.py <model_name>
+<python_x64_venv>\Scripts\python.exe ${APP_ROOT}\factory\chat_features\model-builder\scripts\qai_workspace_init.py <model_name> --wos-ai-root ${WORKSPACE}
 ```
 Renames existing->`<model_name>_bak_<ts>` (exits 1 on failure); creates `output/calib/`; copies `assets/plan.md` with `START_TIME`. `--no-templates` skips plan. Never reuse dir without this. Pipeline auto-places intermediates under `--output-root`.
 
@@ -152,6 +152,7 @@ After Phase 6 (cosine OK, `REPORT.md` has `END_TIME`, `inference_manifest.json` 
 ```bat
 <python_x64_venv>\Scripts\python.exe ${APP_ROOT}\factory\chat_features\model-builder\scripts\qai_pack_export.py ^
   --workdir ${WORKSPACE}\{MODEL_NAME} ^
+  --wos-ai-root ${WORKSPACE} ^
   --model-name {MODEL_NAME} ^
   --precision {PRECISION}
 ```
