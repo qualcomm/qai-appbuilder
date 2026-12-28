@@ -74,6 +74,24 @@ _DEFAULT_WOS_AI_ROOT = (
 )
 
 
+def _configured_wos_ai_root() -> Path:
+    """The working directory set in Settings, else the platform default.
+
+    These commands run in their own process, so they read the same file and
+    environment variables as the backend.
+    """
+    from apps.api._workspace_resolver import read_forge_config_workspace_root
+
+    data_dir = Path(os.environ.get("QAI_DATA__DATA_DIR") or "data")
+    if not data_dir.is_absolute():
+        data_dir = Path(__file__).resolve().parents[2] / data_dir
+    root = (
+        read_forge_config_workspace_root(data_dir / "config" / "forge_config.json")
+        or os.environ.get("QAI_WORKSPACE__MODEL_ROOT", "").strip()
+    )
+    return Path(root) if root else _DEFAULT_WOS_AI_ROOT
+
+
 # ---------------------------------------------------------------------------
 # qai pack workspace-init
 # ---------------------------------------------------------------------------
@@ -102,8 +120,8 @@ def workspace_init_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--wos-ai-root",
         type=Path,
-        default=_DEFAULT_WOS_AI_ROOT,
-        help=f"Workspace root (default: {_DEFAULT_WOS_AI_ROOT}).",
+        default=None,
+        help="Workspace root (default: the working directory set in Settings).",
     )
     args = parser.parse_args(argv)
 
@@ -111,6 +129,7 @@ def workspace_init_main(argv: Sequence[str] | None = None) -> int:
     if not model_name:
         parser.error("model_name must not be empty")
 
+    args.wos_ai_root = args.wos_ai_root or _configured_wos_ai_root()
     workdir = args.wos_ai_root / model_name
     use_case = InitWorkspaceUseCase(
         workspace_initializer=FileSystemWorkspaceInitializer(
@@ -173,8 +192,8 @@ def pack_export_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--wos-ai-root",
         type=Path,
-        default=_DEFAULT_WOS_AI_ROOT,
-        help=f"Workspace root for the traversal guard (default: {_DEFAULT_WOS_AI_ROOT}).",
+        default=None,
+        help="Workspace root for the traversal guard (default: as for workspace-init).",
     )
     args = parser.parse_args(argv)
 
@@ -186,6 +205,7 @@ def pack_export_main(argv: Sequence[str] | None = None) -> int:
     if args.precision and args.precision not in precisions:
         precisions.append(args.precision)
 
+    args.wos_ai_root = args.wos_ai_root or _configured_wos_ai_root()
     classifier = RuleAndShapeTaxonomyClassifier()
     exporter = QaiPackExporter(
         classifier=classifier,
