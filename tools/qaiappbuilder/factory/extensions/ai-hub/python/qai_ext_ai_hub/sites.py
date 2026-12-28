@@ -46,12 +46,17 @@ class Settings:
         return site
 
     def download_dir(self) -> Path:
-        """The configured folder, else ``models`` in the app's model workspace."""
+        """The configured folder, else the app's model workspace."""
         configured = self._value("download_dir")
         if configured:
             return Path(configured)
         workspace = getattr(self._ctx, "model_workspace", None)
-        return ((workspace() if workspace else None) or Path(FALLBACK_WORKSPACE)) / "models"
+        return self.model_workspace()
+
+    def model_workspace(self) -> Path:
+        """The folder Model Builder works in."""
+        workspace = getattr(self._ctx, "model_workspace", None)
+        return (workspace() if workspace else None) or Path(FALLBACK_WORKSPACE)
 
     def token(self, site: str) -> str:
         env = os.environ.get(SITES[site][1])

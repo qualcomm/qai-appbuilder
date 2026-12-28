@@ -40,8 +40,7 @@ export type ToolModeKey =
   | "app-builder"
   | "code"
   | "translate"
-  | "ppt"
-  | "aihub-device";
+  | "ppt";
 
 /** Per-mode tool parameters aggregated by ChatComposer and forwarded
  *  to the backend as `tool_params` (SSE query / WS envelope). Mirrors

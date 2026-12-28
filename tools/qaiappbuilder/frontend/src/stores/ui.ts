@@ -61,8 +61,7 @@ export type ToolMode =
   | "model-hub"
   | "ppt"
   | "code"
-  | "translate"
-  | "aihub-device";
+  | "translate";
 
 interface UiState {
   theme: AppTheme;

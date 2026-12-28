@@ -90,7 +90,6 @@ import ModeFrameAppBuilder from "./toolbar-modes/ModeFrameAppBuilder.vue";
 import ModeFrameCoding from "./toolbar-modes/ModeFrameCoding.vue";
 import ModeFrameTranslate from "./toolbar-modes/ModeFrameTranslate.vue";
 import ModeFramePpt from "./toolbar-modes/ModeFramePpt.vue";
-import ModeFrameAiHubDevice from "./toolbar-modes/ModeFrameAiHubDevice.vue";
 import ComposerModeButtons from "./composer/ComposerModeButtons.vue";
 import ComposerExtensionMenu from "./composer/ComposerExtensionMenu.vue";
 import { clearExtensionMode } from "@/composables/useExtensionModes";
@@ -1326,7 +1325,6 @@ function setToolModeFromKey(modeStr: string): void {
     code: true,
     translate: true,
     ppt: true,
-    "aihub-device": true,
   };
   if (known[modeStr] === true) {
     setToolMode(modeStr as ToolModeKey);
@@ -2073,10 +2071,6 @@ const {
             :length="pptLength"
             @exit="exitMode"
             @update:length="updatePptLength"
-          />
-          <ModeFrameAiHubDevice
-            v-else-if="effectiveMode === 'aihub-device'"
-            @exit="exitMode"
           />
 
 

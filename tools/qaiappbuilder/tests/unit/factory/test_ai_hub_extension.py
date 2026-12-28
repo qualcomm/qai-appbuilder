@@ -502,7 +502,10 @@ def test_interrupted_tasks_fail_but_cloud_jobs_are_kept(tmp_path):
     assert reopened.get(cloud)["state"] == "running"
 
 
-def test_chat_uploads_are_confined_to_the_download_folder(svc, tmp_path):
+def test_chat_uploads_are_confined_to_the_download_folder(ctx, svc, tmp_path):
+    ctx.model_workspace = lambda: tmp_path / "ws"
+    built = tmp_path / "ws" / "yolo" / "a.onnx"  # where Model Builder writes
+    assert tools.confine(svc, str(built)) == str(built.resolve())
     assert tools.confine(svc, "mq2abc") == "mq2abc"
     inside = tmp_path / "dl" / "a.onnx"
     assert tools.confine(svc, str(inside)) == str(inside.resolve())
@@ -584,12 +587,12 @@ def test_pick_folder_route_starts_in_an_existing_folder(svc, tmp_path, monkeypat
     assert asked == [str(tmp_path), ""]
 
 
-def test_download_folder_defaults_to_models_in_the_model_workspace(ctx, tmp_path):
+def test_download_folder_defaults_to_the_model_workspace(ctx, tmp_path):
     ctx.settings["download_dir"] = None
     settings = sites.Settings(ctx)
-    assert settings.download_dir() == Path("C:/WoS_AI/models")
+    assert settings.download_dir() == Path("C:/WoS_AI")
     ctx.model_workspace = lambda: tmp_path / "ws"
-    assert settings.download_dir() == tmp_path / "ws" / "models"
+    assert settings.download_dir() == tmp_path / "ws"
     ctx.settings["download_dir"] = str(tmp_path / "mine")
     assert settings.download_dir() == tmp_path / "mine"
 
