@@ -58,7 +58,7 @@ two-stage model:
 - `db_staging/` — JSONL seed rows for `qai.db` (consumed by the
   `seed_defaults` install stage).
 - `chat_features/` — packaged chat feature / skill packs (model-builder,
-  model-hub, app-builder, etc.). Each subdirectory is a self-contained
+  app-builder, etc.). Each subdirectory is a self-contained
   skill with its own `SKILL.md`, references, and optional runtime scripts.
 - `user_config.toml` — TOML default user config (copied into `data/`
   on first run).

@@ -65,7 +65,7 @@ const modelBuilder = {
     },
     needsNormalize: {
       title: "模型已下载，但尚不可导入",
-      body: "在该工作区检测到一个 AI Hub 模型，但它还没有被规范化成 App Builder 所需的布局。请让 Agent 执行 Model Hub 的 Step 6.5 规范化（aihub_to_manifest.py）——它会生成 output/<model>_<precision>.{'{'}bin,dlc{'}'} + inference_manifest.json，之后即可导入该模型。",
+      body: "在该工作区检测到一个 AI Hub 模型，但它还没有被规范化成 App Builder 所需的布局。请让 Agent 用 ai-hub 技能做规范化（aihub_to_manifest.py）——它会生成 output/<model>_<precision>.{'{'}bin,dlc{'}'} + inference_manifest.json，之后即可导入该模型。",
     },
     noCandidates: "未发现可导入的 Pack 候选。请先在 Model Builder 中完成 Phase 7 生成候选包。",
     packGenerated: "Pack 已生成：{name}",

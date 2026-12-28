@@ -50,7 +50,6 @@ import layout from "./zh-CN/layout";
 import mcpServers from "./zh-CN/mcpServers";
 import modeIntro from "./zh-CN/modeIntro";
 import modelBuilder from "./zh-CN/modelBuilder";
-import modelHubFrame from "./zh-CN/modelHubFrame";
 import models from "./zh-CN/models";
 import nav from "./zh-CN/nav";
 import openCode from "./zh-CN/openCode";
@@ -118,7 +117,6 @@ const zh_CN: MessageSchema = {
   mcpServers,
   modeIntro,
   modelBuilder,
-  modelHubFrame,
   models,
   nav,
   openCode,

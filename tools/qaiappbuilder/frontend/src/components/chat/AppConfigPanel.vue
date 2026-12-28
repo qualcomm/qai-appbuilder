@@ -240,13 +240,11 @@ function onShowToolCallsToggle(show: boolean): void {
 const MODE_INTRO_MODES: IntroMode[] = [
   "app-builder",
   "model-build",
-  "model-hub",
   "code",
 ];
 const modeIntroVisible = reactive<Record<IntroMode, boolean>>({
   "app-builder": true,
   "model-build": true,
-  "model-hub": true,
   "code": true,
 });
 function refreshModeIntroVisibility(): void {
@@ -1052,23 +1050,6 @@ const globalFontSizePx = computed<number>({
                   :checked="modeIntroVisible['model-build']"
                   data-testid="mode-intro-toggle-model-build"
                   @change="onToggleModeIntro('model-build', ($event.target as HTMLInputElement).checked)"
-                />
-                <span class="toggle-slider"></span>
-              </label>
-            </label>
-          </div>
-          <div class="config-field">
-            <label class="config-label">
-              {{ t("appConfig.modeIntroModelHub") }}
-              <label
-                class="toggle"
-                style="margin-left: auto;"
-              >
-                <input
-                  type="checkbox"
-                  :checked="modeIntroVisible['model-hub']"
-                  data-testid="mode-intro-toggle-model-hub"
-                  @change="onToggleModeIntro('model-hub', ($event.target as HTMLInputElement).checked)"
                 />
                 <span class="toggle-slider"></span>
               </label>

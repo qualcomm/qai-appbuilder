@@ -107,8 +107,6 @@ export function normaliseDetectedToolMode(raw: string): ToolModeKey | null {
     "model_build": "model-build",
     "model_builder": "model-build",
     "model-build": "model-build",
-    "model_hub": "model-hub",
-    "model-hub": "model-hub",
     "app-builder": "app-builder",
     "app_builder": "app-builder",
     "code": "code",

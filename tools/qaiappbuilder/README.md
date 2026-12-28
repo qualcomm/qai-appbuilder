@@ -120,7 +120,7 @@ QAI Appbuilder has been **fully rewritten as a Clean Architecture / DDD applicat
 | **Zipformer ZH** (`zipformer-zh`) | ASR | audio → JSON (text + timestamps) | Chinese, INT8, faster than Whisper Base |
 | **MeloTTS ZH** (`melotts-zh`) | TTS | text → wav 24 kHz | Chinese; voice + speed control, full-NPU W8A16 |
 
-> The built-in Packs currently cover **ASR / TTS**. The Pack taxonomy also supports SR / CV and more — convert your own models with [Model Builder](#-highlight-model-builder-skill) and one-click **Promote to App Builder** to add new Packs (e.g. image classification or super-resolution). Demo models such as `inception-v3` / `real-esrgan` ship as part of the `model-hub` built-in mode, not as built-in App Builder Packs.
+> The built-in Packs currently cover **ASR / TTS**. The Pack taxonomy also supports SR / CV and more — convert your own models with [Model Builder](#-highlight-model-builder-skill) and one-click **Promote to App Builder** to add new Packs (e.g. image classification or super-resolution). Prebuilt models such as `inception-v3` / `real-esrgan` come from Model Center, not as built-in App Builder Packs.
 >
 > **Adding a new Pack is a directory copy:** clone the `_template`, edit `manifest.json` + `runner.py`, drop weights in. The backend auto-scans `factory/chat_features/app-builder/models/*/manifest.json` at startup.
 
@@ -198,7 +198,7 @@ Once you've converted a model with [`model-builder`](#-highlight-model-builder-s
 
 | Part | Use |
 |------|-----|
-| **Model Hub** | Search the public AI Hub model library and download prebuilt packages (no account needed). A downloaded `.onnx` / `.pt` file can be handed to Model Builder for local conversion. |
+| **Model Hub** | Search the public AI Hub model library and download prebuilt packages (no account needed). A downloaded `.dlc` / `.bin` package can be run on this computer and imported into App Builder. A downloaded `.onnx` / `.pt` file can be handed to Model Builder for local conversion. |
 | **AI Hub** | Browse hosted devices and the models of your account, compile and profile on a hosted device, follow tasks, download results and reports. |
 | **Settings** | API token per site (China `aihub.qualcomm.cn`, global `aihub.qualcomm.com`), default site, download folder, model library version. |
 
@@ -462,7 +462,7 @@ QAIAppBuilder/
 ├── factory/              # Out-of-the-box assets
 │   ├── _source/          #   factory source material (compiler input — never read at runtime)
 │   ├── app_builder/      #   built-in Model Packs (models/<id>/manifest.json + runner.py)
-│   ├── chat_features/    #   built-in chat skills (code-assist / model-builder / model-hub / ppt-gen)
+│   ├── chat_features/    #   built-in chat skills (code-assist / model-builder / ppt-gen)
 │   ├── db_staging/       #   compiled DB seed (*.jsonl)
 │   └── config/           #   compiled config seed
 ├── skills/               # User-installable skills (each with a SKILL.md)
@@ -525,7 +525,7 @@ The Settings page has four tabs: **App Config** (service / network / security), 
 
 Skills are the plugin-extension mechanism. There are two kinds, kept separate by design:
 
-- **Built-in chat skills** (`factory/chat_features/`): `code-assist`, `model-builder`, `model-hub`, `ppt-gen`.
+- **Built-in chat skills** (`factory/chat_features/`): `code-assist`, `model-builder`, `ppt-gen`.
 - **User-installable skills** (`skills/`): each is a directory with a `SKILL.md`. Current bundled set:
 
 | Skill | Description |

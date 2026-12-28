@@ -59,12 +59,11 @@ DEFAULT_SKILL_MODES: Final[dict[str, str]] = {
     "code-assist": "off",
     "meeting-minutes": "off",
     "gh-public": "off",
-    # The two first-party product skills: ON for BOTH cloud and local turns.
-    # Absent from this map they fell through to the ``"cloud"`` default, so an
+    # The first-party product skill: ON for BOTH cloud and local turns.
+    # Absent from this map it fell through to the ``"cloud"`` default, so an
     # on-device turn never saw them even though they describe THIS app's own
-    # model-hub / model-builder workflows - the one place a local model is
+    # model-builder workflows - the one place a local model is
     # most likely to be driving.
-    "model-hub": "both",
     "model-builder": "both",
 }
 

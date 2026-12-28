@@ -27,14 +27,14 @@ a long pipeline on a problem that does not exist.
 |---|---|
 | Custom ONNX / PyTorch you export yourself | **this skill** |
 | Custom `.bin` / `.dlc` you want to re-quantize or recompile | **this skill** |
-| Already has a prebuilt package on AI Hub (Zipformer, MobileNet, YOLO, …) | `model-hub` |
-| An AI Hub prebuilt artifact you just want to download and run | `model-hub` |
+| Already has a prebuilt package on AI Hub (Zipformer, MobileNet, YOLO, …) | `ai-hub` |
+| An AI Hub prebuilt artifact you just want to download and run | `ai-hub` |
 | Wrong results, cosine drop after quantization, or you want it faster | `model-opt` |
 
 Same model name, different job: exporting **your own** YOLOv8 from PyTorch and
 converting it is this skill; downloading the **AI Hub** YOLO package is
-`model-hub`. Phrasings like "download from AI Hub" / "prebuilt package" /
-"QNN_CONTEXT_BINARY" always mean `model-hub`.
+`ai-hub`. Phrasings like "download from AI Hub" / "prebuilt package" /
+"QNN_CONTEXT_BINARY" always mean `ai-hub`.
 
 ---
 
@@ -52,7 +52,7 @@ load it:
   `quantize`/`calibrate`; Chinese `转换`/`量化`/`导出`/`部署`/`编译` next to
   `模型`; or a well-known model name plus a conversion verb) flips the toolbar to
   Model Builder and lets the agent read `SKILL.md` on demand. An AI-Hub-flavoured
-  message is routed to `model-hub` instead, even if a build verb also matches.
+  message is routed to `ai-hub` instead, even if a build verb also matches.
 
 `skill.policy.json` declares the paths the skill may read (QAIRT SDK, Visual
 Studio, CMake, this directory) and write (`${PROJECT_ROOT}/logs`, `${TEMP}`), plus

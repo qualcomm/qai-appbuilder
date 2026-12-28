@@ -65,7 +65,6 @@ const appConfig = {
   modeIntroDesc: "App Builder / Model Builder 模式內的引導卡片可被勾選「不再顯示」後永久關閉。在此處重新開啟開關即可恢復顯示。",
   modeIntroAppBuilder: "顯示 App Builder 引導",
   modeIntroModelBuilder: "顯示 Model Builder 引導",
-  modeIntroModelHub: "顯示 Model Hub 引導",
   modeIntroCode: "顯示程式碼模式引導",
   enableCCInToolbar: "在工具列中啟用 Claude Code",
   enableCCInToolbarDesc: "啟用後，聊天輸入框上方顯示 Claude Code 按鈕（🤖）。點擊進入 Claude Code 模式；右鍵退出。",

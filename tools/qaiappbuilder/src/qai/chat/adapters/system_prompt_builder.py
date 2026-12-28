@@ -641,8 +641,6 @@ _FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "model_builder": "模型构建",
     "model-build": "模型构建",
     "model_build": "模型构建",
-    "model-hub": "模型市场",
-    "model_hub": "模型市场",
     "app-builder": "应用构建",
     "code": "编程辅助",
     "code_assist": "编程辅助",
@@ -655,8 +653,6 @@ _FEATURE_DISPLAY_NAMES_EN: dict[str, str] = {
     "model_builder": "Model Builder",
     "model-build": "Model Builder",
     "model_build": "Model Builder",
-    "model-hub": "Model Hub",
-    "model_hub": "Model Hub",
     "app-builder": "App Builder",
     "code": "Coding Assistant",
     "code_assist": "Coding Assistant",
@@ -669,8 +665,6 @@ _FEATURE_DISPLAY_NAMES_ZH_TW: dict[str, str] = {
     "model_builder": "模型建構",
     "model-build": "模型建構",
     "model_build": "模型建構",
-    "model-hub": "模型市場",
-    "model_hub": "模型市場",
     "app-builder": "應用建構",
     "code": "程式輔助",
     "code_assist": "程式輔助",
@@ -830,7 +824,7 @@ _MODEL_BUILD_PATTERNS: tuple[re.Pattern[str], ...] = (
     # set. In V1 there was no separate AI-Hub skill, so
     # "download a model" was routed to model-builder. In V2, downloading a
     # pre-built package from Qualcomm AI Hub is the job of the
-    # ``model-hub`` skill, NOT model-builder (which is for converting /
+    # ``ai-hub`` skill, NOT model-builder (which is for converting /
     # re-quantizing CUSTOM ONNX/PyTorch models). Keeping ``download`` here
     # mis-promoted AI-Hub-download prompts ("Download the Zipformer / Inception
     # / melotts_zh model from Qualcomm AI Hub ...") into model-builder mode and
@@ -954,18 +948,15 @@ def _is_aihub_mention(user_message: str) -> bool:
 def _auto_detect_tool_mode(user_message: str) -> str | None:
     """Select the most specific model workflow implied by ``user_message``.
 
-    Cloud compile/profile/upload wins over overlapping package and conversion
-    terms and selects no mode: the Model Center extension's tools and skill
-    serve it in the default chat. Explicit package downloads remain
-    ``model-hub``. Other AI Hub mentions veto accidental ``model_build``
+    AI Hub cloud compile/profile/upload and package downloads select no mode,
+    even when they also use conversion terms: the Model Center extension's tools
+    and ``ai-hub`` skill serve them in the default chat. Other AI Hub mentions veto accidental ``model_build``
     promotion unless the user clearly asks for local hardware work.
     """
     if not user_message:
         return None
-    if _is_aihub_cloud_request(user_message):
+    if _is_aihub_cloud_request(user_message) or _is_aihub_request(user_message):
         return None
-    if _is_aihub_request(user_message):
-        return "model-hub"
     if _is_aihub_mention(user_message) and not _has_local_compile_signal(user_message):
         return None
     if _has_local_compile_signal(user_message):
@@ -1265,7 +1256,7 @@ def build_sub_agent_skills_block(
         "\u26a0\ufe0f CRITICAL: Every <location> path below is an EXISTING "
         "LOCAL FILE on this machine's disk \u2014 NOT a remote repository.",
         "NEVER run `git clone`, `pip install`, `pip download`, or any "
-        "package-manager/network command to fetch \"model-hub\", "
+        "package-manager/network command to fetch \"ai-hub\", "
         "\"model-builder\", \"QAI-Model-Builder\", or any similarly-named "
         "project.",
         "Any such attempt WILL FAIL and waste significant time. The ONLY "
@@ -1576,7 +1567,7 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         # Auto-detection must NOT inject the full SKILL — that pollutes the
         # default-mode prompt with 70KB of model-builder tool-chain paths even
         # when the user never asked for it (and well-known model names like
-        # Inception/ResNet are frequently model-hub targets, not
+        # Inception/ResNet are frequently AI Hub download targets, not
         # model-builder). Instead, auto-detect only flips the frontend toolbar
         # (via the returned effective_tool_mode → tool_mode_changed SSE) and
         # leaves the lightweight default prompt in place; the
@@ -1620,7 +1611,7 @@ class RichSystemPromptBuilder(SystemPromptBuilderPort):
         skill_text = self._resolve_str(extra, "skill_content", self.skill_content)
         tools_text = self._resolve_str(extra, "tools_xml", self.tools_xml)
 
-        # Auto-detected model-build/model-hub intents retain the lightweight
+        # Auto-detected model-build intents retain the lightweight
         # default prompt.
         if auto_detected:
             prompt = self._build_default_prompt(

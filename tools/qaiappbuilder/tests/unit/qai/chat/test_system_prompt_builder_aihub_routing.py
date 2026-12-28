@@ -39,9 +39,9 @@ def test_cloud_jobs_select_no_mode(message: str) -> None:
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
-        ("download ResNet50 from AI Hub", "model-hub"),
-        ("从 Qualcomm AI-Hub 下载 inception", "model-hub"),
-        ("run the melotts voice_ai package", "model-hub"),
+        ("download ResNet50 from AI Hub", None),
+        ("从 Qualcomm AI-Hub 下载 inception", None),
+        ("run the melotts voice_ai package", None),
         ("I have the device, compile locally", "model_build"),
         ("I own the hardware; compile my model on AI Hub", "model_build"),
         ("compile an AI Hub model locally", "model_build"),
@@ -66,7 +66,7 @@ def test_explicit_app_builder_mode_is_not_overridden_by_aihub_words() -> None:
     assert result.effective_tool_mode == "app-builder"
 
 
-def test_cloud_profile_precedes_overlapping_model_hub_download() -> None:
+def test_cloud_profile_precedes_overlapping_package_download() -> None:
     message = "download resnet50 from AI Hub and profile it on AI Hub"
     assert _auto_detect_tool_mode(message) is None
 

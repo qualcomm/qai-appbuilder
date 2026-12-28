@@ -65,7 +65,6 @@ const appConfig = {
   modeIntroDesc: "The in-conversation intro card for App Builder / Model Builder can be permanently dismissed via its \"Don't show again\" checkbox. Turn these back on here to restore them.",
   modeIntroAppBuilder: "Show App Builder intro",
   modeIntroModelBuilder: "Show Model Builder intro",
-  modeIntroModelHub: "Show Model Hub intro",
   modeIntroCode: "Show Code-mode intro",
   enableCCInToolbar: "Enable Claude Code in toolbar",
   enableCCInToolbarDesc: "When enabled, the Claude Code pill (🤖) appears in the chat input toolbar. Click the pill to enter Claude Code mode; right-click to exit.",

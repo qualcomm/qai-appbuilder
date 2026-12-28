@@ -36,7 +36,7 @@
  */
 import { computed, ref, type ComputedRef } from "vue";
 
-export type IntroMode = "app-builder" | "model-build" | "model-hub" | "code";
+export type IntroMode = "app-builder" | "model-build" | "code";
 
 /** Storage key for the given mode (single source of truth). */
 function storageKey(mode: IntroMode): string {

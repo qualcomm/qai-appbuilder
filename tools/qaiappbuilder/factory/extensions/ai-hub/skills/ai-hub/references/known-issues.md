@@ -1,7 +1,7 @@
-# Model Hub — Known Issues (Reference)
+# Prebuilt packages — known issues (reference)
 
-> REFERENCE read on demand by `SKILL.md` when a symptom matches.
-> `SKILL.md` keeps a compact index (symptom → Issue N → this file).
+> Read on demand when a symptom matches.
+> Search this file for the error text.
 
 ## ⚠️ Known Issues (All Models)
 
@@ -286,13 +286,13 @@ Same for image tasks: use real images from `${APP_ROOT}\samples\images\`; Top-K 
 
 **Symptom:** `Get-ChildItem -Recurse` runs 10+ min, agent times out.
 **Rule:** locate packages via **fixed shallow paths only** (`C:\WoS_AI\<model>\`, `~\.qaihub\`) — NEVER recurse `C:\`, `C:\Users`, or unscoped `C:\WoS_AI`.
-Normal flow: Step 1 (webfetch link) → curl to `C:/WoS_AI/<model>/`. If `qai_hub` installed, use it directly.
+Normal flow: `modelhub_download`, which saves the package in the model workspace and returns its files.
 > ⚠️ Also applies to sub-agent task prompts: rewrite "search `C:\` for packages" into the fixed shallow-directory check above.
 
-> 🚨 **MANDATORY — before inference execute Step 0.5 (read `NOTES.md`)** for known issues, I/O shapes, and ready-made inference scripts.
+> 🚨 **Before inference, read the model's `NOTES.md`** for known issues, I/O shapes, and ready-made inference scripts.
 
 ```
-factory/chat_features/model-hub/models/
+factory/extensions/ai-hub/skills/ai-hub/models/
 ├── beit/          NOTES.md + infer_beit.py       (QNN_DLC w8a16, image classification)
 ├── melotts_zh/    NOTES.md + infer_melotts_zh.py (TTS, multi-`.bin`)
 ├── resnet50/      NOTES.md                       (QNN_DLC + ONNX float, comparison verified)
@@ -340,5 +340,5 @@ del model   # 先析构，触发 C++ 层释放
 os._exit(0) # 此时再 exit 不会崩溃
 ```
 
-> ⚠️ `DSP_INFO UNSUPPORTED_KEY: 49/50` 和 `Error 0x200: failed to close queue` 是非致命 HTP teardown 日志（见 Step 6），**不需要也不应该用 `os._exit()` 来规避它们**。
+> ⚠️ `DSP_INFO UNSUPPORTED_KEY: 49/50` 和 `Error 0x200: failed to close queue` 是非致命 HTP teardown 日志，**不需要也不应该用 `os._exit()` 来规避它们**。
 ---

@@ -846,10 +846,10 @@ class UnnormalizedAihubHint:
     model — i.e. the readiness scan found NO ``output/<model>_<label>.{bin,dlc}``
     variants, but the workspace clearly contains an AI Hub package (a
     ``metadata.json`` next to a ``.dlc``/``.bin`` weight, typically inside a
-    nested ``<model>-qnn_dlc-*`` subfolder) that Model Hub's Step 6.5
+    nested ``<model>-qnn_dlc-*`` subfolder) that Model Center's Step 6.5
     normalization (``aihub_to_manifest.py``) has not been run on yet.
 
-    Both Model Builder and Model Hub rely on the agent to *initiate*
+    Both Model Builder and Model Center rely on the agent to *initiate*
     normalization (there is no auto-trigger — that would treat inferred
     fields like ``output.type`` as authoritative, violating State-Truth-First).
     This hint lets the UI turn a confusing empty state ("model on disk but the
@@ -872,8 +872,8 @@ class ImportScanBinsUseCase:
 
     The app_pack contract is format-neutral: a promotable NPU weight may be
     a QNN context binary (``.bin``, Model Builder's own output) OR a QNN DLC
-    (``.dlc``, downloaded from Qualcomm AI Hub via Model Hub) — ``QNNContext``
-    loads either directly. So both Model Builder and Model Hub reach the SAME
+    (``.dlc``, downloaded from Qualcomm AI Hub via Model Center) — ``QNNContext``
+    loads either directly. So both Model Builder and Model Center reach the SAME
     promote/export flow, and this readiness scan must recognise BOTH suffixes
     (otherwise a ``.dlc``-only workspace looks "empty" and the Promote CTA
     never appears).

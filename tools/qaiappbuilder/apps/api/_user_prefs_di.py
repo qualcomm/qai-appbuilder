@@ -207,7 +207,7 @@ def _resolve_skills_dirs(container: Container) -> list[Path]:
 
     ``factory/chat_features/app-builder`` is now a standard subdirectory of
     ``factory/chat_features`` and is discovered by :class:`SkillDiscovery`
-    (which scans immediate subdirs) alongside model-builder, model-hub, etc.
+    (which scans immediate subdirs) alongside model-builder, etc.
     Its internal ``_template/`` and ``models/<id>/`` subdirs are NOT surfaced
     because ``SkillDiscovery`` only iterates first-level children.
 

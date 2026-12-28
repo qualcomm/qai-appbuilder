@@ -68,7 +68,7 @@ const modelBuilder = {
     },
     needsNormalize: {
       title: "Model downloaded but not yet importable",
-      body: "An AI Hub model was found in this workspace, but it hasn't been normalized into the App Builder layout yet. Ask the agent to run the Model Hub Step 6.5 normalization (aihub_to_manifest.py) — it creates output/<model>_<precision>.{'{'}bin,dlc{'}'} + inference_manifest.json so this model can be imported.",
+      body: "An AI Hub model was found in this workspace, but it hasn't been normalized into the App Builder layout yet. Ask the agent to normalize it with the ai-hub skill (aihub_to_manifest.py) — it creates output/<model>_<precision>.{'{'}bin,dlc{'}'} + inference_manifest.json so this model can be imported.",
     },
     noCandidates: "No exportable Pack candidates found. Complete Phase 7 in Model Builder to generate one.",
     packGenerated: "Pack generated: {name}",

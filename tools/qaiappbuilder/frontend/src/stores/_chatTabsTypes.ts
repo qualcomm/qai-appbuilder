@@ -36,7 +36,6 @@ export type ChatMessageRole =
  */
 export type ToolModeKey =
   | "model-build"
-  | "model-hub"
   | "app-builder"
   | "code"
   | "translate"

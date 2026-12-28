@@ -10187,7 +10187,7 @@ class StreamChatUseCase:
                 "remote repository.\n"
                 "NEVER run `git clone`, `pip install`, `pip download`, or "
                 "any package-manager/network command to fetch "
-                "\"model-hub\", \"model-builder\", \"QAI-Model-Builder\", "
+                "\"ai-hub\", \"model-builder\", \"QAI-Model-Builder\", "
                 "or any similarly-named project.\n"
                 "Any such attempt WILL FAIL and waste significant time. "
                 f"{open_instruction}"

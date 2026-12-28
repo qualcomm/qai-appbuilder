@@ -11,7 +11,7 @@
  * to do (convert / quantize a source model → validate on the NPU → optionally
  * promote to App Builder).
  *
- * Design parity: mirrors CodeEmptyState / ModelHubEmptyState so the mode
+ * Design parity: mirrors CodeEmptyState so the mode
  * welcome screens read as one family. Onboarding copy is the single source of
  * truth in i18n `modeIntro.modelBuilder.*` (shared with the intro-card
  * overlay). Example chips `emit("fill-prompt", <prompt>)` to prefill the

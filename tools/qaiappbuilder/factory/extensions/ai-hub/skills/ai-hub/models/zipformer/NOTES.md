@@ -180,7 +180,7 @@ Invoke-WebRequest `
 ```powershell
 # By default uses the .bin under the repo's preset models/zipformer-zh/ (X Elite)
 & "<python_arm64_venv>\Scripts\python.exe" `
-  "${APP_ROOT}\factory\chat_features\model-hub\models\zipformer\infer_zipformer.py" `
+  "${APP_ROOT}\factory\extensions\ai-hub\skills\ai-hub\models\zipformer\infer_zipformer.py" `
   --audio "C:\path\to\audio_16khz_mono.wav"
 
 # Or specify a model directory you downloaded/extracted yourself (e.g. the X2 Elite package)

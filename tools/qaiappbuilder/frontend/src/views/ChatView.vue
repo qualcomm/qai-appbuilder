@@ -321,7 +321,15 @@ async function gotoLineageSource(): Promise<void> {
 // state machine — including sessionStorage-scoped dismissal per workdir so the
 // user is not nagged repeatedly for the same model.
 const promoteReady = usePromoteReadyDetection();
-function onPromoteReadyPromoted(): void {
+async function onPromoteReadyPromoted(): Promise<void> {
+  // Only the two Builder toolbars own the import popover: from the default chat,
+  // switch to App Builder first and ask again once it is mounted.
+  const tab = activeTab.value;
+  if (tab !== null && tab.activeMode !== "model-build" && tab.activeMode !== "app-builder") {
+    store.setActiveMode(tab.id, "app-builder");
+    await nextTick();
+    requestOpenPromote();
+  }
   // Same effect as an explicit dismiss — the user just acted on the CTA, so
   // hide it. The mode-frame's Promote popover was popped open by
   // `requestOpenPromote` (fired inside the notice component itself).
@@ -434,7 +442,6 @@ const introMode = computed<IntroMode | null>(() => {
   if (
     mode === "app-builder" ||
     mode === "model-build" ||
-    mode === "model-hub" ||
     mode === "code"
   ) {
     return mode;
@@ -1505,7 +1512,7 @@ useHeaderActions((): HeaderAction[] => [
 
       <!-- Promote-ready CTA (Sprint 2, feedback 7B). Inline strip that
            appears above the composer when the active tab is in Model Builder,
-           Model Hub or App Builder mode AND `usePromoteReadyDetection` sees
+           App Builder mode or the default chat AND `usePromoteReadyDetection` sees
            promote-eligible precision variants (.bin/.dlc) under the
            conversation's model workspace. Self-hides otherwise; not persistent
            (session-scoped dismissal per workdir — see composable). -->

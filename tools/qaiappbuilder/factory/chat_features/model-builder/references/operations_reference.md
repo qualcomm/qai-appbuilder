@@ -54,7 +54,7 @@ Ask via `question` tool:
 - **No deriving from artifacts** (`.bin`/`.cpp`/`_net.json`/`.so`/`.dll`/calib): each stage fresh.
 - **No browsing QAIRT SDK source**; documented CLI/Python APIs only.
 - **No hardcoded Doxygen HTML** (hash per build); use `<QAIRT_SDK_ROOT>\include\QNN\QnnTypes.h`.
-- **Version annotations** historical — 2.x backward compatible. Truth: `qairt_env.json` `_version`. Use `%QAIRT_SDK_ROOT%` in `.bat`. (Exception: AI Hub prebuilt `.bin` bound to compile version — mismatch->`Error 5000`->belongs to `model-hub`.)
+- **Version annotations** historical — 2.x backward compatible. Truth: `qairt_env.json` `_version`. Use `%QAIRT_SDK_ROOT%` in `.bat`. (Exception: AI Hub prebuilt `.bin` bound to compile version — mismatch->`Error 5000`->belongs to `ai-hub`.)
 
 ---
 
