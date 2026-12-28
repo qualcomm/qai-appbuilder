@@ -18,7 +18,8 @@ const apiJson = vi.fn(async (_m: string, path: string, _b?: any) => {
   if (path.includes("/packages")) {
     const base = { runtime: "onnx", precision: "float", chipset: "", chipset_name: "", qairt: "2.51.0.1" };
     const done = { ...base, file: "b.zip", folder: "C:/ws/models/net", files: ["C:/ws/models/net/net.onnx"] };
-    return { model_id: "net", release: "0.70.0", items: [{ ...base, file: "a.zip", folder: "", files: [] }, done] };
+  const prebuilt = { ...base, file: "c.zip", folder: "C:\\ws\\net\\hub\\v1\\net-dlc", files: ["C:\\ws\\net\\hub\\v1\\net-dlc\\net.dlc"] };
+    return { model_id: "net", release: "0.70.0", items: [{ ...base, file: "a.zip", folder: "", files: [] }, done, prebuilt] };
   }
   if (path.includes("/hub/models?")) {
     const row = { id: "net", name: "Net", use_case: "image_classification", runtimes: ["onnx"], available: true };
@@ -240,6 +241,15 @@ describe("ai-hub panel", () => {
     expect(asked).toContain("E:/picked");
     expect(asked).toContain("ext.ai_hub.askNoPublish");
     expect(w.emitted("close")).toHaveLength(1);
+    // a prebuilt NPU model can be packed for App Builder; a source model is converted instead
+    expect(w.findAll('[data-testid="mh-import"]')).toHaveLength(1);
+    await w.get('[data-testid="mh-import"]').trigger("click");
+    await w.get('[data-testid="mh-import-submit"]').trigger("click");
+    const packing = vi.mocked(enqueueChatFill).mock.calls.at(-1)![0];
+    expect(packing).toContain("ext.ai_hub.askImport");
+    expect(packing).toContain("--workdir C:/ws/net\n");
+    expect(packing).toContain("--metadata C:/ws/net/hub/v1/net-dlc/metadata.json");
+    expect(w.emitted("close")).toHaveLength(2);
     // a downloaded file goes to the compile form of the same window
     await w.get('[data-testid="mh-compile"]').trigger("click");
     await flushPromises();

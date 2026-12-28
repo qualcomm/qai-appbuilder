@@ -23,6 +23,8 @@ const SUFFIXES = {
 };
 // source models the model-builder skill converts on this computer
 const CONVERTIBLE = [".onnx", ".pt", ".pt2"];
+// prebuilt NPU models the model-hub skill packs for App Builder as they are
+const PACKABLE = [".dlc", ".bin"];
 const PRECISIONS = ["fp32", "fp16", "w8a16", "w8a8", "w8a8b8", "w4a16", "w4a8"];
 // a context binary only runs on the HTP version it was built for
 const HTP_DEVICES = [
@@ -47,7 +49,7 @@ const EN = {
   noVersions: "The version list could not be read. Choose Refresh to try again.", hubBack: "Back to models",
   thisChip: "This computer", allChips: "All chips", noPackages: "No package for this chip. Choose All chips to see the others.",
   anyChip: "Any", colFormat: "Format", colPrecision: "Precision", downloaded: "Downloaded", cloudCompile: "Cloud compile", cloudProfile: "Cloud profile",
-  localConvert: "Convert on this computer", precision: "Quantization precision", dataset: "Calibration data", pickFolder: "Folder...", pickDataset: "File...", publish: "Publish to App Builder", target: "Target device", thisComputer: "This computer", dlcOnly: "Not set: DLC only", askLocal: "Target device: this computer, HTP", askHtp: "Target HTP version, for --htp_version of the context binary", askDlc: "No target device: produce the DLC only, no context binary (.bin).", fillChat: "Put in chat", convertHint: "The request is put in the chat box for Model Builder; nothing runs until you send it.", datasetHint: "Real and varied samples. Left empty, you are asked for them in the chat.", askConvert: "Use the model-builder skill to convert the model", askPrecision: "Precision", askDataset: "Use this calibration data", askPublish: "After the conversion, import the model into App Builder.", askNoPublish: "Only convert; do not import it into App Builder.",
+  localConvert: "Convert on this computer", importApp: "Import into App Builder", importHint: "The chat packs this downloaded model for App Builder, then you import the folder it reports. Models made of several files (speech models, for example) may need extra steps.", askImport: "Use the model-hub skill to pack this downloaded AI Hub model for App Builder: do not download it again; normalize it (Step 6.5), export and validate app_pack, and end with the model folder so that I can import it", precision: "Quantization precision", dataset: "Calibration data", pickFolder: "Folder...", pickDataset: "File...", publish: "Publish to App Builder", target: "Target device", thisComputer: "This computer", dlcOnly: "Not set: DLC only", askLocal: "Target device: this computer, HTP", askHtp: "Target HTP version, for --htp_version of the context binary", askDlc: "No target device: produce the DLC only, no context binary (.bin).", fillChat: "Put in chat", convertHint: "The request is put in the chat box for Model Builder; nothing runs until you send it.", datasetHint: "Real and varied samples. Left empty, you are asked for them in the chat.", askConvert: "Use the model-builder skill to convert the model", askPrecision: "Precision", askDataset: "Use this calibration data", askPublish: "After the conversion, import the model into App Builder.", askNoPublish: "Only convert; do not import it into App Builder.",
   searchDownloads: "Search model, format or state", noDownloads: "No downloads yet.", cancel: "Cancel", s_unpacking: "Unpacking",
   confirmClearDownloads: "Delete all finished download records? Downloaded files are kept.",
   mode: "Model Center", site: "Site", china: "China", global: "Global",
@@ -83,7 +85,7 @@ const ZH_CN = {
   noVersions: "版本列表读取失败,请点“刷新”重试。", hubBack: "返回模型列表",
   thisChip: "本机芯片", allChips: "全部芯片", noPackages: "没有适合该芯片的包。选择“全部芯片”查看其他包。",
   anyChip: "通用", colFormat: "格式", colPrecision: "精度", downloaded: "已下载", cloudCompile: "云端编译", cloudProfile: "云端测速",
-  localConvert: "本地转换", precision: "量化精度", dataset: "校准数据集", pickFolder: "选文件夹...", pickDataset: "选文件...", publish: "发布到 App Builder", target: "目标设备", thisComputer: "本机", dlcOnly: "不指定:只生成 DLC", askLocal: "目标设备是本机,HTP 版本", askHtp: "目标 HTP 版本(生成 context binary 时用作 --htp_version)", askDlc: "不指定目标设备:只生成 DLC,不生成 context binary(.bin)。", fillChat: "填入对话框", convertHint: "请求会填到对话框里交给 Model Builder,您发送后才开始执行。", datasetHint: "请使用真实、多样的样本。留空时会在对话中向您询问。", askConvert: "请使用 model-builder 技能转换模型", askPrecision: "精度", askDataset: "使用这些数据做校准", askPublish: "转换完成后导入 App Builder。", askNoPublish: "只做转换,不要导入 App Builder。",
+  localConvert: "本地转换", importApp: "导入 App Builder", importHint: "由对话把这个已下载的模型打包给 App Builder,完成后导入它给出的目录。由多个文件组成的模型(例如语音模型)可能需要额外步骤。", askImport: "用 model-hub 技能把这个已下载的 AI Hub 模型打包给 App Builder:不要重新下载,做格式归一化(Step 6.5),导出并校验 app_pack,最后给出模型目录,方便我导入", precision: "量化精度", dataset: "校准数据集", pickFolder: "选文件夹...", pickDataset: "选文件...", publish: "发布到 App Builder", target: "目标设备", thisComputer: "本机", dlcOnly: "不指定:只生成 DLC", askLocal: "目标设备是本机,HTP 版本", askHtp: "目标 HTP 版本(生成 context binary 时用作 --htp_version)", askDlc: "不指定目标设备:只生成 DLC,不生成 context binary(.bin)。", fillChat: "填入对话框", convertHint: "请求会填到对话框里交给 Model Builder,您发送后才开始执行。", datasetHint: "请使用真实、多样的样本。留空时会在对话中向您询问。", askConvert: "请使用 model-builder 技能转换模型", askPrecision: "精度", askDataset: "使用这些数据做校准", askPublish: "转换完成后导入 App Builder。", askNoPublish: "只做转换,不要导入 App Builder。",
   searchDownloads: "搜索模型、格式或状态", noDownloads: "还没有下载记录。", cancel: "取消", s_unpacking: "解压中",
   confirmClearDownloads: "删除所有已结束的下载记录?已下载的文件会保留。",
   mode: "模型中心", site: "站点", china: "中国站", global: "全球站",
@@ -119,7 +121,7 @@ const ZH_TW = {
   noVersions: "版本清單讀取失敗,請按「重新整理」重試。", hubBack: "返回模型清單",
   thisChip: "本機晶片", allChips: "全部晶片", noPackages: "沒有適合該晶片的套件。選擇「全部晶片」查看其他套件。",
   anyChip: "通用", colFormat: "格式", colPrecision: "精度", downloaded: "已下載", cloudCompile: "雲端編譯", cloudProfile: "雲端測速",
-  localConvert: "本地轉換", precision: "量化精度", dataset: "校準資料集", pickFolder: "選資料夾...", pickDataset: "選檔案...", publish: "發佈到 App Builder", target: "目標裝置", thisComputer: "本機", dlcOnly: "不指定:只產生 DLC", askLocal: "目標裝置是本機,HTP 版本", askHtp: "目標 HTP 版本(產生 context binary 時用作 --htp_version)", askDlc: "不指定目標裝置:只產生 DLC,不產生 context binary(.bin)。", fillChat: "填入對話框", convertHint: "請求會填到對話框裡交給 Model Builder,您送出後才開始執行。", datasetHint: "請使用真實、多樣的樣本。留空時會在對話中向您詢問。", askConvert: "請使用 model-builder 技能轉換模型", askPrecision: "精度", askDataset: "使用這些資料做校準", askPublish: "轉換完成後匯入 App Builder。", askNoPublish: "只做轉換,不要匯入 App Builder。",
+  localConvert: "本地轉換", importApp: "匯入 App Builder", importHint: "由對話把這個已下載的模型打包給 App Builder,完成後匯入它給出的資料夾。由多個檔案組成的模型(例如語音模型)可能需要額外步驟。", askImport: "用 model-hub 技能把這個已下載的 AI Hub 模型打包給 App Builder:不要重新下載,做格式正規化(Step 6.5),匯出並驗證 app_pack,最後給出模型資料夾,方便我匯入", precision: "量化精度", dataset: "校準資料集", pickFolder: "選資料夾...", pickDataset: "選檔案...", publish: "發佈到 App Builder", target: "目標裝置", thisComputer: "本機", dlcOnly: "不指定:只產生 DLC", askLocal: "目標裝置是本機,HTP 版本", askHtp: "目標 HTP 版本(產生 context binary 時用作 --htp_version)", askDlc: "不指定目標裝置:只產生 DLC,不產生 context binary(.bin)。", fillChat: "填入對話框", convertHint: "請求會填到對話框裡交給 Model Builder,您送出後才開始執行。", datasetHint: "請使用真實、多樣的樣本。留空時會在對話中向您詢問。", askConvert: "請使用 model-builder 技能轉換模型", askPrecision: "精度", askDataset: "使用這些資料做校準", askPublish: "轉換完成後匯入 App Builder。", askNoPublish: "只做轉換,不要匯入 App Builder。",
   searchDownloads: "搜尋模型、格式或狀態", noDownloads: "尚無下載紀錄。", cancel: "取消", s_unpacking: "解壓中",
   confirmClearDownloads: "刪除所有已結束的下載紀錄?已下載的檔案會保留。",
   mode: "模型中心", site: "站點", china: "中國站", global: "全球站",
@@ -231,6 +233,7 @@ const startedAt = (seconds) => {
 const ICONS = {
   open: "M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  publish: "M12 16V5M7 10l5-5 5 5M5 20h14",
   convert: "M4 8h14l-4-4M20 16H6l4 4",
   profile: "M4 18a8 8 0 1 1 16 0M12 18l4-5",
   report: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14l3 3 3-3",
@@ -270,6 +273,7 @@ function makeState(api) {
     hubFilter: reactive({ q: "", use: "", page: 1 }),
     hubModel: ref(null), // the packages of one model, shown instead of the list
     convert: ref(null), // the local conversion form, shown instead of a Model Hub tab
+    importing: ref(""), // the downloaded file being confirmed for App Builder, shown the same way
     chip: ref(""), // "" = this computer, "all" = every chip
     downloads: ref([]),
     downloadPage: ref({ page: 1, pages: 1, total: 0, active: false }),
@@ -459,6 +463,7 @@ function makeActions(api, state) {
   async function show(tab) {
     state.detail.value = null;
     state.convert.value = null;
+    state.importing.value = "";
     state.tab.value = tab;
     if (tab !== "settings") state.last[sectionOf(tab)] = tab;
     state.error.value = "";
@@ -944,11 +949,34 @@ function makePanel(api, state, actions) {
     actions.show(tab);
   }
 
+  // names the package's own metadata, so another package of the model is not picked instead
+  function importRequest(file) {
+    const path = file.split("\\").join("/");
+    const folder = path.slice(0, path.lastIndexOf("/"));
+    return [
+      t("askImport"),
+      "--workdir " + path.split("/hub/")[0],
+      "--metadata " + folder + "/metadata.json",
+      t("filePath") + ": " + path,
+    ].join("\n");
+  }
+
+  function importView() {
+    return [
+      h("div", { class: "aih-row" }, [button(t("cancel"), () => { state.importing.value = ""; }, { "data-testid": "mh-import-back" })]),
+      h("strong", t("importApp")),
+      field(t("filePath"), h("code", state.importing.value)),
+      h("p", { class: "aih-hint" }, t("importHint")),
+    ];
+  }
+
   function fileRows(files) {
+    const packable = files.find((file) => endsWithAny(file, PACKABLE)); // one button per package
     return files.map((file) => h("div", { class: "aih-row", key: file }, [
       h("code", { title: file }, fileName(file)),
       h("div", { class: "aih-actions-row aih-end" }, [
         endsWithAny(file, CONVERTIBLE) ? iconButton("convert", t("localConvert"), () => openConvert(file), "mh-convert") : null,
+        file === packable ? iconButton("publish", t("importApp"), () => { state.error.value = ""; state.importing.value = file; }, "mh-import") : null,
         endsWithAny(file, SUFFIXES.compile) ? iconButton("compile", t("cloudCompile"), () => handOver("compile", file), "mh-compile") : null,
         endsWithAny(file, SUFFIXES.profile) ? iconButton("profile", t("cloudProfile"), () => handOver("profile", file), "mh-profile") : null,
       ]),
@@ -1181,8 +1209,18 @@ function makePanel(api, state, actions) {
 
   // the action of a form tab, kept at the bottom of the window; its errors show here,
   // where appearing does not push the form down
-  const hasFooter = (tab) => !!state.convert.value || ["compile", "profile", "settings"].includes(tab);
+  const hasFooter = (tab) => !!state.convert.value || !!state.importing.value || ["compile", "profile", "settings"].includes(tab);
   function footer(tab, close) {
+    if (state.importing.value) {
+      return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
+        errorLine(),
+        button(t("fillChat"), () => {
+          api.composer.fillPrompt(importRequest(state.importing.value));
+          state.importing.value = "";
+          close();
+        }, { "data-testid": "mh-import-submit" }),
+      ]);
+    }
     if (state.convert.value) {
       return h("div", { class: "aih-foot", "data-testid": "aih-foot" }, [
         errorLine(),
@@ -1243,7 +1281,8 @@ function makePanel(api, state, actions) {
         const section = sectionOf(tab);
         const tabs = section === "hub" ? HUB_TABS : CLOUD_TABS;
         const converting = section === "hub" ? state.convert.value : null;
-        const detail = converting || (tab === "tasks" && state.detail.value) || (tab === "hubModels" && state.hubModel.value);
+        const importing = section === "hub" ? state.importing.value : "";
+        const detail = converting || importing || (tab === "tasks" && state.detail.value) || (tab === "hubModels" && state.hubModel.value);
         return h("div", { class: "rename-dialog aih", role: "dialog", "data-testid": "aih-panel" }, [
           h("style", CSS),
           h("div", { class: "aih-head aih-bar" }, [
@@ -1261,7 +1300,7 @@ function makePanel(api, state, actions) {
           hasFooter(tab) ? null : errorLine(),
           // keyed by tab: no element or scroll position is carried over to another tab
           h("div", { class: "aih-body" + (converting || tab === "compile" || tab === "profile" ? " aih-form" : ""), key: tab + (detail ? "-detail" : "") },
-            converting ? convertView() : views[tab]()),
+            converting ? convertView() : importing ? importView() : views[tab]()),
           footer(tab, () => ctx.emit("close")),
         ]);
       };

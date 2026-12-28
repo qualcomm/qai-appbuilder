@@ -1224,18 +1224,16 @@ class ImportScanBinsUseCase:
 
         best: Path | None = None
         best_size = -1
-        # Depth-limited scan: AI Hub packages land either directly in the
-        # workdir or one nested folder down (e.g. ``<model>-qnn_dlc-<prec>/``).
-        # We look at the workdir top level + its immediate subdirectories only
-        # (depth ≤ 2) — this is enough for the AI Hub layout and avoids walking
-        # an arbitrarily deep tree (a large workspace with .venv / node_modules
-        # / nested caches would make an unbounded rglob slow). ``output/`` is
-        # skipped (already covered by the normal variant scan).
+        # Depth-limited scan, to avoid walking an arbitrarily deep workspace: the
+        # workdir, its subfolders (``<model>-qnn_dlc-<prec>/`` unzipped by hand),
+        # and the Model Center layout ``hub/v<release>/<package>/``. ``output/``
+        # is skipped (covered by the normal variant scan).
         search_dirs: list[Path] = [workdir]
         try:
             search_dirs.extend(
                 d for d in workdir.iterdir() if d.is_dir() and d != output_dir
             )
+            search_dirs.extend(d for d in workdir.glob("hub/v*/*") if d.is_dir())
         except OSError:
             return None
         for d in search_dirs:
