@@ -83,6 +83,18 @@ def test_a_program_package_points_at_add(tmp_path: Path) -> None:
     assert 'action="add"' in text and "tool.exe" in text and "manifest.json" in text and "databases" in text
 
 
+def test_the_upload_id_of_a_chat_attachment_is_left_out_of_the_folder_name(tmp_path: Path) -> None:
+    for name, folder in (
+        ("01MAJY8VG6KHMNARG1FA51MP88_HS11-70030-3.zip", "HS11-70030-3"),
+        ("HS11-70030-3.zip", "HS11-70030-3-2"),  # same package again: nothing is overwritten
+        ("release_2026_tools.zip", "release_2026_tools"),  # an ordinary underscore name is kept
+    ):
+        package = tmp_path / name
+        package.write_bytes(_zip_of({"a.txt": b"x"}))
+        inspect_package(package, default_parent=tmp_path / "out")
+        assert (tmp_path / "out" / folder / "a.txt").is_file()
+
+
 def test_tar_archives_are_opened_too(tmp_path: Path) -> None:
     t = tmp_path / "p.tar"
     with tarfile.open(t, "w") as tf:
