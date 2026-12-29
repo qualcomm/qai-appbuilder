@@ -9,11 +9,13 @@
 # dependency list. Python, the dependencies and the headless Chromium are
 # downloaded on the user's Mac at first launch. No user data is packaged.
 #
-# Needs: macOS on Apple Silicon, uv (https://docs.astral.sh/uv/), network, and a
-# built frontend (frontend/dist). It does NOT need - and does not use - a set-up
-# development environment (envs/, data/).
+# Needs: macOS on Apple Silicon, uv (https://docs.astral.sh/uv/) and network. The
+# frontend is built first, with a Node.js this script downloads from nodejs.org
+# (checked against a pinned SHA256) into envs/node-build.
+# A set-up development environment (Setup.command) is not needed.
 #
-# Usage:   ./desktop/build_mac_dmg.sh
+# Usage:   ./desktop/build_mac_dmg.sh                  build the frontend, then package
+#          ./desktop/build_mac_dmg.sh --skip-frontend  package the existing frontend/dist
 # Output:  dist/mac/QAI Appbuilder.app
 #          dist/mac/QAIAppBuilder-<version>-macos-arm64.dmg
 set -euo pipefail
@@ -26,6 +28,9 @@ OUT_DIR="$ROOT/dist/mac"
 APP="$OUT_DIR/$APP_NAME.app"
 RES="$APP/Contents/Resources"
 PY_VERSION="3.13"   # keep in step with PY_VERSION in the launcher below
+NODE_VERSION="22.24.0"
+NODE_SHA256="3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"   # darwin-arm64 .tar.gz
+PNPM_VERSION="11.9.0"   # keep in step with "packageManager" in frontend/package.json
 
 # Same program folders and files as installer/build_installer.ps1 ($Dirs/$Files).
 DIRS="src apps interfaces scripts factory config skills tools samples memory"
@@ -34,13 +39,21 @@ FILES="pyproject.toml build_info.json"
 say() { echo "[dmg] $*"; }
 die() { echo "[dmg] ERROR: $*" >&2; exit 1; }
 
+BUILD_FRONTEND=1
+for arg in "$@"; do
+  case "$arg" in
+    --skip-frontend) BUILD_FRONTEND=0 ;;
+    *) die "unknown option: $arg (only --skip-frontend)" ;;
+  esac
+done
+
 # --- checks ---
 [ "$(uname -s)" = "Darwin" ] || die "run this on macOS"
 [ "$(uname -m)" = "arm64" ] || die "only Apple Silicon (arm64) is supported"
-[ -f "$ROOT/frontend/dist/index.html" ] || die "frontend/dist is missing; run build.sh first"
 UV="$(command -v uv || true)"
 [ -n "$UV" ] || UV="$HOME/.local/bin/uv"
 [ -x "$UV" ] || die "uv not found (install: curl -LsSf https://astral.sh/uv/install.sh | sh)"
+
 
 VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' build_info.json | head -1)"
 [ -n "$VERSION" ] || die "no version in build_info.json"
@@ -50,6 +63,30 @@ say "version $VERSION (build $BUILD_ID)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export UV_SYSTEM_CERTS=1   # company TLS inspection: trust the keychain certificates
+
+# --- frontend: rebuilt by default, so that a stale frontend/dist is never packaged ---
+if [ "$BUILD_FRONTEND" -eq 1 ]; then
+  node_name="node-v$NODE_VERSION-darwin-arm64"
+  node_dir="$ROOT/envs/node-build"
+  if [ ! -x "$node_dir/$node_name/bin/node" ]; then
+    say "downloading Node.js $NODE_VERSION..."
+    curl -fsSL --retry 5 --retry-delay 2 -o "$WORK/node.tar.gz" \
+      "https://nodejs.org/dist/v$NODE_VERSION/$node_name.tar.gz"
+    echo "$NODE_SHA256  $WORK/node.tar.gz" | shasum -a 256 -c - >/dev/null || die "Node.js checksum mismatch"
+    mkdir -p "$node_dir"
+    tar -xzf "$WORK/node.tar.gz" -C "$node_dir"
+  fi
+  say "building the frontend..."
+  (
+    export PATH="$node_dir/pnpm/bin:$node_dir/$node_name/bin:$PATH"
+    export npm_config_cache="$node_dir/npm-cache" npm_config_store_dir="$node_dir/pnpm-store"
+    npm install --global --prefix "$node_dir/pnpm" "pnpm@$PNPM_VERSION" --no-fund --no-audit
+    cd "$ROOT/frontend"
+    pnpm install --config.confirmModulesPurge=false
+    pnpm exec vite build
+  )
+fi
+[ -f "$ROOT/frontend/dist/index.html" ] || die "frontend/dist is missing; run without --skip-frontend"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES/app" "$RES/runtime/bin"

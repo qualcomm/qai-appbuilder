@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "qai-desktop"
-version = "3.2.1"
+version = "3.3.0-beta.1"
 dependencies = [
  "native-tls",
  "semver",
