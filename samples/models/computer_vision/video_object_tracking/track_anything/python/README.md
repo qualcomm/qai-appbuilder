@@ -67,8 +67,8 @@ Then:
   `.mp4` file that does not start with `tracked_` is offered in the selection
   list.
 - `app.json` is the single source of truth for the gallery — see
-  [../README.md](../README.md).
-- Contribution standards: [../../docs/community.md](../../docs/community.md).
+  [CommunityApps/README.md](../../../../../../CommunityApps/README.md).
+- Contribution standards: [docs/community.md](../../../../../../docs/community.md).
 
 ## Credits
 Model: [Qualcomm AI Hub — Track-Anything](https://huggingface.co/qualcomm/Track-Anything)

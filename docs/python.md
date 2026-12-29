@@ -49,5 +49,5 @@ cd qai-appbuilder\samples
 python python\setup.py
 ```
 
-### Now you can try all the functions we provided. We suggest you try the [WebUI Applications](../samples/webui/README.md) first.
+### Now you can try all the functions we provided. We suggest you try the [WebUI Applications](../samples/apps/webui/README.md) first.
 
