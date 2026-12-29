@@ -142,7 +142,7 @@ class BrowserSessionManager:
                         f"opening a {want_kind} browser"
                     )
                 self._cancel_idle_timer()
-                await self._dispose(kill=True)
+                await self._dispose()
             self._cancel_idle_timer()
             # Dialog policy is fixed per tab at open time (captured when the
             # handler is installed on the page). Assigned under the lock so
@@ -237,7 +237,7 @@ class BrowserSessionManager:
             if not self._tabs:
                 if kill:
                     # Explicit teardown now (headless: closes it; connected: disconnect).
-                    await self._dispose(kill=True)
+                    await self._dispose()
                 else:
                     # Keep the browser warm; idle timer reclaims it later. This
                     # keeps ``close`` fast and lets the next ``open`` reuse it.
@@ -253,7 +253,7 @@ class BrowserSessionManager:
             for record in list(self._tabs.values()):
                 await _safe_close_page(record.handle.page)
             self._tabs.clear()
-            await self._dispose(kill=True)
+            await self._dispose()
 
     async def _cleanup_failed_open(self, tab_name: str, first_bringup: bool) -> None:
         """Roll back a failed ``open`` (called while holding ``self._lock``).
@@ -272,7 +272,7 @@ class BrowserSessionManager:
                 # We brought the browser up in this failed call — tear it down.
                 # (If the failure was inside _ensure_context it already did so;
                 # _dispose is idempotent, so this is a safe no-op then.)
-                await self._dispose(kill=True)
+                await self._dispose()
             elif self._context is not None:
                 # A pre-existing browser lost its last tab to this failure —
                 # let it idle-close rather than leak.
@@ -318,10 +318,10 @@ class BrowserSessionManager:
                 self._context = await self._browser.new_context(**options)
                 self._owns_context = True
         except BrowserToolError:
-            await self._dispose(kill=True)
+            await self._dispose()
             raise
         except Exception as exc:  # noqa: BLE001
-            await self._dispose(kill=True)
+            await self._dispose()
             raise BrowserToolError(f"failed to open {kind} browser: {exc}") from exc
         self._kind = kind
         _log.info(
@@ -353,8 +353,8 @@ class BrowserSessionManager:
 
         page.on("dialog", _spawn)
 
-    async def _dispose(self, *, kill: bool) -> None:
-        _log.info("browser_manager.dispose", extra={"kind": self._kind, "kill": kill})
+    async def _dispose(self) -> None:
+        _log.info("browser_manager.dispose", extra={"kind": self._kind})
         # Drain any in-flight dialog-handler tasks first.
         for task in list(self._dialog_tasks):
             if not task.done():
@@ -365,19 +365,12 @@ class BrowserSessionManager:
         # (the ones the tool opened) are already closed by close()/aclose().
         if self._context is not None and self._owns_context:
             await _bounded_close(self._context.close())
-        # For a CONNECTED browser, ``browser.close()`` only DISCONNECTS — the
-        # attached process keeps running (correct + safe default: never
-        # terminate a browser we did not spawn). On explicit ``kill=True`` we
-        # make a BEST-EFFORT attempt to have it quit itself via CDP
-        # ``Browser.close``, but this is unreliable (headless Chrome often
-        # ignores it). We deliberately do NOT taskkill an external process — the
-        # layer that STARTED the browser (e.g. the exec/background_process that
-        # launched it for a connected session) owns terminating it. The tool
-        # result says so on connected+kill (see the handler) to avoid the caller
-        # assuming the process is gone.
+        # For a CONNECTED browser, ``browser.close()`` only DISCONNECTS: the
+        # attached process and its tabs stay. That holds for every way of letting
+        # go (idle timeout, ``kill=True``, session end): we never terminate a
+        # browser we did not start, it may be the user's. The layer that started
+        # it (e.g. a background_process) owns stopping it.
         if self._browser is not None:
-            if self._kind == "connected" and kill:
-                await _bounded_close(self._cdp_close_browser())
             await _bounded_close(self._browser.close())
         if self._playwright is not None:
             await _bounded_close(self._playwright.stop())
@@ -386,23 +379,6 @@ class BrowserSessionManager:
         self._playwright = None
         self._kind = None
         self._owns_context = True
-
-    async def _cdp_close_browser(self) -> None:
-        """Ask a CONNECTED browser to quit itself via the CDP ``Browser.close``.
-
-        Used only on an explicit ``kill=True`` for the connected kind: opens a
-        browser-level CDP session and sends ``Browser.close`` so the attached
-        browser exits on its own. We never taskkill an external process — the
-        browser terminates itself in response to its own protocol command.
-        """
-        if self._browser is None:
-            return
-        session = await self._browser.new_browser_cdp_session()
-        try:
-            await session.send("Browser.close")
-        finally:
-            with contextlib.suppress(Exception):
-                await session.detach()
 
     def _cancel_idle_timer(self) -> None:
         if self._idle_task is not None:
@@ -421,7 +397,7 @@ class BrowserSessionManager:
         async with self._lock:
             if not self._tabs:
                 _log.info("browser_manager.idle_close", extra={"idle_seconds": self._idle_close_seconds})
-                await self._dispose(kill=True)
+                await self._dispose()
 
 
 def _resolve_kind(kind: str | None, app: dict[str, Any] | None) -> BrowserKind:
