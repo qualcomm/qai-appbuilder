@@ -177,10 +177,15 @@ def _routes_changed(app: FastAPI) -> None:
 
 def _keys(route: Any) -> set[tuple[str, str]]:
     """``(METHOD | "WS", path)`` a route answers; recurses into a lazy included router."""
-    candidates = getattr(route, "effective_candidates", None)
-    if callable(candidates):
+    # ``effective_route_contexts`` carries the full path of every included route.
+    # The raw candidates do not: from FastAPI 0.170 they have no ``path``, which
+    # hid the catch-all and mounted extension routes behind it.
+    children = getattr(route, "effective_route_contexts", None) or getattr(
+        route, "effective_candidates", None
+    )
+    if callable(children):
         out: set[tuple[str, str]] = set()
-        for child in candidates():
+        for child in children():
             out.update(_keys(child))
         return out
     # ``path`` keeps the converter (``{path:path}``); ``path_format`` would drop it.
