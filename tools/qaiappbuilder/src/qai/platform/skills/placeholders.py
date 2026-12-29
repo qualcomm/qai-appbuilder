@@ -5,7 +5,7 @@
 
 """qai.platform.skills.placeholders — SKILL.md placeholder expansion (shared kernel).
 
-Cross-BC utility for expanding the two placeholders a ``SKILL.md`` body may
+Cross-BC utility for expanding the placeholders a ``SKILL.md`` body may
 carry so that a SKILL loaded on demand (``read`` / ``skill`` tool in the
 ``ai_coding`` context, or the ``skill_pack`` skill loader in the ``chat``
 context) resolves paths the same way it would if it had been injected into
@@ -17,6 +17,8 @@ Placeholders handled:
   :func:`set_app_root`, read via :func:`get_app_root`).
 * ``${SKILL_DIR}`` → the SKILL.md file's own parent directory (passed by
   the caller via the ``skill_dir`` argument).
+* ``${WORKSPACE}`` → the working directory of the request (bound via
+  :func:`set_skill_workspace`).
 
 A placeholder whose value is unavailable (no bound APP_ROOT / no
 ``skill_dir``) is left verbatim — never crash, never fabricate a path.
@@ -38,7 +40,9 @@ __all__ = [
     "expand_skill_placeholders",
     "get_app_root",
     "reset_app_root",
+    "reset_skill_workspace",
     "set_app_root",
+    "set_skill_workspace",
 ]
 
 
@@ -74,6 +78,25 @@ def get_app_root() -> str | None:
     return _app_root_var.get()
 
 
+_workspace_var: ContextVar[str | None] = ContextVar(
+    "qai_tool_skill_workspace", default=None
+)
+
+
+def set_skill_workspace(workspace: str | None) -> object:
+    """Bind the request's working directory (``${WORKSPACE}``); returns token."""
+    cleaned = (workspace or "").strip() or None
+    return _workspace_var.set(cleaned)
+
+
+def reset_skill_workspace(token: object) -> None:
+    """Restore the working-directory binding to its previous value."""
+    try:
+        _workspace_var.reset(token)  # type: ignore[arg-type]
+    except (ValueError, LookupError):  # pragma: no cover — defensive
+        pass
+
+
 def expand_skill_placeholders(body: str, *, skill_dir: str | None = None) -> str:
     """Expand SKILL.md path placeholders in ``body`` to real absolute paths.
 
@@ -91,6 +114,10 @@ def expand_skill_placeholders(body: str, *, skill_dir: str | None = None) -> str
         app_root = get_app_root()
         if app_root:
             body = body.replace("${APP_ROOT}", app_root)
+    if "${WORKSPACE}" in body:
+        workspace = _workspace_var.get()
+        if workspace:
+            body = body.replace("${WORKSPACE}", workspace)
     if skill_dir and "${SKILL_DIR}" in body:
         body = body.replace("${SKILL_DIR}", skill_dir)
     return body

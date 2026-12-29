@@ -947,9 +947,14 @@ class _StreamingToolInvocationBridge:
             set_conversation_scope,
             set_workspace_base,
         )
+        from qai.platform.skills.placeholders import (  # noqa: PLC0415
+            reset_skill_workspace,
+            set_skill_workspace,
+        )
 
         base = await self._resolve_session_workspace(request)
         token = set_workspace_base(base) if base else None
+        workspace_token = set_skill_workspace(base) if base else None
         # Bind the install/repo root so ``read``/``skill`` expand ``${APP_ROOT}``
         # in a loaded SKILL.md to the real absolute path (reset in ``finally``).
         app_root_token = (
@@ -970,6 +975,8 @@ class _StreamingToolInvocationBridge:
                 reset_conversation_scope(conv_token)
             if app_root_token is not None:
                 reset_app_root(app_root_token)
+            if workspace_token is not None:
+                reset_skill_workspace(workspace_token)
             if token is not None:
                 reset_workspace_base(token)
 
