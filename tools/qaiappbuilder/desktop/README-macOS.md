@@ -8,7 +8,7 @@
 
 ## 打包
 
-打包机器只需要:Apple Silicon Mac、[uv](https://docs.astral.sh/uv/)、网络,以及构建好的 `frontend/dist`(`build.sh`,或从别的机器拷过来)。不需要先跑 `Setup.command`。
+打包机器只需要:Apple Silicon Mac、[uv](https://docs.astral.sh/uv/) 和网络。脚本会先构建前端(从 nodejs.org 下载固定版本的 Node 到 `envs/node-build` 并校验哈希,不需要预装 Node、git 或开发者工具),不需要先跑 `Setup.command`。加 `--skip-frontend` 可直接打包现有的 `frontend/dist`。
 
 ```bash
 # 在 tools/qaiappbuilder 目录下
