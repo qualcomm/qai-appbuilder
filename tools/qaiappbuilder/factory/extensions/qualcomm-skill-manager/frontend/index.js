@@ -3,7 +3,6 @@
 
 // Runs on appbuilder and on ModelBuilder: use only the shared `api` subset, the host's
 // Vue, and no regex literals or division (ModelBuilder refuses them).
-import { DOCS } from "./docs.js";
 
 // MCP servers installed from a skill package are named with this prefix.
 const PREFIX = "qskill-";
@@ -11,6 +10,8 @@ const ID = "qualcomm-skill-manager:";
 const SERVERS = "/api/chat/mcp/servers";
 // appbuilder only: keeps the file as it is and answers with its full path.
 const UPLOAD = "/api/uploads/model";
+// The skill documents shown in Quick start; edit the JSON file to change the list.
+const DOCS_URL = new URL("./skill-docs.json", import.meta.url).href;
 
 export function activate(api) {
   const { h, ref, computed, watch } = api.vue;
@@ -60,10 +61,49 @@ export function activate(api) {
     emits: ["close"],
     setup(props, { emit }) {
       const query = ref("");
+      const list = ref([]);
+      const failed = ref(false);
+      let loading = false;
+
+      async function load() {
+        if (loading || list.value.length) return;
+        loading = true;
+        failed.value = false;
+        try {
+          const response = await fetch(DOCS_URL, { cache: "no-cache" });
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          list.value = await response.json();
+        } catch (err) {
+          failed.value = true;
+        } finally {
+          loading = false;
+        }
+      }
+
+      watch(
+        () => props.open,
+        (open) => {
+          if (open) load();
+        },
+        { immediate: true },
+      );
+
+      const entry = (d) =>
+        h("li", { key: d.dcn, style: { marginBottom: "4px" } }, [
+          d.dcn + ": " + d.name,
+          String(d.url || "").startsWith("https://")
+            ? h(
+                "a",
+                { href: d.url, target: "_blank", rel: "noopener noreferrer", style: { marginLeft: "8px" } },
+                tr("下载", "Download"),
+              )
+            : null,
+        ]);
+
       const docs = computed(() => {
         // Every space-separated term must appear in the name or the DCN.
         const terms = query.value.toLowerCase().split(" ").filter(Boolean);
-        return DOCS.filter((d) => {
+        return list.value.filter((d) => {
           const text = (d.name + " " + d.dcn).toLowerCase();
           return terms.every((t) => text.includes(t));
         });
@@ -73,8 +113,8 @@ export function activate(api) {
         return frame(tr("快速上手", "Quick start"), emit, [
           h("p", [
             tr(
-              "Qualcomm Qraft Skill 以 ZIP 包形式发布，可按文档编号（DCN）搜索并下载，然后在“技能包”面板里安装：",
-              "Qualcomm Qraft Skills are published as ZIP packages. Search for the document number (DCN), download the ZIP, then install it from the Skill packages panel: ",
+              "Qualcomm Qraft Skill 以 ZIP 包形式发布。点“下载”（需要有文档访问权限的账号），或按文档编号（DCN）搜索，然后在“技能包”面板里安装：",
+              "Qualcomm Qraft Skills are published as ZIP packages. Click Download (your account needs access to the document) or search for the document number (DCN), then install the ZIP from the Skill packages panel: ",
             ),
             h(
               "a",
@@ -92,9 +132,13 @@ export function activate(api) {
             },
             style: { width: "100%", boxSizing: "border-box", margin: "8px 0" },
           }),
-          docs.value.length
-            ? h("ul", docs.value.map((d) => h("li", { key: d.dcn }, d.dcn + ": " + d.name)))
-            : h("p", tr("没有匹配的文档。", "No matching documents.")),
+          failed.value
+            ? h("p", { role: "alert" }, tr("读取技能清单失败。", "Could not read the skill list."))
+            : docs.value.length
+              ? h("ul", docs.value.map(entry))
+              : list.value.length
+                ? h("p", tr("没有匹配的文档。", "No matching documents."))
+                : null,
         ]);
       };
     },

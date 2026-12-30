@@ -1,6 +1,6 @@
 {
   "name": "qualcomm-skill-manager",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "api_version": 2,
   "description": {
     "en": "Install Qualcomm external skill packages as MCP servers from the chat, and see which ones are installed.",

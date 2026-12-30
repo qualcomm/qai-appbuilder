@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Dragonwing_IQ Qraft Skill",
+    "dcn": "HS11-70030-3",
+    "url": "https://docs.qualcomm.com/doc/HS11-70030-3/HS11-70030-3_REV_1.1_Qualcomm_Dragonwing_Windows_Series_Platform_-_Develop_with_agentic_AI_skills_and_MCP.zip"
+  },
+  {
+    "name": "SM8975-Model Context Protocol(MCP)",
+    "dcn": "HS11-90829-14",
+    "url": "https://docs.qualcomm.com/doc/HS11-90829-14/HS11-90829-14_REV_3.0_SM8975_-_Model_Context_Protocol__MCP_.zip"
+  },
+  {
+    "name": "WoS Qraft Skill and MCP",
+    "dcn": "HS11-84382-15",
+    "url": "https://docs.qualcomm.com/doc/HS11-84382-15/HS11-84382-15_REV_1.0_Mahua__Wos__-_Model_Context_Protocol__MCP_.zip"
+  }
+]

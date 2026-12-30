@@ -215,3 +215,25 @@ async def test_missing_route1_entry_falls_back_to_canonical_shape() -> None:
     await use_case.execute()
 
     assert registry.saved["models"][0] == _ROUTE1_ENTRY
+
+
+async def test_copied_routing_description_is_cleared() -> None:
+    stored = {
+        "model_id": "qai-service::qwen3.8-max",
+        "name": "qwen3.8-max",
+        "api_model_id": "qwen3.8-max",
+        "description": _ROUTE1_ENTRY["description"],
+    }
+    registry = _FakeRegistry(_config_with([dict(_ROUTE1_ENTRY), stored]))
+    probe = _FakeProbe(ProviderProbeResult(ok=True, model_ids=("qwen3.8-max",)))
+    use_case = SyncQaiServiceModelsUseCase(
+        registry=registry, probe=probe, get_jwt=lambda: "jwt"
+    )
+
+    result = await use_case.execute()
+
+    assert result.ok
+    assert registry.saved is not None
+    route1, model = registry.saved["models"]
+    assert route1 == _ROUTE1_ENTRY
+    assert model["description"] == ""

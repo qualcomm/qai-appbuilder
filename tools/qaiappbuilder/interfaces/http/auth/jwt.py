@@ -41,6 +41,9 @@ from jwt import PyJWK
 
 logger = logging.getLogger("qai.auth.jwt")
 
+#: How far this computer's clock may differ from the identity provider's.
+CLOCK_SKEW_LEEWAY_SECONDS = 300
+
 # ── private key (this app's identity to Okta) ─────────────────────────────
 _key_cache: bytes | None = None
 _key_cache_path: str = ""
@@ -167,7 +170,7 @@ def verify_id_token(
     client_id: str,
     issuer: str,
     ssl_verify: bool,
-    leeway_seconds: int = 30,
+    leeway_seconds: int = CLOCK_SKEW_LEEWAY_SECONDS,
 ) -> dict[str, Any]:
     """Verify Okta's id_token and return its claims.
 

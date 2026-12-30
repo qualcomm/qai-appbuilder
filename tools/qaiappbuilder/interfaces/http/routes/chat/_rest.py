@@ -44,7 +44,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -105,6 +105,15 @@ from qai.chat.domain.ids import (
 )
 from qai.chat.domain.content import compute_context_usage
 from qai.chat.domain.model_profiles import get_context_limit
+from qai.platform.config.settings import LOOPBACK_HOSTS
+from qai.platform.errors import ValidationError
+from qai.platform.folder_dialog import (
+    FolderDialogError,
+    clean_folder_path,
+    dialog_supported,
+    folder_problem,
+    pick_folder,
+)
 from qai.platform.logging import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -320,6 +329,27 @@ class SetConversationWorkspaceRequest(BaseModel):
     """
 
     workspace: str | None = Field(default=None, max_length=4096)
+
+
+class FolderDialogStatus(BaseModel):
+    available: bool
+
+
+class FolderDialogRequest(BaseModel):
+    initial: str = ""
+
+
+class FolderDialogResult(BaseModel):
+    #: The chosen folder; empty if the user cancelled.
+    path: str
+
+
+def _folder_dialog_available(request: Request) -> bool:
+    """The dialog opens on this computer, so a remote browser cannot use it."""
+    client = request.client
+    return (
+        dialog_supported() and client is not None and client.host in LOOPBACK_HOSTS
+    )
 
 
 class SetConversationPinnedRequest(BaseModel):
@@ -1600,6 +1630,29 @@ def build_router(*, container: "Container") -> APIRouter:
             favorite=conv.favorite,
         )
 
+    @router.get("/folder-dialog", response_model=FolderDialogStatus)
+    async def folder_dialog_status(request: Request) -> FolderDialogStatus:
+        return FolderDialogStatus(available=_folder_dialog_available(request))
+
+    @router.post("/folder-dialog", response_model=FolderDialogResult)
+    def folder_dialog_pick(
+        request: Request, body: FolderDialogRequest
+    ) -> FolderDialogResult:
+        # A plain ``def``: the dialog blocks a worker thread until it is closed.
+        if not _folder_dialog_available(request):
+            raise ValidationError(
+                code="chat.folder_dialog.unavailable",
+                message="The folder dialog is only available on this computer.",
+            )
+        initial = clean_folder_path(body.initial)
+        try:
+            chosen = pick_folder(initial)
+        except FolderDialogError as exc:
+            raise ValidationError(
+                code="chat.folder_dialog.failed", message=str(exc)
+            ) from exc
+        return FolderDialogResult(path=chosen)
+
     @router.patch(
         "/conversations/{conversation_id}/workspace",
         response_model=ConversationSummary,
@@ -1608,10 +1661,18 @@ def build_router(*, container: "Container") -> APIRouter:
         conversation_id: str,
         body: SetConversationWorkspaceRequest,
     ) -> ConversationSummary:
+        workspace = clean_folder_path(body.workspace or "")
+        if workspace:
+            problem = await asyncio.to_thread(folder_problem, workspace)
+            if problem is not None:
+                raise ValidationError(
+                    code=f"chat.workspace.{problem}",
+                    message=f"Cannot use this working directory ({problem}): {workspace}",
+                )
         conv = await container.chat.set_conversation_workspace_use_case.execute(
             SetConversationWorkspaceInput(
                 conversation_id=ConversationId.of(conversation_id),
-                workspace=body.workspace,
+                workspace=workspace or None,
             ),
         )
         # SEC true-scoping (PART E) — sync this conversation's SESSION-scoped
@@ -1633,7 +1694,7 @@ def build_router(*, container: "Container") -> APIRouter:
         await ensure_workspace_session_grant(
             container,
             conversation_id=conversation_id,
-            workspace=body.workspace or "",
+            workspace=workspace,
         )
         return ConversationSummary(
             id=conv.id.value,
@@ -1780,8 +1841,6 @@ def build_router(*, container: "Container") -> APIRouter:
             # which the client rejects as a non-conforming error body — hiding
             # the real reason behind a generic "HTTP 400 returned a
             # non-conforming error body" toast (the reported fork bug).
-            from qai.platform.errors import ValidationError
-
             raise ValidationError(
                 code="chat.fork.invalid_request",
                 message=str(exc),
@@ -2001,8 +2060,6 @@ def build_router(*, container: "Container") -> APIRouter:
         # Was previously reachable only via the IM `/compact migrate` verb.
         migrate_uc = container.chat.migrate_conversation_use_case
         if migrate_uc is None:
-            from qai.platform.errors import ValidationError
-
             raise ValidationError(
                 code="chat.compact.migrate_unavailable",
                 message="Conversation migration is not available.",
@@ -2022,8 +2079,6 @@ def build_router(*, container: "Container") -> APIRouter:
             # endpoint above — a bare ``HTTPException`` / hand-rolled
             # ``JSONResponse`` emits a shape the client rejects as
             # non-conforming, hiding the real reason).
-            from qai.platform.errors import ValidationError
-
             raise ValidationError(
                 code="chat.compact.migrate_no_summary",
                 message=str(exc),

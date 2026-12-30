@@ -279,3 +279,24 @@ def test_chat01_search_with_no_match_returns_an_empty_list(api: httpx.Client):
     r = api.get(BASE, params={"query": f"zz-no-such-title-{uuid.uuid4().hex}"})
     assert r.status_code == 200
     assert r.json()["items"] == []
+
+
+# ---------------------------------------------------------------------------
+# workspace
+# ---------------------------------------------------------------------------
+
+
+def test_workspace_must_be_a_usable_folder(api, make_conversation, tmp_path):
+    url = f"{BASE}/{make_conversation('workspace')['id']}/workspace"
+
+    bad = api.patch(url, json={"workspace": str(tmp_path / "missing")})
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["code"] == "chat.workspace.not_found"
+
+    quoted = api.patch(url, json={"workspace": f'"{tmp_path}"'})
+    assert quoted.status_code == 200, quoted.text
+    assert quoted.json()["meta"]["workspace"] == str(tmp_path)
+
+    cleared = api.patch(url, json={"workspace": None})
+    assert cleared.status_code == 200, cleared.text
+    assert "workspace" not in (cleared.json()["meta"] or {})

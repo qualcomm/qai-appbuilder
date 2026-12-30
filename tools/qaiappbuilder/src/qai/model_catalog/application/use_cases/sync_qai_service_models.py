@@ -29,6 +29,9 @@ Design
   identifying triplet) are only touched if removed entirely; a model that
   is both already-stored AND still returned keeps 100% of its existing
   fields untouched.
+* **route-1's description stays its own** — it says "smart routing", which is
+  wrong for a real model, so new entries have none, and one copied by an
+  earlier release is cleared.
 * **New models borrow route-1's effective parameters verbatim** — the
   ``/v1/models`` response only ever gives us an id, never a context
   window or sampling policy. Context length / supports_streaming are
@@ -76,6 +79,8 @@ __all__ = ["SyncQaiServiceModelsResult", "SyncQaiServiceModelsUseCase"]
 #: the live probe happens to list it.
 _ROUTE1_API_MODEL_ID = "route-1"
 
+_ROUTE1_DESCRIPTION = "QAI Service 智能路由（自动选择底层模型）"
+
 #: Fallback shape for route-1 if it is ever missing from the stored config
 #: (should not happen in practice — factory-seeded on every install — but a
 #: sync must not be the thing that loses the default model).
@@ -84,7 +89,7 @@ _ROUTE1_FALLBACK_ENTRY: dict[str, Any] = {
     "name": "Route 1",
     "api_model_id": "route-1",
     "context_length": 1_000_000,
-    "description": "QAI Service 智能路由（自动选择底层模型）",
+    "description": _ROUTE1_DESCRIPTION,
     "supports_streaming": True,
 }
 
@@ -168,7 +173,7 @@ class SyncQaiServiceModelsUseCase:
             existing_models = []
 
         new_models, added, removed = self._merge(existing_models, result.model_ids)
-        if not added and not removed:
+        if new_models == existing_models:
             return SyncQaiServiceModelsResult(ok=True)
 
         new_config = dict(config)
@@ -212,7 +217,8 @@ class SyncQaiServiceModelsUseCase:
                 continue
             existing_by_api_id[api_model_id] = raw
             if api_model_id in live_ids:
-                kept.append(raw)
+                copied = raw.get("description") == _ROUTE1_DESCRIPTION
+                kept.append({**raw, "description": ""} if copied else raw)
             else:
                 removed.append(api_model_id)
 
@@ -230,7 +236,7 @@ class SyncQaiServiceModelsUseCase:
                     "name": raw_id,
                     "api_model_id": raw_id,
                     "context_length": route1_entry.get("context_length", 1_000_000),
-                    "description": route1_entry.get("description", ""),
+                    "description": "",
                     "supports_streaming": route1_entry.get(
                         "supports_streaming", True
                     ),
