@@ -25,7 +25,9 @@
  */
 import { ref, watch, computed, toRef } from "vue";
 import { useI18n } from "vue-i18n";
+import { apiJson } from "@/api";
 import { useFocusTrap } from "@/composables/useFocusTrap";
+import { useToast } from "@/composables/useToast";
 
 interface Props {
   visible: boolean;
@@ -44,7 +46,11 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const toast = useToast();
 const inputRef = ref<HTMLInputElement | null>(null);
+// The backend can only show its folder dialog on the computer it runs on.
+const canBrowse = ref(false);
+const browsing = ref(false);
 const dialogEl = ref<HTMLElement | null>(null);
 
 // Trap Tab focus inside the dialog and restore focus on close (RenameDialog
@@ -53,14 +59,46 @@ useFocusTrap(dialogEl, { active: toRef(props, "visible"), focusFirst: true });
 
 const displayTitle = computed(() => t("sessionWorkspace.title"));
 
+async function checkFolderDialog(): Promise<void> {
+  try {
+    const status = await apiJson<{ available: boolean }>(
+      "GET",
+      "/api/chat/folder-dialog",
+    );
+    canBrowse.value = status.available === true;
+  } catch {
+    canBrowse.value = false;
+  }
+}
+
+async function browse(): Promise<void> {
+  if (browsing.value) return;
+  browsing.value = true;
+  try {
+    const picked = await apiJson<{ path: string }>(
+      "POST",
+      "/api/chat/folder-dialog",
+      { initial: props.modelValue },
+    );
+    // An empty path means the user cancelled.
+    if (picked.path && props.visible) emit("update:modelValue", picked.path);
+  } catch {
+    toast.error(t("sessionWorkspace.browseFailed"));
+  } finally {
+    browsing.value = false;
+  }
+}
+
 // Auto-focus the input when the dialog becomes visible.
 watch(
   () => props.visible,
   (v) => {
     if (v) {
       setTimeout(() => inputRef.value?.focus(), 0);
+      void checkFolderDialog();
     }
   },
+  { immediate: true },
 );
 
 function onInput(event: Event): void {
@@ -121,6 +159,16 @@ function onEnter(event: KeyboardEvent): void {
           @keydown.enter="onEnter($event)"
           @keydown.esc="emit('cancel')"
         />
+        <button
+          v-if="canBrowse"
+          type="button"
+          class="rename-dialog-btn rename-dialog-btn--cancel conv-workspace-browse"
+          data-testid="workspace-browse"
+          :disabled="browsing || loading"
+          @click="browse"
+        >
+          {{ t("sessionWorkspace.browse") }}
+        </button>
         <!-- Hint: leaving the input empty falls back to the global default. -->
         <div class="conv-workspace-hint">
           {{ t("sessionWorkspace.hint") }}
@@ -151,6 +199,11 @@ function onEnter(event: KeyboardEvent): void {
 /* Hint line under the path input. Mirrors the subtitle proportions of the
    global `.rename-dialog-subtitle` but tinted as a secondary hint and given a
    little top margin so it reads as guidance for the input above it. */
+.conv-workspace-browse {
+  width: 100%;
+  margin: 0 0 12px;
+}
+
 .conv-workspace-hint {
   margin: -4px 0 12px;
   font-size: var(--text-xs);

@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error -- plain JavaScript shipped with the extension
 import { activate } from "../../../factory/extensions/qualcomm-skill-manager/frontend/index.js";
+import skillDocs from "../../../factory/extensions/qualcomm-skill-manager/frontend/skill-docs.json";
 
 const SERVERS = {
   enabled: true,
@@ -100,6 +101,46 @@ describe("qualcomm skill manager front end", () => {
       const deleted = api.http.json.mock.calls.some((c) => c[1]?.method === "DELETE");
       expect(deleted).toBe(host === undefined);
       expect(api.composer.submit).toHaveBeenCalledTimes(host === undefined ? 0 : 1);
+    }
+  });
+
+  it("lists the documents from the JSON file, with https download links only", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve([
+          { name: "Alpha", dcn: "HS11-1", url: "https://docs.qualcomm.com/a.zip" },
+          { name: "Beta", dcn: "HS11-2", url: "" },
+          { name: "Gamma", dcn: "HS11-3", url: "javascript:alert(1)" },
+        ]),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { overlays } = load("x_appbuilder");
+    const w = mount(overlays.get("qualcomm-skill-manager:guide")!, { props: { open: true } });
+    await flushPromises();
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("skill-docs.json");
+    expect(w.findAll("li")).toHaveLength(3);
+    expect(w.findAll("li a").map((a) => a.attributes("href"))).toEqual([
+      "https://docs.qualcomm.com/a.zip",
+    ]);
+    await w.get("input").setValue("beta");
+    expect(w.findAll("li")).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
+
+  it("says so when the document list cannot be read", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    const { overlays } = load("x_appbuilder");
+    const w = mount(overlays.get("qualcomm-skill-manager:guide")!, { props: { open: true } });
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toBe("Could not read the skill list.");
+    vi.unstubAllGlobals();
+  });
+
+  it("ships a document list whose links are on docs.qualcomm.com", () => {
+    expect(skillDocs.length).toBeGreaterThan(0);
+    for (const doc of skillDocs) {
+      expect(doc.url.startsWith("https://docs.qualcomm.com/doc/" + doc.dcn + "/")).toBe(true);
     }
   });
 });

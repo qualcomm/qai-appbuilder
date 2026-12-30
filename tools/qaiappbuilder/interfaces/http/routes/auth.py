@@ -85,6 +85,12 @@ logger = get_logger("qai.auth")
 #    process uvicorn — no multi-worker sharing to worry about.
 _PENDING_STATES: dict[str, dict[str, Any]] = {}
 
+_CLOCK_SKEW_MESSAGE = (
+    "Sign-in failed because this computer's clock is wrong. Please synchronise "
+    "the system date and time, then sign in again.\n"
+    "登录失败：电脑时间不准确。请先同步系统时间，然后重新登录。"  # noqa: RUF001
+)
+
 
 def _resolve_qai_service_config() -> "QaiServiceSettings":
     """Return the effective QAI Service config (typed defaults + deployment).
@@ -445,8 +451,16 @@ def build_router(
             )
         except (jwt.InvalidTokenError, RuntimeError, ValueError) as exc:
             logger.warning("auth.callback.id_token_invalid", error=repr(exc))
+            # A token that is "not yet valid" or already expired right after
+            # it was issued means this computer's clock is wrong.
+            clock_error = isinstance(
+                exc, (jwt.ImmatureSignatureError, jwt.ExpiredSignatureError)
+            )
             return PlainTextResponse(
-                "Identity token verification failed.", status_code=401
+                _CLOCK_SKEW_MESSAGE
+                if clock_error
+                else "Identity token verification failed.",
+                status_code=401,
             )
 
         user = public_user(claims)

@@ -63,6 +63,14 @@ export interface UseConversationWorkspaceReturn {
  */
 export type EnsureConversation = () => Promise<string | null>;
 
+/** Backend error code → the message that says what is wrong with the folder. */
+const WORKSPACE_PROBLEMS: Record<string, string> = {
+  "chat.workspace.not_absolute": "notAbsolute",
+  "chat.workspace.not_found": "notFound",
+  "chat.workspace.not_directory": "notDirectory",
+  "chat.workspace.no_access": "noAccess",
+};
+
 /** Read the current session-level workspace from a conversation's meta. */
 function readWorkspace(conv: ConversationSummary): string {
   const raw = conv.meta?.workspace;
@@ -141,6 +149,8 @@ export function useConversationWorkspace(): UseConversationWorkspaceReturn {
           return;
         }
         targetId = createdId;
+        // If the save is refused, a retry must use this conversation again.
+        workspaceTarget.value = { ...conv, id: createdId };
       }
       const updated = await apiJson<ConversationSummary>(
         "PATCH",
@@ -156,8 +166,9 @@ export function useConversationWorkspace(): UseConversationWorkspaceReturn {
     } catch (err) {
       // Surface failures via a toast (rename-flow parity); keep the dialog
       // open so the user can retry.
-      void (err instanceof ApiError ? err.code : err);
-      toast.error(t("sessionWorkspace.saveFailed"));
+      const code = err instanceof ApiError ? err.code : "";
+      const problem = WORKSPACE_PROBLEMS[code];
+      toast.error(t(`sessionWorkspace.${problem ?? "saveFailed"}`));
       workspaceLoading.value = false;
     }
   }
