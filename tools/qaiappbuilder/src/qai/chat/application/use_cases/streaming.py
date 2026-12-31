@@ -160,6 +160,7 @@ from qai.chat.application._token_estimate_helpers import (
     _last_assistant_with_usage,
     append_display_usage_fields as _append_display_usage_fields_shared,
     authoritative_provider_size as _authoritative_provider_size,
+    compacted_during_last_measured_turn as _compacted_during_last_measured_turn,
     compute_overhead_from_last_wire_measurement as _compute_overhead_from_last_wire_measurement,
     assistant_eff_prompt as _assistant_eff_prompt,
     effective_prompt_tokens as _effective_prompt_tokens,
@@ -190,6 +191,7 @@ from qai.chat.application.use_cases._single_agent_turn import (
     RoundEndDecision,
     SingleAgentTurnKernel,
     ToolExecutionItem,
+    log_wire_sizes as _log_wire_sizes,
 )
 from qai.chat.application.task_usage_ledger import TaskUsageLedger
 from qai.chat.application.use_cases._turn_notices import (
@@ -8873,6 +8875,7 @@ class StreamChatUseCase:
             tool_metas, thought_signatures=thought_signatures
         )
         tool_reply_msgs = _kernel_tool_reply_blocks(tool_metas, result_texts)
+        _log_wire_sizes(tool_metas, result_texts)
         # V1 chat_handler.py:791-795 — ``content`` is the round's lead-in
         # text (``_followup_text or None``); pass the actual text so the
         # model retains its own per-round reasoning, not a blanked-out None.
@@ -10545,7 +10548,9 @@ class StreamChatUseCase:
             self._conv_key(conv), self._conv_id_for_key(conv),
         )
 
-    async def _resolve_compaction_ratios(self) -> dict[str, float]:
+    async def _resolve_compaction_ratios(
+        self, context_limit: int = 0
+    ) -> dict[str, float]:
         """Resolve the user-chosen compaction ratios for this compaction.
 
         Delegates to :class:`CompactionCheckpointEngine.resolve_ratios` (which
@@ -10553,7 +10558,7 @@ class StreamChatUseCase:
         caps ``protect`` at ``target``, and falls back to the kernel defaults
         0.35 / 0.35 when unwired — byte-for-byte the prior behaviour).
         """
-        return await self._compaction_engine.resolve_ratios()
+        return await self._compaction_engine.resolve_ratios(context_limit)
 
     def _history_messages(self, *, conv: Any, request: "StreamChatInput") -> tuple[Any, ...]:
         """The conversation history WITHOUT the trailing current-user turn.
@@ -10967,6 +10972,13 @@ class StreamChatUseCase:
             # prediction. Hand off to ``bytes_estimate + overhead`` by
             # returning 0 (the same shape as "no assistant available").
             if reading is None or reading.degraded:
+                return 0
+            # Same hand-off when this turn was compacted mid-flight: its
+            # round-0 measurement predates the compaction and would trigger
+            # a second, needless one as soon as the turn ends.
+            if _ckpt is not None and _compacted_during_last_measured_turn(
+                conv, _ckpt.anchor_index
+            ):
                 return 0
             prior = reading.base_size
             # PROVIDER-EXACT DELTA: the prior assistant's completion size
@@ -11449,7 +11461,7 @@ class StreamChatUseCase:
             return
         # Target: strictly below the target that was already in force (the
         # user's live preference, so a tuned target is honoured).
-        _ratios = await self._resolve_compaction_ratios()
+        _ratios = await self._resolve_compaction_ratios(context_limit)
         normal_target_ratio = float(_ratios["target"])
         recovery_target_ratio = _overflow_recovery_target_ratio(
             normal_target_ratio

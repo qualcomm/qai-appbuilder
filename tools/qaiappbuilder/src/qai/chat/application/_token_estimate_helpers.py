@@ -167,6 +167,24 @@ def _last_assistant_with_usage(
     return None
 
 
+def compacted_during_last_measured_turn(conv: Any, anchor_index: int) -> bool:
+    """True when the checkpoint was taken INSIDE the last measured turn.
+
+    A turn's ``first_round_prompt_tokens`` describes the wire it started with.
+    A mid-turn compaction (the anchor then covers that turn's user message)
+    replaces that wire, so the figure must not size the next one.
+    """
+    messages = list(getattr(conv, "messages", None) or [])
+    measured = _last_assistant_with_usage(conv)
+    seen = False
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index] is measured:
+            seen = True
+        elif seen and messages[index].role is MessageRole.USER:
+            return index < anchor_index
+    return False
+
+
 def _bytes_per_token(model_id: str | None) -> int:
     """Pick bytes/token: 4 for a cloud model id, else 3 (unknown / local).
 
@@ -1090,6 +1108,7 @@ __all__ = [
     "assistant_eff_prompt",
     "authoritative_provider_size",
     "coarse_byte_estimate",
+    "compacted_during_last_measured_turn",
     "compute_overhead_from_last_wire_measurement",
     "effective_prompt_tokens",
     "is_anthropic_family",

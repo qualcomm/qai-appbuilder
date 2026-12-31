@@ -51,6 +51,12 @@ from qai.chat.application.use_cases._agentic_kernel import (
     CompactionCheckpoint,
     estimate_wire_tokens as _estimate_wire_tokens,
 )
+from qai.chat.domain.compaction_budget import (
+    DEFAULT_KEEP_CAP_TOKENS,
+    DEFAULT_TRIGGER_CAP_TOKENS,
+    capped_keep_ratio,
+    trigger_threshold,
+)
 from qai.chat.domain.reference_ledger import ReferenceLedger
 
 if TYPE_CHECKING:
@@ -772,7 +778,7 @@ class CompactionCheckpointEngine:
     # ------------------------------------------------------------------
     # Ratio resolution
     # ------------------------------------------------------------------
-    async def resolve_ratios(self) -> dict[str, float]:
+    async def resolve_ratios(self, context_limit: int = 0) -> dict[str, float]:
         """Resolve the user-chosen compaction ratios for this compaction.
 
         Reads the injected ``ratio_provider`` (sync or async) returning
@@ -782,9 +788,16 @@ class CompactionCheckpointEngine:
         target. Any missing key / malformed value / provider failure falls
         back to the kernel defaults (0.35 / 0.35), reproducing the prior
         behaviour byte-for-byte when no provider is wired.
+
+        ``trigger_cap`` / ``keep_cap`` are the absolute token limits that
+        bound the ratios on large windows (``0`` = no cap). When
+        ``context_limit`` is given, ``target`` / ``protect`` come back already
+        lowered to fit ``keep_cap``.
         """
         target = _DEFAULT_TARGET_WINDOW_RATIO
         protect = _DEFAULT_PROTECT_WINDOW_RATIO
+        trigger_cap = DEFAULT_TRIGGER_CAP_TOKENS
+        keep_cap = DEFAULT_KEEP_CAP_TOKENS
         provider = self._ratio_provider
         if provider is not None:
             try:
@@ -797,6 +810,12 @@ class CompactionCheckpointEngine:
                     )
                     protect = self._clamp_ratio(
                         result.get("protect"), _DEFAULT_PROTECT_WINDOW_RATIO
+                    )
+                    trigger_cap = self._token_cap(
+                        result.get("trigger_cap"), DEFAULT_TRIGGER_CAP_TOKENS
+                    )
+                    keep_cap = self._token_cap(
+                        result.get("keep_cap"), DEFAULT_KEEP_CAP_TOKENS
                     )
             except Exception as exc:  # noqa: BLE001 — pref read must never break
                 _log.warning("chat.compaction.ratio_provider_failed", error=str(exc))
@@ -816,7 +835,24 @@ class CompactionCheckpointEngine:
                 ),
             )
             protect = target
-        return {"target": target, "protect": protect}
+        if context_limit > 0:
+            target = capped_keep_ratio(context_limit, target, keep_cap, trigger_cap)
+            protect = capped_keep_ratio(context_limit, protect, keep_cap, trigger_cap)
+        return {
+            "target": target,
+            "protect": protect,
+            "trigger_cap": trigger_cap,
+            "keep_cap": keep_cap,
+        }
+
+    @staticmethod
+    def _token_cap(value: Any, fallback: int) -> int:
+        """A token-count pref; ``0`` = off, ``fallback`` if invalid."""
+        try:
+            v = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+        return v if v >= 0 else fallback
 
     @staticmethod
     def _clamp_ratio(value: Any, fallback: float) -> float:
@@ -1024,7 +1060,25 @@ class CompactionCheckpointEngine:
             # actually gates the trigger.
             used = max(eff_send, bytes_estimate)
             measured_wire_tokens = used if used > 0 else None
-            threshold = int(context_limit * self._threshold_ratio)
+            # The provider measurement includes the fixed prompt; take it out
+            # so the keep limits below count conversation history only.
+            # Mid-turn the caller has no overhead figure; the gap between the
+            # measurement and the local history estimate stands in for it.
+            fixed_tokens = int(overhead_tokens or 0) or max(
+                0, eff_send - bytes_estimate
+            )
+            if 0 < fixed_tokens < eff_send:
+                measured_wire_tokens = max(eff_send - fixed_tokens, bytes_estimate)
+            caps = await self.resolve_ratios()
+            threshold = trigger_threshold(
+                context_limit,
+                self._threshold_ratio,
+                int(caps["trigger_cap"]),
+                overhead_tokens=int(overhead_tokens or 0),
+                last_compacted_tokens=(
+                    int(prev_ckpt.estimated_tokens or 0) if prev_ckpt else 0
+                ),
+            )
             if used_with_overhead < threshold:
                 return None
             _log.info(
@@ -1056,7 +1110,7 @@ class CompactionCheckpointEngine:
             # feeds the compressor the conversation's REAL provider-measured
             # wire size so it derives a true token density (no tokenizer call).
             budget_tokens = context_limit
-            ratios = await self.resolve_ratios()
+            ratios = await self.resolve_ratios(context_limit)
             effective_target_ratio = ratios["target"]
             effective_protect_ratio = ratios["protect"]
             if target_window_ratio_override is not None:

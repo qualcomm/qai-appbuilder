@@ -41,6 +41,10 @@ from typing import TYPE_CHECKING, Literal
 
 from dataclasses import dataclass
 
+from qai.chat.domain.compaction_budget import (
+    DEFAULT_TRIGGER_CAP_TOKENS,
+    trigger_threshold,
+)
 from qai.chat.application._token_estimate_helpers import (
     _last_assistant_with_usage,
     assistant_eff_prompt,
@@ -215,7 +219,13 @@ class GetContextDecisionUseCase:
         )
         # Fixed engine threshold: the runtime compaction engine gates on this
         # value, so the badge signals compaction the moment the engine would.
-        needs = size.is_over_threshold(INTER_ROUND_COMPRESS_THRESHOLD_RATIO)
+        trigger_cap = DEFAULT_TRIGGER_CAP_TOKENS
+        if self._compaction_engine is not None:
+            caps = await self._compaction_engine.resolve_ratios()
+            trigger_cap = int(caps["trigger_cap"])
+        needs = size.used.value >= trigger_threshold(
+            budget, INTER_ROUND_COMPRESS_THRESHOLD_RATIO, trigger_cap
+        )
         # REAL (un-clamped) occupancy for the UI badge — see ContextDecisionResult.
         # Negatives are still sanitised to 0, but values above ``budget`` are
         # preserved so the badge can surface an over-window state honestly.

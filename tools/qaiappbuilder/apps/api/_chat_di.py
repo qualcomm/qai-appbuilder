@@ -883,6 +883,9 @@ def _build_compaction_ratio_reader(
       size as a fraction of the model window; default 0.35).
     * ``chat.compaction_protect_ratio`` -> ``protect`` (most-recent history
       protected verbatim as a fraction of the window; default 0.35).
+    * ``chat.compaction_trigger_max_tokens`` -> ``trigger_cap`` and
+      ``chat.compaction_keep_max_tokens`` -> ``keep_cap``: absolute token
+      limits that bound the ratios on large windows (0 = no limit).
 
     Read per compaction (not cached) so a Settings change takes effect on the
     next compaction WITHOUT a restart. ``container.user_prefs`` is wired AFTER
@@ -913,6 +916,13 @@ def _build_compaction_ratio_reader(
                 out["target"] = float(target)
             if isinstance(protect, (int, float)):
                 out["protect"] = float(protect)
+            for key, name in (
+                ("trigger_cap", "compaction_trigger_max_tokens"),
+                ("keep_cap", "compaction_keep_max_tokens"),
+            ):
+                value = chat_section.get(name)
+                if isinstance(value, (int, float)):
+                    out[key] = value
             return out
         except Exception:  # noqa: BLE001 — pref read must never break a run
             return {}

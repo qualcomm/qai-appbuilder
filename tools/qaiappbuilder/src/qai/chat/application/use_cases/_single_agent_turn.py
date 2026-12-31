@@ -63,6 +63,7 @@ may all import it without breaking the ``layered-chat`` /
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -82,6 +83,23 @@ from qai.chat.application.use_cases._agentic_kernel import (
     maybe_compress_wire,
 )
 from qai.chat.domain.stream_frame import StreamFrame, StreamFrameType
+from qai.platform.logging import get_logger
+
+_log = get_logger(__name__)
+
+
+def log_wire_sizes(
+    tool_metas: list[tuple[str, dict[str, Any], str]],
+    result_texts: list[str],
+) -> None:
+    """Log sizes only (never content): shows which tools grow the history."""
+    for (name, args, _call_id), result in zip(tool_metas, result_texts):
+        _log.info(
+            "chat.tool.wire_size",
+            tool_name=name,
+            args_chars=len(json.dumps(args, ensure_ascii=False, default=str)),
+            result_chars=len(result),
+        )
 
 __all__ = [
     "KernelAborted",
@@ -1297,6 +1315,7 @@ class SingleAgentTurnKernel:
             finals[cid].duration_ms if cid in finals else None
             for (_n, _a, cid) in tool_metas
         ]
+        log_wire_sizes(tool_metas, [str(r or "") for r in ordered_results])
         wire_messages.extend(
             build_tool_reply_blocks(
                 tool_metas,
