@@ -51,6 +51,11 @@ Design notes
   earlier than the broker's own, so a token that would die mid-turn reads as
   already gone and the caller degrades cleanly instead of taking a surprise
   401 halfway through a streamed answer.
+* **An expired token leaves a marker.** When the deadline passes, or the broker
+  rejects the token, the JWT is discarded but its deadline is kept (with an empty
+  ``jwt``). :func:`service_token_status` then reports ``"expired"``, and the login
+  route makes the user type their account credentials again. Only a new token
+  removes the marker; a logout does not.
 * **Exchange failure is loud, never fatal.** A user who signs in but has no
   broker account is a defect on our side, so the failure is logged at ERROR
   with the HTTP status for diagnosis. It still does not block the login: the
@@ -78,6 +83,8 @@ __all__ = [
     "clear_service_jwt",
     "exchange_id_token",
     "get_service_jwt",
+    "reject_service_jwt",
+    "service_token_status",
     "set_secret_store",
     "store_service_jwt",
 ]
@@ -234,9 +241,10 @@ def _persist(jwt: str, deadline_epoch: float) -> None:
 def _load_from_store() -> tuple[str, float] | None:
     """Read the persisted ``(jwt, deadline_epoch)``, or ``None``.
 
-    Returns ``None`` on every failure path — no record, unreadable store, or a
-    malformed / expired blob — so a corrupt entry can never hand out a bad
-    credential. Never raises: callers are on the chat hot path.
+    Returns ``None`` when there is no record, the store is unreadable or the blob
+    is malformed, so a corrupt entry can never hand out a bad credential. An
+    expired entry may come back with an empty ``jwt``. Never raises: callers are
+    on the chat hot path.
     """
     store = _secret_store
     if store is None:
@@ -255,14 +263,6 @@ def _load_from_store() -> tuple[str, float] | None:
         # Malformed blob (schema drift / half-written / hand-edited). Drop it
         # so future reads do not keep re-parsing the same garbage on the hot
         # path; the operator recovers on the next successful exchange.
-        _delete_from_store()
-        return None
-    if not jwt or time.time() >= deadline:
-        # Expired / poisoned entry: drop it from the store so subsequent
-        # reads short-circuit at ``exists()`` instead of parsing + re-judging
-        # the same stale row on every hot-path call. Best-effort — a failure
-        # to delete is not worth escalating; the next ``store_service_jwt``
-        # write would overwrite it anyway.
         _delete_from_store()
         return None
     return (jwt, deadline)
@@ -288,29 +288,57 @@ def store_service_jwt(jwt: str, expires_in: int) -> None:
         _persist(jwt, deadline)
 
 
+def _current() -> tuple[str, float] | None:
+    """The held ``(jwt, deadline)``; ``jwt`` is empty once expired. Caller holds ``_lock``."""
+    global _token, _hydrated
+    if _token is None and not _hydrated:
+        _token = _load_from_store()
+        _hydrated = True
+    if _token is not None and _token[0] and time.time() >= _token[1]:
+        _expire(_token[1])
+    return _token
+
+
+def _expire(deadline: float) -> None:
+    """Discard the JWT and keep the expired marker. Caller holds ``_lock``."""
+    global _token
+    _token = ("", deadline)
+    _persist("", deadline)
+
+
 def get_service_jwt() -> str | None:
     """Return the held JWT, or ``None`` when absent / past its deadline.
 
     On the first call after a process restart the in-memory holder is empty; we
     hydrate it once from the SecretStore (the keyring is read at most once, so
-    the chat hot path stays in memory thereafter). An expired entry is dropped
-    on read — in memory AND in the store — so a stale credential can never be
+    the chat hot path stays in memory thereafter). An expired token is discarded
+    on read - in memory AND in the store - so a stale credential can never be
     handed out twice. Never raises: callers are on the chat hot path.
     """
-    global _token, _hydrated
     with _lock:
-        if _token is None and not _hydrated:
-            _token = _load_from_store()
-            _hydrated = True
-        held = _token
+        held = _current()
+        return held[0] if held is not None and held[0] else None
+
+
+def service_token_status() -> tuple[str, int | None]:
+    """``("none" | "valid" | "expired", deadline_epoch_or_None)``."""
+    with _lock:
+        held = _current()
         if held is None:
-            return None
-        jwt, deadline = held
-        if time.time() >= deadline:
-            _token = None
-            _delete_from_store()
-            return None
-        return jwt
+            return ("none", None)
+        return ("valid" if held[0] else "expired", int(held[1]))
+
+
+def reject_service_jwt(jwt: str) -> None:
+    """The broker refused ``jwt``: treat it as expired now.
+
+    A token that is no longer the held one (the user signed in again while the
+    request was on the wire) is ignored.
+    """
+    with _lock:
+        held = _current()
+        if held is not None and jwt and held[0] == jwt:
+            _expire(time.time())
 
 
 def clear_service_jwt() -> None:
@@ -318,12 +346,16 @@ def clear_service_jwt() -> None:
 
     Clears BOTH the in-memory copy and the persisted one: a logout means the
     identity the token was bound to is gone, so leaving a multi-day bearer on disk
-    would let the pool keep billing that user after they signed off — and would
-    silently resurrect on the next start. ``_hydrated`` stays ``True`` so a
-    subsequent read does not re-hydrate the just-deleted value.
+    would let the pool keep billing that user after they signed off - and would
+    silently resurrect on the next start. The expired marker stays, so signing
+    out is not a way around entering the credentials again. ``_hydrated`` stays
+    ``True`` so a subsequent read does not re-hydrate a deleted value.
     """
     global _token, _hydrated
     with _lock:
+        held = _current()
+        if held is not None and not held[0]:
+            return
         _token = None
         _hydrated = True
         _delete_from_store()

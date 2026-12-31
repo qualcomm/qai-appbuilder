@@ -29,6 +29,9 @@ async function signIn(): Promise<void> {
   // Without it a second popup opened mid-flow and the user logged in twice.
   auth.beginLogin();
   try {
+    // An expired token needs the credentials typed again, so a silent attempt
+    // cannot succeed, and waiting for it could get the popup blocked.
+    if (auth.serviceExpired) throw new Error("credentials_required");
     // Phase 1: try silent re-auth (hidden iframe, no user-visible window).
     // Succeeds instantly when the IdP session is still valid.
     await silentLogin();
@@ -68,6 +71,8 @@ function signInRedirect(): void {
 // Autofocus the primary button when the modal appears
 watch(visible, async (v) => {
   if (v) {
+    // Read this before the click: the popup has to open straight from it.
+    void auth.checkServiceSession();
     await nextTick();
     signInBtn.value?.focus();
   }

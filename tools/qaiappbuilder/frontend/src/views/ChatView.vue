@@ -62,6 +62,7 @@ import MessageQueuePanel from "@/components/chat/MessageQueuePanel.vue";
 import TaskListBar from "@/components/chat/TaskListBar.vue";
 import BuilderEnvBanner from "@/components/chat/BuilderEnvBanner.vue";
 import FileGuardBanner from "@/components/chat/FileGuardBanner.vue";
+import ServiceLoginBanner from "@/components/chat/ServiceLoginBanner.vue";
 // SubAgentRail — second-level navigator rendered directly below the parent
 // main-agent tab (whose ChatTabStrip lives in AppHeader.vue). Restores the
 // two-level tab bar UX after β incorrectly flattened everything into a single
@@ -1427,6 +1428,9 @@ useHeaderActions((): HeaderAction[] => [
 
       <!-- Model-conversion environment not installed / installing / failed: a thin strip that
            links to /downloads. Never blocks the chat. -->
+      <!-- The QAI Service sign-in expired: stays until the user signs in again. -->
+      <ServiceLoginBanner />
+
       <BuilderEnvBanner />
 
       <!-- FileGuard is OFF (default for new installs): permanent-dismiss reminder strip. -->

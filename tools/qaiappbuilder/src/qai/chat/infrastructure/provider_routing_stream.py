@@ -386,6 +386,7 @@ class ProviderRoutingLLMStream:
         "_timeout",
         "_ssl_verify",
         "_ssl_verify_provider",
+        "_on_sso_rejected",
         "_cache",
         "_runtime_limit_store",
         "_local_stream_factory",
@@ -404,6 +405,7 @@ class ProviderRoutingLLMStream:
         timeout_seconds: float | None = None,
         ssl_verify: bool = True,
         ssl_verify_provider: Callable[[], bool] | None = None,
+        on_sso_rejected: Callable[[str], None] | None = None,
         runtime_limit_store: RuntimeLimitStorePort | None = None,
         local_stream_factory: Callable[[ResolvedModel], LLMStreamPort]
         | None = None,
@@ -436,6 +438,7 @@ class ProviderRoutingLLMStream:
         # transports automatically — NO cache invalidation is needed. The bool
         # above stays the back-compat fallback when no provider is injected.
         self._ssl_verify_provider = ssl_verify_provider
+        self._on_sso_rejected = on_sso_rejected
         self._runtime_limit_store = runtime_limit_store
         self._local_stream_factory = local_stream_factory
         # 2026-11 (external-skill max_tokens bug, Q2): process-wide,
@@ -671,6 +674,8 @@ class ProviderRoutingLLMStream:
         }
         if self._client_factory is not None:
             kwargs["client_factory"] = self._client_factory
+        if resolved.is_sso and self._on_sso_rejected is not None:
+            kwargs["on_sso_rejected"] = self._on_sso_rejected
         if self._timeout is not None:
             kwargs["timeout_seconds"] = self._timeout
         if self._runtime_limit_store is not None:

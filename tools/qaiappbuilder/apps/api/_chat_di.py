@@ -1513,6 +1513,8 @@ def build_chat_services(container: Container) -> ChatServices:
     # never persisted (a restart re-learns from UNKNOWN on the first round).
     provider_cache_registry = ProviderCacheCapabilityRegistry()
 
+    from ._model_resolver_bridge import reject_service_jwt
+
     llm: LLMStreamPort = ProviderRoutingLLMStream(
         default_stream=default_llm,
         model_resolver=model_resolver,
@@ -1548,6 +1550,7 @@ def build_chat_services(container: Container) -> ChatServices:
         # global SSL toggle hot-applies to the CACHED transports at request time
         # (no cache invalidation needed).
         ssl_verify_provider=_ssl_verify_provider,
+        on_sso_rejected=reject_service_jwt,
     )
 
     # CONTEXT-COMPRESSION-NEXT §6 (P2) + §7.1 (P3): asynchronous session-digest

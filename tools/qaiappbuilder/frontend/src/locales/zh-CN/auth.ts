@@ -46,6 +46,11 @@ const auth = {
   sign_out: "登出",
   sign_out_confirm: "确定要登出吗？",
   signed_in: "已登录",
+  serviceExpired: {
+    text: "登录已过期，qai-service 模型暂时不可用。请重新输入账号登录。",
+    signIn: "重新登录",
+    failed: "登录未完成，请重试。",
+  },
   welcome_back: "欢迎回来，{name}",
 };
 

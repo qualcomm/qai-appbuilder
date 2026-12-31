@@ -441,6 +441,9 @@ async function seedQuotaWithRecovery(): Promise<void> {
     const result = await quotaStore.seed();
     if (result !== "no_session_token") return;
     if (!auth.authEnabled || !auth.authenticated) return;
+    // An expired token needs the user's credentials: the banner asks for them.
+    await auth.checkServiceSession();
+    if (auth.serviceExpired) return;
     // Bracket the attempt so a 401 arriving mid-flow does not raise the
     // login prompt on top of a sign-in that is already running.
     auth.beginLogin();

@@ -62,6 +62,8 @@ interface AuthState {
    * keep-alive renewal timer in `App.vue`.
    */
   expiresAt: number | null;
+  /** True when the QAI Service token expired and a new sign-in is required. */
+  serviceExpired: boolean;
   /** True after the first `refresh()` completes (success or graceful fail). */
   loaded: boolean;
   /**
@@ -108,6 +110,7 @@ export const useAuthStore = defineStore("auth", {
     authenticated: false,
     user: null,
     expiresAt: null,
+    serviceExpired: false,
     loaded: false,
     showLoginPrompt: false,
     inflight: null,
@@ -172,6 +175,7 @@ export const useAuthStore = defineStore("auth", {
           this.authenticated = me.authenticated;
           this.user = me.user;
           this.expiresAt = me.expires_at ?? null;
+          this.serviceExpired = me.service_session_expired === true;
           // A fresh, authenticated snapshot clears any stale prompt AND ends
           // the in-flight sign-in window (the flow it was covering is done).
           if (this.authenticated) {
@@ -186,6 +190,18 @@ export const useAuthStore = defineStore("auth", {
       })();
       this.inflight = p;
       return p;
+    },
+
+    /**
+     * Re-read only whether the QAI Service token has expired. Unlike
+     * `refresh()`, a failed request changes nothing.
+     */
+    async checkServiceSession(): Promise<void> {
+      if (!this.authEnabled) return;
+      const me = await fetchAuthMe();
+      if (me.auth_enabled) {
+        this.serviceExpired = me.service_session_expired === true;
+      }
     },
 
     /** Mark a sign-in as started, so 401s during the flow are ignored. */

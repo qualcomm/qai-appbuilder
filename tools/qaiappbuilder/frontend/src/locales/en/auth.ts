@@ -46,6 +46,11 @@ const auth = {
   sign_out: "Sign out",
   sign_out_confirm: "Are you sure you want to sign out?",
   signed_in: "Signed in",
+  serviceExpired: {
+    text: "Your sign-in has expired, so qai-service models are unavailable. Sign in again with your account.",
+    signIn: "Sign in again",
+    failed: "Sign-in did not finish. Please try again.",
+  },
   welcome_back: "Welcome back, {name}",
 };
 

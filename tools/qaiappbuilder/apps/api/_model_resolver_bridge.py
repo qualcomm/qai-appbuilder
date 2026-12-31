@@ -128,6 +128,15 @@ def _resolve_service_jwt() -> str | None:
 
 
 
+def reject_service_jwt(jwt: str) -> None:
+    """The server answered 401 to ``jwt``: the user has to sign in again."""
+    try:
+        from interfaces.http.auth.qai_service_token import reject_service_jwt as reject
+    except ImportError:  # pragma: no cover - HTTP auth surface not mounted
+        return
+    reject(jwt)
+
+
 class ModelCatalogProviderLookupBridge(ProviderConfigLookupPort, ModelContextWindowPort):
     """Resolve a model id to its provider endpoint via model_catalog + secrets.
 
