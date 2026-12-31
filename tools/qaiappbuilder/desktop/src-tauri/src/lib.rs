@@ -408,6 +408,8 @@ pub fn run() {
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(900.0, 600.0)
                 .center()
+                // Ctrl +/-/0, Ctrl+wheel and pinch zoom, as in a browser (WebView2 has them off unless asked).
+                .zoom_hotkeys_enabled(true)
                 // Links: the app's own origin stays in the window; every other http(s) link opens in the browser;
                 // any other scheme (file:, javascript:, ...) is refused.
                 .on_navigation(move |u| {
