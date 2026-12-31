@@ -68,6 +68,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from qai.chat.domain.compaction_budget import (
+    capped_keep_ratio,
+    trigger_threshold,
+)
 from qai.chat.application.ports import (
     ContextCompressionPort,
     ModelContextWindowPort,
@@ -1048,7 +1052,7 @@ async def maybe_compress_wire(
             budget = None
     if budget is None:
         budget = get_context_limit(model_id)
-    threshold = int(budget * threshold_ratio)
+    threshold = trigger_threshold(budget, threshold_ratio)
 
     # Unified口径 with the main-loop trigger: a bytes-based estimate over
     # content + tool_calls args (see :func:`estimate_wire_tokens`), upgraded
@@ -1081,7 +1085,10 @@ async def maybe_compress_wire(
             target_ratio=target_ratio,
             preserve_tail=preserve_tail,
             budget_tokens=budget,
-            protect_ratio=PROTECT_WINDOW_RATIO,
+            protect_ratio=capped_keep_ratio(budget, PROTECT_WINDOW_RATIO),
+            target_window_ratio=capped_keep_ratio(
+                budget, COMPRESS_TARGET_WINDOW_RATIO
+            ),
             wire_actual_tokens=None,
             model_hint=model_hint,
         )

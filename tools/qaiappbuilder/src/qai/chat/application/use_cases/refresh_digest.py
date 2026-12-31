@@ -109,6 +109,27 @@ _MAX_TOKENS_FRACTION: float = 0.8
 # at the limit is never gutted on read-back.
 SUMMARY_HARD_CHAR_CAP: int = 24_000
 
+# Ceiling on the transcript handed to the summariser. A whole long history
+# (1.3M chars seen in the field) does not fit a small summariser window and the
+# request is rejected, leaving no digest at all.
+DIGEST_INPUT_MAX_CHARS: int = 120_000
+# Used for the one retry when the provider still says the input is too long:
+# a catalog window can be larger than what the server was started with.
+DIGEST_INPUT_RETRY_CHARS: int = 30_000
+
+
+def _clip_digest_input(text: str, max_chars: int) -> str:
+    """Keep the start (the task) and the larger, newer end of ``text``."""
+    if len(text) <= max_chars:
+        return text
+    head = max_chars // 4
+    tail = max_chars - head
+    omitted = len(text) - head - tail
+    return (
+        f"{text[:head]}\n... [digest input truncated: omitted {omitted:,} "
+        f"chars] ...\n{text[-tail:]}"
+    )
+
 
 def summary_read_char_ceiling(context_window: int) -> int:
     """Char ceiling for re-injecting an ALREADY-PERSISTED summary.
@@ -369,13 +390,30 @@ class RefreshDigestUseCase:
             max_chars_per_tool_result=DIGEST_TOOL_RESULT_MAX_CHARS,
         )
 
+        # About 2 chars per token leaves room for CJK and the output budget.
+        input_chars = min(
+            DIGEST_INPUT_MAX_CHARS,
+            max(DIGEST_INPUT_RETRY_CHARS, (input.context_window - max_tokens) * 2),
+        )
+        errors: list[str] = []
         digest = await self._summarise(
-            conversation_body=conversation_body,
+            conversation_body=_clip_digest_input(conversation_body, input_chars),
             prev_digest=input.prev_digest,
             reference_ledger_block=input.reference_ledger_block,
             model_id=input.model_id,
             max_tokens=max_tokens,
+            errors=errors,
         )
+        if digest is None and any("context" in e.lower() for e in errors):
+            digest = await self._summarise(
+                conversation_body=_clip_digest_input(
+                    conversation_body, DIGEST_INPUT_RETRY_CHARS
+                ),
+                prev_digest=input.prev_digest,
+                reference_ledger_block=input.reference_ledger_block,
+                model_id=input.model_id,
+                max_tokens=max_tokens,
+            )
         if digest is None:
             _log.debug(
                 "chat.compaction.digest_refresh_empty",
@@ -502,6 +540,7 @@ class RefreshDigestUseCase:
         reference_ledger_block: str | None,
         model_id: str,
         max_tokens: int,
+        errors: list[str] | None = None,
     ) -> str | None:
         """Assemble the user prompt, run the LLM stream, return the text.
 
@@ -588,6 +627,8 @@ class RefreshDigestUseCase:
                         parts_out.append(text)
                 elif frame.frame_type is StreamFrameType.ERROR:
                     _err = str(frame.payload.get("message", ""))
+                    if errors is not None:
+                        errors.append(_err)
                     _log.warning(
                         "chat.compaction.digest_refresh_stream_error",
                         model_hint=model_id,

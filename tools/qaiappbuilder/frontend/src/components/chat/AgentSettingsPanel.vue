@@ -82,6 +82,10 @@ const AUTO_BG_THRESHOLD_DEFAULT = 15000;
 // value arrives.
 const AUTO_BG_ENABLED_DEFAULT = false;
 
+// Mirror qai/chat/domain/compaction_budget.py.
+const TRIGGER_MAX_TOKENS_DEFAULT = 200000;
+const KEEP_MAX_TOKENS_DEFAULT = 60000;
+
 // ─── Agent Loop form ──────────────────────────────────────────────────────
 interface AgentLoopForm {
   max_rounds: number;
@@ -95,6 +99,10 @@ interface AgentLoopForm {
   // surfaced as percent sliders.
   compaction_target_ratio: number;
   compaction_protect_ratio: number;
+  // Absolute token limits bounding the ratios (0 = no limit), stored under
+  // forge_config.chat.compaction_{trigger,keep}_max_tokens.
+  compaction_trigger_max_tokens: number;
+  compaction_keep_max_tokens: number;
   // Bash auto-background (N.28-N.30): whether a still-running exec is handed
   // off to the background-process manager once the threshold elapses on a
   // fresh user message, and how long that foreground wait is.  Both stored
@@ -121,6 +129,8 @@ const form = reactive<AgentLoopForm>({
   turn_warning_step: 10,
   compaction_target_ratio: 0.35,
   compaction_protect_ratio: 0.35,
+  compaction_trigger_max_tokens: TRIGGER_MAX_TOKENS_DEFAULT,
+  compaction_keep_max_tokens: KEEP_MAX_TOKENS_DEFAULT,
   bash_auto_background_enabled: AUTO_BG_ENABLED_DEFAULT,
   bash_auto_background_threshold_ms: AUTO_BG_THRESHOLD_DEFAULT,
   max_subagent_recursion_depth: RECURSION_DEPTH_DEFAULT,
@@ -154,6 +164,12 @@ function syncForm(): void {
     }
     if (typeof ch.compaction_protect_ratio === "number") {
       form.compaction_protect_ratio = ch.compaction_protect_ratio;
+    }
+    if (typeof ch.compaction_trigger_max_tokens === "number") {
+      form.compaction_trigger_max_tokens = ch.compaction_trigger_max_tokens;
+    }
+    if (typeof ch.compaction_keep_max_tokens === "number") {
+      form.compaction_keep_max_tokens = ch.compaction_keep_max_tokens;
     }
     // Bash auto-background: both fields are read as-is (no unit conversion —
     // the UI speaks ms like the backend).  Absent -> keep the form defaults.
@@ -214,6 +230,13 @@ function clampAutoBgThreshold(value: unknown): number {
   return Math.min(AUTO_BG_THRESHOLD_MAX, Math.max(AUTO_BG_THRESHOLD_MIN, n));
 }
 
+/** A token limit from a number field: blank / negative means the default. */
+function tokenLimit(value: unknown, fallback: number): number {
+  if (value === "" || value === null || value === undefined) return fallback;
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 function buildPayload(): Partial<AppConfig> {
   const compaction = resolveCompactionRatios(
     form.compaction_target_ratio,
@@ -236,6 +259,14 @@ function buildPayload(): Partial<AppConfig> {
       ...rawChat.value,
       compaction_target_ratio: compaction.target,
       compaction_protect_ratio: compaction.protect,
+      compaction_trigger_max_tokens: tokenLimit(
+        form.compaction_trigger_max_tokens,
+        TRIGGER_MAX_TOKENS_DEFAULT,
+      ),
+      compaction_keep_max_tokens: tokenLimit(
+        form.compaction_keep_max_tokens,
+        KEEP_MAX_TOKENS_DEFAULT,
+      ),
       bash_auto_background_enabled: form.bash_auto_background_enabled,
       // Sent in ms, unconverted.  Always sent even when the switch is off so
       // the user's number survives a toggle round-trip.
@@ -737,6 +768,39 @@ onMounted(async () => {
             />
             <div class="config-comment">
               {{ t("appConfig.compactionProtectDesc") }}
+            </div>
+          </div>
+
+          <div class="config-field">
+            <label class="config-label">
+              {{ t("appConfig.compactionTriggerMaxLabel") }}
+            </label>
+            <input
+              v-model.number="form.compaction_trigger_max_tokens"
+              type="number"
+              min="0"
+              step="10000"
+              class="config-input config-number"
+              data-testid="compaction-trigger-max-input"
+            />
+            <div class="config-comment">
+              {{ t("appConfig.compactionTriggerMaxDesc") }}
+            </div>
+          </div>
+          <div class="config-field">
+            <label class="config-label">
+              {{ t("appConfig.compactionKeepMaxLabel") }}
+            </label>
+            <input
+              v-model.number="form.compaction_keep_max_tokens"
+              type="number"
+              min="0"
+              step="10000"
+              class="config-input config-number"
+              data-testid="compaction-keep-max-input"
+            />
+            <div class="config-comment">
+              {{ t("appConfig.compactionKeepMaxDesc") }}
             </div>
           </div>
 
