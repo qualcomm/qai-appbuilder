@@ -144,6 +144,10 @@ class PolicyResponse(BaseModel):
     no_ui_channels: list[str] = Field(default_factory=list)
     # ── reboot indicator (additive — absent on GET, present on PUT) ────
     needs_reboot: bool = False
+    # ── security master switch (additive; written by ``PUT /mode``) ────
+    # NOT the ``mode`` run-mode sub-switch above. Without it a client that
+    # reloads cannot tell ``permissive`` from ``enforcing``.
+    security_mode: Literal["enforcing", "permissive", "disabled"] = "enforcing"
 
 
 class PolicyVersionResponse(BaseModel):
@@ -835,6 +839,18 @@ def _persist_overview_state(
         state.update_settings(_POLICY_OVERVIEW_KEY, bucket)
 
 
+def _read_security_mode(container: Container, *, enabled: bool) -> str:
+    """Return the master-switch mode, kept consistent with ``enabled``.
+
+    ``PUT /policy`` can flip ``enabled`` without touching the stored mode, so
+    ``enabled`` wins, as it does in the ``SecurityRuntimeStateService`` ctor.
+    """
+    if not enabled:
+        return "disabled"
+    mode = container.security.security_runtime_state.snapshot().mode
+    return "enforcing" if mode == "disabled" else mode
+
+
 def _policy_to_response(
     p: Policy,
     *,
@@ -850,8 +866,10 @@ def _policy_to_response(
             True,
             list(_DEFAULT_NO_UI_CHANNELS),
         )
+        security_mode = "enforcing"
     else:
         enabled, run_mode, dyn_auth, no_ui = _read_overview_state(container)
+        security_mode = _read_security_mode(container, enabled=enabled)
     return PolicyResponse(
         version=p.version,
         updated_at=p.updated_at.isoformat(),
@@ -861,6 +879,7 @@ def _policy_to_response(
         dynamic_authorization=dyn_auth,
         no_ui_channels=no_ui,
         needs_reboot=needs_reboot,
+        security_mode=security_mode,  # type: ignore[arg-type]
     )
 
 

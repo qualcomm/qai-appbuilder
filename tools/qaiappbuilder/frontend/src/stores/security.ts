@@ -144,17 +144,8 @@ export const useSecurityStore = defineStore("security", () => {
   /**
    * Security master-switch mode (3c switch-tree §6.4) — the NEW master
    * control, ORTHOGONAL to {@link PolicyResponse.mode} (the run-mode
-   * sub-switch). The backend exposes NO GET for this scalar, so we hold
-   * the last authoritative value returned by `PUT /api/security/mode`
-   * ({@link setSecurityMode}) and, on initial policy load, DERIVE it from
-   * the single truth source `policy.enabled`:
-   *   - `policy.enabled === false` ⟺ `disabled` (backend keeps these in
-   *     lock-step; see `security_runtime_state.set_mode`).
-   *   - otherwise fall back to the strict default `enforcing` — we cannot
-   *     distinguish `enforcing`+audit_only-sub from `permissive` without a
-   *     GET, so we bias to the strict interpretation (fail-safe, matching
-   *     the backend `_DEFAULT_MODE`). Once the operator sets a mode, the
-   *     PUT response becomes the truth and overrides this default.
+   * sub-switch). Always the backend's value: `policy.security_mode` on load,
+   * or the `PUT /api/security/mode` response ({@link setSecurityMode}).
    */
   const securityMode = ref<SecurityMode>("enforcing");
 
@@ -164,18 +155,7 @@ export const useSecurityStore = defineStore("security", () => {
     error.value = null;
     try {
       policy.value = await apiJson<PolicyResponse>("GET", "/api/security/policy");
-      // Derive the master-switch mode from the single truth source
-      // `policy.enabled` (no GET exists for the master switch scalar):
-      //   - disabled ⟺ enabled === false (backend lock-step).
-      //   - re-enabled from a `disabled` cache → strict default `enforcing`.
-      //   - already enabled with a known `enforcing`/`permissive` cache →
-      //     keep the operator's last PUT (that is the authoritative value;
-      //     `enabled` alone cannot tell the two apart).
-      if (policy.value.enabled === false) {
-        securityMode.value = "disabled";
-      } else if (securityMode.value === "disabled") {
-        securityMode.value = "enforcing";
-      }
+      securityMode.value = policy.value.security_mode;
     } catch (e) {
       error.value = e instanceof Error ? e.message : "Unknown error";
     } finally {

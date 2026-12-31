@@ -31,7 +31,8 @@ never reset, so no test asserts an absolute version. Nothing touches the keyring
 Observed behaviour worth pinning (it differs from what one might assume):
 
 * ``GET /health.mode`` and ``GET /policy.mode`` do NOT follow ``PUT /mode``: ``permissive`` shows
-  ``enforce`` in both (only ``effective_run_mode`` and the actual decisions change).
+  ``enforce`` in both (only ``effective_run_mode`` and the actual decisions change). The master
+  switch itself is read back from ``GET /policy.security_mode``.
 * Every ``PUT /policy`` bumps the version, even with identical rules; ``needs_reboot`` is true only
   when the rule set changed, and applying a template never asks for a reboot.
 * ``GET /channels`` is empty until a channel is saved, only the five names ``background cli feishu web
@@ -405,11 +406,12 @@ def test_permissive_mode_relaxes_decisions_to_audit_only(api: httpx.Client, rest
     assert decision() == "deny"
 
 
-def test_mode_is_not_reflected_in_health_or_policy(api: httpx.Client, restore_mode: None) -> None:
-    """KNOWN GAP (current behaviour, pinned): ``permissive`` shows ``enforce`` in both ``/health.mode`` and
-    ``/policy.mode`` - the run-mode there is the *sub*-switch, orthogonal to the master switch."""
+def test_mode_is_read_back_from_security_mode_only(api: httpx.Client, restore_mode: None) -> None:
+    """``permissive`` shows ``enforce`` in both ``/health.mode`` and ``/policy.mode`` - the run-mode
+    there is the *sub*-switch. The master switch has its own ``/policy.security_mode``."""
     api.put(f"{SEC}/mode", json={"mode": "permissive"})
     assert _health(api)["mode"] == "enforce" and _policy(api)["mode"] == "enforce"
+    assert _policy(api)["security_mode"] == "permissive"
     assert _health(api)["status"] == "ok"
 
 
