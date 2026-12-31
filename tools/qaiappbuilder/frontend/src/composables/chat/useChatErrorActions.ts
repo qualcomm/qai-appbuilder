@@ -24,7 +24,7 @@ import { useToast } from "@/composables/useToast";
 import { useRuntimeConfig } from "@/composables/useRuntimeConfig";
 import { useCloudModelStatus } from "@/composables/useCloudModelStatus";
 import { useI18n } from "vue-i18n";
-import { silentLogin, popupLogin } from "@/api/auth";
+import { popupLogin } from "@/api/auth";
 import { useAuthStore } from "@/stores/auth";
 
 import { CHAT_ERROR_ACTION, type ChatErrorActionId } from "./chatErrorActions";
@@ -74,14 +74,12 @@ export function useChatErrorActions(): UseChatErrorActions {
   }
 
   /**
-   * `sign_in_again` — re-mint the SSO-derived per-user token, then re-run.
+   * `sign_in_again` — get a new SSO-derived per-user token, then re-run.
    *
    * For a keyless (SSO) provider the missing credential is a broker token that
    * only `/callback` can mint, so the remedy is a sign-in round-trip — NOT an
-   * API-key dialog. Try the hidden-iframe forced re-exchange first: when the
-   * IdP session is still live it is transparent (no visible login). If that
-   * fails (IdP session gone / iframe blocked) fall back to the popup, which
-   * works here because this runs in a real click gesture.
+   * API-key dialog. The popup opens straight from the click: an expired token
+   * requires typing the credentials again, so there is no silent attempt.
    *
    * `beginLogin`/`endLogin` bracket the attempt so a 401 arriving mid-flow does
    * not stack a second login prompt on top of this one.
@@ -89,12 +87,7 @@ export function useChatErrorActions(): UseChatErrorActions {
   async function signInAgain(ctx: ChatErrorActionContext): Promise<void> {
     auth.beginLogin();
     try {
-      try {
-        await silentLogin({ reexchange: true });
-      } catch {
-        // Silent path unavailable — ask visibly rather than dead-ending.
-        await popupLogin();
-      }
+      await popupLogin({ reexchange: true });
     } catch {
       // Popup blocked or the user dismissed it: leave the error bubble in
       // place so the button can be pressed again.
@@ -103,6 +96,7 @@ export function useChatErrorActions(): UseChatErrorActions {
     } finally {
       auth.endLogin();
     }
+    void auth.checkServiceSession();
     // Credential re-minted. Re-run the failed turn, but only if it is still
     // the current one (the sign-in round-trip is async — the user may have
     // moved on while the popup was open).

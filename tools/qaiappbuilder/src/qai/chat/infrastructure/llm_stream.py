@@ -1071,6 +1071,7 @@ class HttpOpenAICompatibleLLMStream:
         "_ssl_verify_provider",
         "_expects_api_key",
         "_credential_is_sso",
+        "_on_sso_rejected",
     )
 
     def __init__(
@@ -1087,6 +1088,7 @@ class HttpOpenAICompatibleLLMStream:
         ssl_verify_provider: Callable[[], bool] | None = None,
         expects_api_key: bool = True,
         credential_is_sso: bool = False,
+        on_sso_rejected: Callable[[str], None] | None = None,
     ) -> None:
         self._base_url = (base_url or "").rstrip("/") or None
         self._api_key = api_key or None
@@ -1114,6 +1116,8 @@ class HttpOpenAICompatibleLLMStream:
         # no key to supply, the fix is to sign in again. Defaults to False so
         # every ordinary keyed cloud provider keeps its existing message.
         self._credential_is_sso = credential_is_sso
+        # Told which token the server refused, so it is not offered again.
+        self._on_sso_rejected = on_sso_rejected
         # When no factory is injected, bind the module default to this
         # instance's ``ssl_verify`` (unified Settings.ssl_verify switch;
         # edition-derived default) so outbound LLM HTTPS follows the same
@@ -1519,6 +1523,13 @@ class HttpOpenAICompatibleLLMStream:
                             status_code=response.status_code,
                             body_text=body_text,
                         )
+                        # A 401 for a sign-in token is not a bad API key: the
+                        # server ended the session, so ask for a new sign-in.
+                        if response.status_code == 401 and self._credential_is_sso:
+                            _classified_code = "chat.llm.sso_token_missing"
+                            _retryable = False
+                            if self._on_sso_rejected is not None:
+                                self._on_sso_rejected(self._api_key)
 
                         # Rate-limit aware backoff: when the throttling
                         # response carries a ``Retry-After`` header, parse it

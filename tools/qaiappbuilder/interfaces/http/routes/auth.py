@@ -313,6 +313,9 @@ def build_router(
         # exchange without the user seeing anything. Query flag, so a normal
         # navigation to ``/auth/login`` keeps its fast short-circuit.
         force_reexchange = request.query_params.get("reexchange") == "1"
+        # Once the QAI Service token has expired the user must type their
+        # account credentials again, so a live Okta session is not enough.
+        must_reenter = _service_token_expired()
 
         # ``enabled=False`` disables the entire gate; hitting /auth/login
         # in that mode short-circuits to ``next`` so a stale SPA link
@@ -325,6 +328,7 @@ def build_router(
         # deliberately proceed to Okta to obtain a fresh id_token.
         if (
             not force_reexchange
+            and not must_reenter
             and get_current_user(request, settings.session_cookie_name, secret)
             is not None
         ):
@@ -357,6 +361,8 @@ def build_router(
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
+        if must_reenter:
+            params["prompt"] = "login"
         authorize_url = (
             f"{settings.issuer.rstrip('/')}/v1/authorize?{urlencode(params)}"
         )
@@ -666,6 +672,7 @@ def build_router(
                     "user": None,
                     "expires_at": None,
                     "device_flow": device_flow,
+                    "service_session_expired": _service_token_expired(),
                 }
             )
         user = payload.get("user")
@@ -676,6 +683,7 @@ def build_router(
                 "user": public_user(user) if isinstance(user, dict) else None,
                 "expires_at": int(payload.get("exp") or 0) or None,
                 "device_flow": device_flow,
+                "service_session_expired": _service_token_expired(),
             }
         )
 
@@ -879,6 +887,14 @@ async def _exchange_code(
 
 
 # ── state map helpers ──────────────────────────────────────────────────────
+def _service_token_expired() -> bool:
+    """True when the user had a QAI Service token and it is no longer usable."""
+    from interfaces.http.auth.qai_service_token import service_token_status
+
+    cfg = _resolve_qai_service_config()
+    return cfg.enabled and service_token_status()[0] == "expired"
+
+
 def _state_expired(record: dict[str, Any], ttl_seconds: int) -> bool:
     """True if ``record`` is older than ``ttl_seconds`` (with a 30 s floor).
 

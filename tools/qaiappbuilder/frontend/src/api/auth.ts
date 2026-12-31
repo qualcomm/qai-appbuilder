@@ -54,6 +54,11 @@ export interface AuthMeResponse {
   readonly expires_at?: number | null;
   /** True when headless RFC 8628 device login is the configured SSO path. */
   readonly device_flow?: boolean;
+  /**
+   * True when the QAI Service token has expired: the user must sign in again,
+   * typing their credentials, even though the local session is still valid.
+   */
+  readonly service_session_expired?: boolean;
 }
 
 /** Response shape of `POST /api/auth/renew`. */
@@ -211,9 +216,13 @@ export function silentLogin(
  *
  * Fallback: if popup is blocked, caller can choose to `redirectToLogin()`.
  */
-export function popupLogin(): Promise<void> {
+export function popupLogin(
+  opts: { reexchange?: boolean } = {},
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const loginUrl = `/auth/login?next=${encodeURIComponent("/auth/popup-done")}`;
+    const params = new URLSearchParams({ next: "/auth/popup-done" });
+    if (opts.reexchange) params.set("reexchange", "1");
+    const loginUrl = `/auth/login?${params.toString()}`;
 
     // Open popup SYNCHRONOUSLY in the user-click context to avoid blockers.
     const popup = window.open(
